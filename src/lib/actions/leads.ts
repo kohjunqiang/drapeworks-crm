@@ -7,7 +7,7 @@ import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
 import { deriveRecommendations, deriveBuyingReadiness, deriveDaysToMoveIn, deriveActionRequired, deriveDueStatus } from "@/lib/leads/funnel-engine";
 import { leadFollowUpLabel } from "@/lib/leads/follow-up";
-import { todayInSingapore, toSgDate, type SgDate } from "@/lib/leads/sg-date";
+import { addDays, todayInSingapore, toSgDate, type SgDate } from "@/lib/leads/sg-date";
 import { unsyncAppointment } from "@/lib/calendar/sync";
 import { isCalendarConfigured } from "@/lib/calendar/google";
 import { statusIndex, STATUS_LABELS } from "@/lib/status-flow";
@@ -78,7 +78,9 @@ export async function createLead(input: unknown): Promise<{ ok: true; id: string
       development: p.development ?? null, contact_channel: p.contact_channel,
       source: p.source ?? null, inbound_outbound: p.inbound_outbound ?? null,
       primary_product: p.primary_product ?? null, funnel_stage: p.funnel_stage,
-      next_action_date: p.next_action_date ?? null,
+      // A blank/omitted next action defaults to the day after initiation —
+      // never the server's today, which drifts a day behind every midnight SGT.
+      next_action_date: p.next_action_date ?? addDays(p.first_initiated_date, 1),
       closure_reason: p.closure_reason ?? null,
       interaction_summary: p.interaction_summary ?? null, owner_id: session.user.id,
     }).returning("id").executeTakeFirstOrThrow();

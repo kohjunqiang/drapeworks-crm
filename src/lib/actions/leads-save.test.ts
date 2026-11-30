@@ -204,9 +204,24 @@ describe("Lead creation", () => {
     expect(mocks.revalidatePath).toHaveBeenCalled();
   });
 
-  it("defaults the category and stores a blank next action date as null", async () => {
+  it("defaults the category and derives a blank next action date from the initiated date", async () => {
     await expect(createLead({ ...create(), next_action_date: "" })).resolves.toEqual({ ok: true, id });
-    expect(mocks.inserts[0].values).toMatchObject({ funnel_stage: "Qualify Lead", next_action_date: null });
+    expect(mocks.inserts[0].values).toMatchObject({ funnel_stage: "Qualify Lead", next_action_date: "2026-09-02" });
+  });
+
+  it.each([
+    ["2026-12-02", "2026-12-03"],
+    ["2026-12-31", "2027-01-01"],
+    ["2028-02-28", "2028-02-29"],
+    ["2028-02-29", "2028-03-01"],
+  ])("defaults an omitted next action date to the day after %s", async (first_initiated_date, expected) => {
+    await expect(createLead({ name: "Customer", contact_channel: "Other", first_initiated_date })).resolves.toEqual({ ok: true, id });
+    expect(mocks.inserts[0].values).toMatchObject({ next_action_date: expected });
+  });
+
+  it("applies the initiated-date default in every valid create stage", async () => {
+    await expect(createLead({ ...create(), funnel_stage: "Book Appointment" })).resolves.toEqual({ ok: true, id });
+    expect(mocks.inserts[0].values).toMatchObject({ funnel_stage: "Book Appointment", next_action_date: "2026-09-02" });
   });
 
   it.each(["2026-02-30", "2026-13-01", "31/12/2026", "not-a-date"])("rejects the invalid next action date %s before writing", async next_action_date => {

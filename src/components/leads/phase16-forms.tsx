@@ -19,6 +19,7 @@ import { CLOSURE_REASONS, CONTACT_CHANNELS, FUNNEL_STAGES, INTERACTION_TYPES, LE
 import { BUYING_STAGES, ENGAGEMENT_QUALITIES, ENGAGEMENT_HELP, type PriorityInput } from "@/lib/leads/priority";
 import { PriorityBreakdown } from "@/components/leads/priority";
 import { bookingBlockedReason } from "@/lib/leads/booking";
+import { addDays } from "@/lib/leads/sg-date";
 
 function PriorityFields({ lead = {} }: { lead?: PriorityInput }) {
   return <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4"><legend className="px-1 text-sm font-semibold">Lead Priority</legend><div className="grid gap-4 sm:grid-cols-2">
@@ -35,6 +36,9 @@ const Field = ({ label, hint, children, className = "" }: { label: string; hint?
 const options = (values: readonly string[]) => <>{values.map(value => <option key={value} value={value}>{value === "Curtains / Blinds" ? "Curtains & Blinds" : value}</option>)}</>;
 const stageOptions = (_current: FunnelStage) => <>{FUNNEL_STAGES.map(value => <option key={value} value={value}>{value}</option>)}</>;
 const WON_HINT = "Won can be selected here, or set automatically when the linked order reaches Deposit Received.";
+// A native date input only ever yields "" or a complete YYYY-MM-DD, but guard
+// anyway — addDays on a partial value would produce an invalid Date and throw.
+const nextAfterInitiated = (initiated: string) => /^\d{4}-\d{2}-\d{2}$/.test(initiated) ? addDays(initiated, 1) : "";
 
 function useSubmit<Success extends { ok: true }>(action: (value: Record<string, FormDataEntryValue>) => Promise<Success | { ok: false; error: string }>, onSuccess?: (result: Success) => void | Promise<void>, successMessage = "Saved") {
   const [pending, start] = useTransition();
@@ -92,11 +96,14 @@ export function QuickEditLead({ lead: initialLead, consultants, fullWidth = fals
 export function NewLeadForm({ initialInitiatedDate }: { initialInitiatedDate: string }) {
   const router = useRouter();
   const [stage, setStage] = useState<FunnelStage>("Qualify Lead");
+  const [initiatedDate, setInitiatedDate] = useState(initialInitiatedDate);
+  const [nextActionDate, setNextActionDate] = useState(() => nextAfterInitiated(initialInitiatedDate));
+  const [nextDateOverridden, setNextDateOverridden] = useState(false);
   const state = useSubmit(
     createLead,
-    // Land on the exact persisted record — a work-queue link can hide a lead
-    // created straight into a closed stage (Won/Lost/Not Qualified).
-    ({ id }) => router.push(`/leads/${encodeURIComponent(id)}?created=1`),
+    // Land on the full list with the new row pinned first — the work queue can
+    // hide a lead created straight into a closed stage (Won/Lost/Not Qualified).
+    ({ id }) => router.push(`/leads?view=all&created=${encodeURIComponent(id)}`),
     "Lead created",
   );
   return <form onSubmit={event => { event.preventDefault(); state.submit(event.currentTarget); }} className="space-y-6 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
@@ -109,11 +116,11 @@ export function NewLeadForm({ initialInitiatedDate }: { initialInitiatedDate: st
       <Field label="Lead source"><Select name="source"><option value="">Select source</option>{options(LEAD_SOURCES)}</Select></Field>
       <Field label="Direction"><Select name="inbound_outbound" defaultValue="Inbound"><option value="">Select direction</option>{options(LEAD_DIRECTIONS)}</Select></Field>
       <Field label="Primary product"><Select name="primary_product"><option value="">Select product</option>{options(SELECTABLE_PRIMARY_PRODUCTS)}</Select></Field>
-      <Field label="Initiated date"><Input name="first_initiated_date" type="date" required defaultValue={initialInitiatedDate}/></Field>
+      <Field label="Initiated date"><Input name="first_initiated_date" type="date" required value={initiatedDate} onChange={event => { const value = event.target.value; setInitiatedDate(value); if (!nextDateOverridden && value) setNextActionDate(nextAfterInitiated(value)); }}/></Field>
     </div>
     <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4"><legend className="px-1 text-sm font-semibold">Workflow</legend><div className="grid gap-4 sm:grid-cols-2">
       <Field label="Lead category" hint={WON_HINT}><select name="funnel_stage" value={stage} onChange={event => setStage(event.target.value as FunnelStage)} className={controlClass}>{stageOptions(stage)}</select></Field>
-      <Field label="Next action date"><Input name="next_action_date" type="date"/></Field>
+      <Field label="Next action date" hint="Defaults to the day after the initiated date. Clear to reset."><Input name="next_action_date" type="date" value={nextActionDate} onChange={event => { const value = event.target.value; if (value) { setNextDateOverridden(true); setNextActionDate(value); } else { setNextDateOverridden(false); setNextActionDate(nextAfterInitiated(initiatedDate)); } }}/></Field>
       {(stage === "Lost" || stage === "Not Qualified") && <Field label="Closure reason"><Select name="closure_reason" required><option value="">Select reason</option>{options(CLOSURE_REASONS)}</Select></Field>}
     </div></fieldset>
     <Field label="Interaction summary" hint="A short handover note describing the conversation so far."><Textarea name="interaction_summary" placeholder="What does the customer need, and what has already happened?"/></Field>

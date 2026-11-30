@@ -113,7 +113,7 @@ export function orderDayCounterLabel(
   counter: OrderDayCounter | null,
 ): string | null {
   if (!counter) return null;
-  return `${counter.days} ${counter.days === 1 ? "day" : "days"} since ${
-    counter.kind === "po" ? "PO sent" : "payment"
-  }`;
+  return `${counter.kind === "po" ? "PO sent" : "Payment received"} ${
+    counter.days
+  } ${counter.days === 1 ? "day" : "days"} ago`;
 }

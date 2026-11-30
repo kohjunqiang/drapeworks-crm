@@ -43,7 +43,7 @@ describe("orderDayCounter", () => {
         sentToVendorAt: null,
         today: TODAY,
       }),
-    ).toBe("5 days since payment");
+    ).toBe("Payment received 5 days ago");
   });
 
   it("keeps the payment clock at po_ready — a generated PO is not sent", () => {
@@ -54,7 +54,7 @@ describe("orderDayCounter", () => {
         sentToVendorAt: null,
         today: TODAY,
       }),
-    ).toBe("7 days since payment");
+    ).toBe("Payment received 7 days ago");
   });
 
   it("switches to days since PO sent once dispatched", () => {
@@ -65,7 +65,7 @@ describe("orderDayCounter", () => {
         sentToVendorAt: daysAgo(3),
         today: TODAY,
       }),
-    ).toBe("3 days since PO sent");
+    ).toBe("PO sent 3 days ago");
   });
 
   it("retains the since-PO clock on a completed order", () => {
@@ -76,7 +76,7 @@ describe("orderDayCounter", () => {
         sentToVendorAt: daysAgo(45),
         today: TODAY,
       }),
-    ).toBe("45 days since PO sent");
+    ).toBe("PO sent 45 days ago");
   });
 
   it("hides the obsolete clock when current status reverts below the milestone", () => {
@@ -106,7 +106,7 @@ describe("orderDayCounter", () => {
         sentToVendorAt: null,
         today: TODAY,
       }),
-    ).toBe("0 days since payment");
+    ).toBe("Payment received 0 days ago");
     expect(
       label({
         currentStatus: "deposit_received",
@@ -114,7 +114,7 @@ describe("orderDayCounter", () => {
         sentToVendorAt: null,
         today: TODAY,
       }),
-    ).toBe("1 day since payment");
+    ).toBe("Payment received 1 day ago");
     expect(
       label({
         currentStatus: "sent_to_vendor",
@@ -122,7 +122,7 @@ describe("orderDayCounter", () => {
         sentToVendorAt: daysAgo(12),
         today: TODAY,
       }),
-    ).toBe("12 days since PO sent");
+    ).toBe("PO sent 12 days ago");
   });
 
   it("counts Singapore calendar days at the UTC/SG midnight boundary", () => {
@@ -134,7 +134,7 @@ describe("orderDayCounter", () => {
         sentToVendorAt: new Date("2026-11-27T16:30:00.000Z"),
         today: TODAY,
       }),
-    ).toBe("0 days since PO sent");
+    ).toBe("PO sent 0 days ago");
     // One hour earlier is still 2026-11-27 in Singapore — day 1.
     expect(
       label({
@@ -143,7 +143,7 @@ describe("orderDayCounter", () => {
         sentToVendorAt: new Date("2026-11-27T15:30:00.000Z"),
         today: TODAY,
       }),
-    ).toBe("1 day since PO sent");
+    ).toBe("PO sent 1 day ago");
   });
 });
 

@@ -39,7 +39,8 @@ export type OrderRow = {
   // True when the calculator has drifted from the locked quote — a nudge to
   // re-quote on the order detail page.
   isStale?: boolean;
-  // Quiet "N days since payment / PO sent" line under the status badge.
+  // Quiet "Payment received / PO sent N days ago" label — independent
+  // metadata: its own column on desktop, under the status badge on mobile.
   statusCounter?: string | null;
 };
 
@@ -111,7 +112,7 @@ export function OrdersTable({
 }: Props) {
   return (
     <div className="hidden overflow-x-auto rounded-lg border border-slate-200 bg-white md:block">
-      <table className={`w-full ${canSelect ? "min-w-[1408px]" : "min-w-[1360px]"} text-sm`}>
+      <table className={`w-full ${canSelect ? "min-w-[106rem]" : "min-w-[103rem]"} text-sm`}>
         <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
           <tr>
             {canSelect && (
@@ -137,6 +138,7 @@ export function OrdersTable({
               direction={direction}
               href={sortHrefs.status}
             />
+            <th className="whitespace-nowrap text-left px-4 py-3 font-medium">Elapsed time</th>
             <th className="text-right px-4 py-3 font-medium">Price</th>
             <th className="text-left px-4 py-3 font-medium">Consultant</th>
             {canDelete && <th className="text-right px-4 py-3 font-medium">Actions</th>}
@@ -183,13 +185,11 @@ export function OrdersTable({
               <td className="px-4 py-3 text-slate-600">
                 {formatDate(o.installation_date)}
               </td>
-              <td className="px-4 py-3">
+              <td className="whitespace-nowrap px-4 py-3">
                 <StatusBadge status={o.current_status} />
-                {o.statusCounter && (
-                  <div className="mt-1 text-xs text-slate-600">
-                    {o.statusCounter}
-                  </div>
-                )}
+              </td>
+              <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">
+                {o.statusCounter ?? "—"}
               </td>
               <td className="px-4 py-3 text-right font-medium">
                 <span className="inline-flex items-center gap-1.5">

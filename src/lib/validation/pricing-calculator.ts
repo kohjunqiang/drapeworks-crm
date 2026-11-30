@@ -1,10 +1,12 @@
 import { z } from "zod";
+import { MESH_DRAW_VALUES } from "./mesh";
 
 // Strings preserve unfinished edits (including an empty manual quote). Nothing is
 // saved: validity is checked before presenting a complete monetary result.
 export const calculatorWindowSchema = z.object({
   active: z.boolean().optional(),
-  id: z.string(), covering: z.enum(["day", "night", "both", "blind"]),
+  id: z.string(), covering: z.enum(["day", "night", "both", "blind", "mesh"]),
+  meshCategoryId: z.string().default(""), meshColourId: z.string().default(""), meshDraw: z.enum(MESH_DRAW_VALUES).or(z.literal("")).default(""),
   width: z.string(), height: z.string(), dayId: z.string(), nightId: z.string(), blindId: z.string(),
   addonIds: z.array(z.string()), dayTrack: z.boolean(), nightTrack: z.boolean(),
   noInstallation: z.boolean(), comboId: z.string(),
@@ -22,5 +24,5 @@ export const calculatorDefaults: CalculatorValues = {
   discount: "0", freight: "air", channel: "standard", extraInstallation: "0",
 };
 export function newCalculatorWindow(id: string, covering: CalculatorWindow["covering"] = "both"): CalculatorWindow {
-  return { id, covering, width: "", height: "", dayId: "", nightId: "", blindId: "", addonIds: [], dayTrack: true, nightTrack: true, noInstallation: false, comboId: "" };
+  return { id, covering, meshCategoryId: "", meshColourId: "", meshDraw: "", width: "", height: "", dayId: "", nightId: "", blindId: "", addonIds: [], dayTrack: true, nightTrack: true, noInstallation: false, comboId: "" };
 }

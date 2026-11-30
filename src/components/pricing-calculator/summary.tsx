@@ -57,6 +57,7 @@ export function QuoteSummary(props: SummaryProps) {
   const rows = [["Standard", quote.saleSgdCents], ["Groupbuy", quote.groupbuySgdCents], ["Discounted", quote.discountedSaleSgdCents]] as const;
   return <div className="min-w-0 space-y-4">
     <div><h2 className="text-lg font-semibold">Quote summary</h2><p className="mt-1 text-sm text-slate-500">{result.roomCount} rooms · {result.coveringCount} coverings</p></div>
+    {result.meshInstallCount > 0 && data.mesh && <p className="text-xs text-slate-500">Mesh installation: {result.meshInstallCount} {result.meshInstallCount === 1 ? "panel" : "panels"} × {formatSGD(data.mesh.assumptions.handymanMeshSgdCents)} = {formatSGD(result.meshInstallCount * data.mesh.assumptions.handymanMeshSgdCents)}</p>}
     {errors.length > 0 && <div role="status" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700"><p className="font-medium">Estimate incomplete</p><ul className="mt-1 space-y-1">{errors.map((issue, i) => <li key={i}>{issue.message}</li>)}</ul></div>}
     {pending.length > 0 && <ul className="space-y-1 text-sm text-slate-500" aria-label="Inputs needed to calculate">{pending.map((issue, i) => <li key={i}>{issue.message}</li>)}</ul>}
     {result.roomCount === 0 && issues.length === 0 && <p className="text-sm text-slate-500">Enter a room width to see your quote.</p>}

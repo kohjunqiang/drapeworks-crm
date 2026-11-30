@@ -2,19 +2,23 @@ import type { ActiveCombo } from "@/lib/db/combos";
 import type { CurtainPackageRow } from "@/lib/db/product-pricing-settings";
 import { resolveWindowAddons, toCalcAddons } from "@/lib/orders/window-addons";
 import { newCalculatorWindow, pricingCalculatorSchema, calculatorDefaults, type CalculatorRoom, type CalculatorValues, type CalculatorWindow } from "@/lib/validation/pricing-calculator";
-import { computeQuote, marginBps, windowQuote, type CalcWindow } from "./calculator";
+import { applyCurtainPackageResult, curtainQuoteTotals, finaliseQuote, computeQuote, marginBps, windowQuote, type CalcWindow } from "./calculator";
 import { makePackageContext } from "./curtain-package-rules";
-import type { CalcConfig } from "./order-quote";
+import type { CalcConfig, MeshCalcConfig } from "./order-quote";
+
+import { computeMeshQuote, meshInstallUnits, meshQuoteTotals, panelQuote, type MeshPanel } from "./mesh-calculator";
+import { resolveMeshSystem } from "@/lib/orders/mesh-system";
+import { CURTAINS_AND_BLINDS_ORDER_MINIMUM_SGD_CENTS } from "./order-minimums";
 
 export type QuickQuoteOption = {
   id: string; name: string; category: "Day" | "Night" | null; productLine: "curtain" | "blind";
   costRmbCents: number | null; saleSgdCents: number;
 };
-export type QuickQuoteData = { options: QuickQuoteOption[]; config: CalcConfig; packages: CurtainPackageRow[]; combos: ActiveCombo[] };
+export type QuickQuoteData = { options: QuickQuoteOption[]; config: CalcConfig; packages: CurtainPackageRow[]; combos: ActiveCombo[]; mesh?: MeshCalcConfig | null };
 export type QuoteIssue = {
   roomId?: string; windowId?: string; message: string;
   severity: "pending" | "error";
-  kind: "empty_rooms" | "missing_covering" | "missing_width" | "missing_selection" | "invalid_measurement" | "missing_cost" | "unavailable_selection" | "invalid_discount" | "invalid_installation" | "package_pricing";
+  kind: "empty_rooms" | "missing_covering" | "missing_width" | "missing_height" | "unbuildable_mesh" | "missing_selection" | "invalid_measurement" | "missing_cost" | "unavailable_selection" | "invalid_discount" | "invalid_installation" | "package_pricing";
 };
 
 /** Only clear Essential labels in the required curtain category are defaults.
@@ -70,11 +74,18 @@ export function measurement(raw: string): number | null {
   const value = Number(raw);
   return value > 0 && value <= 1000 ? value : null;
 }
+export function meshMeasurement(raw: string): number | null {
+  const hundredths = decimalCents(raw);
+  return hundredths !== null && hundredths > 0 && hundredths <= 100000 ? hundredths / 100 : null;
+}
 export function changeCovering(window: CalculatorWindow, covering: CalculatorWindow["covering"], options: readonly QuickQuoteOption[] = []): CalculatorWindow {
   return { ...window, covering, addonIds: [], comboId: "",
     dayId: usesDay(covering) ? window.dayId || (!usesDay(window.covering) ? essentialOptionId(options, "Day") : "") : "",
     nightId: usesNight(covering) ? window.nightId || (!usesNight(window.covering) ? essentialOptionId(options, "Night") : "") : "",
-    blindId: covering === "blind" ? window.blindId : "" };
+    blindId: covering === "blind" ? window.blindId : "",
+    meshCategoryId: covering === "mesh" ? window.meshCategoryId ?? "" : "",
+    meshColourId: covering === "mesh" ? window.meshColourId ?? "" : "",
+    meshDraw: covering === "mesh" ? window.meshDraw ?? "" : "" };
 }
 export function finalQuoteMetrics(calculatedCents: number, netCostCents: number, override: string | null, complete: boolean) {
   const cents = override === null ? calculatedCents : decimalCents(override);
@@ -87,24 +98,62 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
   const issues: QuoteIssue[] = [];
   const shape = pricingCalculatorSchema.safeParse(values);
   if (!shape.success) throw new Error("Invalid calculator input shape");
+  values = shape.data;
   const discountBps = decimalCents(values.discount);
   const extraCents = decimalCents(values.extraInstallation);
   if (discountBps === null || discountBps > 10000) issues.push({ severity: "error", kind: "invalid_discount", message: "Discount must be between 0 and 100%, with at most two decimal places." });
   if (extraCents === null) issues.push({ severity: "error", kind: "invalid_installation", message: "Additional installation must be a valid non-negative SGD amount." });
   const activeRooms = activeCalculatorRooms(values);
   if (!activeRooms.length) issues.push({ severity: "pending", kind: "empty_rooms", message: "Add a room to start your quote." });
+  const panels: MeshPanel[] = [];
+  const meshInputs: CalculatorWindow[] = [];
+  const curtainInputs: CalculatorWindow[] = [];
   const windows: CalcWindow[] = activeRooms.flatMap((room, roomIndex) => {
     if (!room.windows.length) issues.push({ severity: "pending", kind: "missing_covering", roomId: room.id, message: `${room.label}: Add a covering to calculate.` });
-    return room.windows.map((window, index) => {
+    return room.windows.map<CalcWindow | null>((window, index) => {
       const originalIndex = values.rooms.find((original) => original.id === room.id)?.windows.findIndex((original) => original.id === window.id) ?? index;
       const at = `${room.label || `Room ${roomIndex + 1}`} · Window ${originalIndex + 1}`;
       const issue = (kind: QuoteIssue["kind"], message: string, severity: QuoteIssue["severity"] = "error") => issues.push({ severity, kind, roomId: room.id, windowId: window.id, message: `${at}: ${message}` });
-      const widthCm = measurement(window.width);
+      const isMesh = window.covering === "mesh";
+      const measure = isMesh ? meshMeasurement : measurement;
+      const widthCm = measure(window.width);
+      const heightCm = measure(window.height);
       if (window.width.trim() === "") issue("missing_width", "Enter width to calculate.", "pending");
-      else if (widthCm === null) issue("invalid_measurement", "Enter a width from 1 to 1000 cm (whole centimetres).");
+      else if (widthCm === null) issue("invalid_measurement", isMesh ? "Enter a width above 0 and up to 1000 cm, with up to two decimals." : "Enter a width from 1 to 1000 cm (whole centimetres).");
       // Height does not price curtains/blinds in today's CRM. It is optional,
       // but an entered invalid height must never look accepted.
-      if (window.height.trim() !== "" && measurement(window.height) === null) issue("invalid_measurement", "Height must be from 1 to 1000 cm (whole centimetres).");
+      if (window.height.trim() !== "" && heightCm === null) issue("invalid_measurement", isMesh ? "Enter a height above 0 and up to 1000 cm, with up to two decimals." : "Height must be from 1 to 1000 cm (whole centimetres).");
+      if (isMesh) {
+        if (window.height.trim() === "") issue("missing_height", "Enter height to calculate mesh.", "pending");
+        const mesh = data.mesh;
+        const category = mesh?.categories.find((category) => category.id === window.meshCategoryId && category.selectable);
+        const rate = category ? mesh?.book.rates[category.id] : undefined;
+        if (!window.meshCategoryId) issue("missing_selection", "Select a mesh category to calculate.", "pending");
+        else if (!category || rate?.saleSgdCentsPerSqm == null) issue("unavailable_selection", "Selected mesh category is unavailable or unpriced.");
+        else if (rate.costRmbCentsPerSqm == null) issue("missing_cost", `${category.name} has no cost configured; margin is unavailable.`);
+        const colour = mesh?.colours.find((colour) => colour.id === window.meshColourId && colour.selectable);
+        if (!window.meshColourId) issue("missing_selection", "Select a mesh colour to calculate.", "pending");
+        else if (!colour || !mesh?.book.colours[colour.id]) issue("unavailable_selection", "Selected mesh colour is unavailable.");
+        else {
+          const surcharge = mesh.book.colours[colour.id];
+          // Both nulls mean the catalogue's standard, zero-surcharge colour.
+          if (surcharge.costRmbCents == null && (surcharge.saleSgdCents ?? 0) > 0) issue("missing_cost", `${colour.name} has no surcharge cost configured.`);
+        }
+        if (!window.meshDraw) issue("missing_selection", "Select a mesh draw to calculate.", "pending");
+        const system = resolveMeshSystem({ widthCm, draw: window.meshDraw || undefined }, mesh?.book.bands ?? []);
+        if (system.status === "not-possible") issue("unbuildable_mesh", "This width and draw cannot be built. Change the width or draw.");
+        if (system.status === "resolved" && window.meshDraw === "Double") {
+          const surcharge = mesh?.book.doubleSurcharges[system.system.trim().toLowerCase()];
+          if (surcharge?.costRmbCents == null && (surcharge?.saleSgdCents ?? 0) > 0) issue("missing_cost", "Double-draw hardware has no cost configured.");
+        }
+        if (!mesh) issue("unavailable_selection", "Mesh pricing is unavailable.");
+        panels.push({ roomIndex, roomLabel: room.label, itemLabel: `Panel ${originalIndex + 1}`, itemDetail: category?.name,
+          categoryId: window.meshCategoryId || null, colourId: window.meshColourId || null, widthCm, heightCm,
+          draw: window.meshDraw || null, noInstallation: window.noInstallation });
+        meshInputs.push(window);
+        return null;
+      }
+      curtainInputs.push(window);
       const price = (id: string, kind: "day" | "night" | "blind") => {
         if (!id) { issue("missing_selection", `Select ${kind === "blind" ? "blind type" : `${kind} fabric`} to calculate.`, "pending"); return null; }
         const option = data.options.find((p) => p.id === id && (kind === "blind" ? p.productLine === "blind" : p.productLine === "curtain" && p.category === (kind === "day" ? "Day" : "Night")));
@@ -124,7 +173,7 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
         : { ...common, dayPrice: window.covering !== "night" ? price(window.dayId, "day") : null,
           nightPrice: window.covering !== "day" ? price(window.nightId, "night") : null,
           dayTrackRequired: window.dayTrack, nightTrackRequired: window.nightTrack, comboPriceSgdCents: combo?.priceSgdCents ?? null };
-    });
+    }).filter((window): window is CalcWindow => window !== null);
   });
   const selectedPackage = data.packages.find((p) => p.id === values.packageId);
   let packageContext = null;
@@ -135,19 +184,46 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
       catch { issues.push({ severity: "error", kind: "package_pricing", message: "Package pricing is incomplete. Review its pricing settings." }); }
     }
   }
-  const quote = computeQuote(windows, data.config.assumptions, values.freight, extraCents ?? 0,
+  let quote = computeQuote(windows, data.config.assumptions, values.freight, extraCents ?? 0,
     discountBps !== null && discountBps <= 10000 ? discountBps : 0, packageContext);
+  if (panels.length && data.mesh) {
+    const discount = discountBps !== null && discountBps <= 10000 ? discountBps : 0;
+    if (!windows.length && !packageContext) {
+      quote = computeMeshQuote(panels, data.mesh.book, { ...data.mesh.assumptions, ...data.config.assumptions }, values.freight, extraCents ?? 0, discount);
+    } else {
+      const curtain = curtainQuoteTotals(windows, data.config.assumptions, packageContext);
+      const mesh = meshQuoteTotals(panels, data.mesh.book, data.mesh.assumptions);
+      const curtainRooms = new Map([...new Set(windows.map((window) => window.roomIndex))].map((roomIndex, index) => [roomIndex, curtain.totals.cogsRooms[index]]));
+      const meshRooms = new Map([...new Set(panels.map((panel) => panel.roomIndex))].map((roomIndex, index) => [roomIndex, mesh.totals.cogsRooms[index]]));
+      const cogsRooms = activeRooms.flatMap((room, roomIndex) => {
+        const legs = [curtainRooms.get(roomIndex), meshRooms.get(roomIndex)].filter((leg) => leg !== undefined);
+        return legs.length ? [{ label: room.label, rmbCents: legs.reduce((sum, leg) => sum + leg.rmbCents, 0), items: legs.flatMap((leg) => leg.items) }] : [];
+      });
+      const totals = {
+        cogsRmbCents: curtain.totals.cogsRmbCents + mesh.totals.cogsRmbCents,
+        cogsRooms,
+        cogsExtras: curtain.totals.cogsExtras,
+        freightBaseRmbCents: curtain.totals.freightBaseRmbCents + mesh.totals.freightBaseRmbCents,
+        saleSgdCents: curtain.totals.saleSgdCents + mesh.totals.saleSgdCents,
+        installSgdCents: curtain.totals.installSgdCents + mesh.totals.installSgdCents,
+      };
+      quote = applyCurtainPackageResult(finaliseQuote(totals, data.config.assumptions, values.freight, extraCents ?? 0, discount,
+        Math.max(windows.length ? CURTAINS_AND_BLINDS_ORDER_MINIMUM_SGD_CENTS : 0, mesh.minimumOrderSgdCents)), curtain.packageQuote);
+    }
+  }
   // Package diagnostics depend on complete room inputs. Do not turn a blank
   // width/selection into a second, red engine warning while entry is pending.
   if (!issues.some((issue) => issue.severity === "pending")) {
     for (const message of quote.pricingIssues ?? []) issues.push({ severity: "error", kind: "package_pricing", message });
   }
-  const activeInputs = activeRooms.flatMap((room) => room.windows);
+  const activeInputs = curtainInputs;
   const items = windows.map((window, index) => ({
     windowId: activeInputs[index].id,
     includedInPackage: packageContext !== null && window.covering === "curtain",
     subtotalCents: issues.some((issue) => issue.windowId === activeInputs[index].id) ? null : windowQuote(window, data.config.assumptions).saleSgdCents,
   }));
-  return { quote, issues, complete: issues.length === 0, windows, packageContext, items,
-    roomCount: activeRooms.length, coveringCount: windows.length };
+  items.push(...panels.map((panel, index) => ({ windowId: meshInputs[index].id, includedInPackage: false,
+    subtotalCents: !data.mesh || issues.some((issue) => issue.windowId === meshInputs[index].id) ? null : panelQuote(panel, data.mesh.book).saleSgdCents })));
+  return { meshInstallCount: meshInstallUnits(panels), panels, quote, issues, complete: issues.length === 0, windows, packageContext, items,
+    roomCount: activeRooms.length, coveringCount: windows.length + panels.length };
 }

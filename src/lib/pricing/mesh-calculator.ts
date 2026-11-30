@@ -28,6 +28,7 @@ import {
   type CalcAssumptions,
   type FreightMode,
   type QuoteResult,
+  type QuoteTotals,
 } from "./calculator";
 
 // Mesh adds one assumption to the shared set. It's kept as an intersection
@@ -41,6 +42,7 @@ export type MeshCalcAssumptions = CalcAssumptions & {
 // beside it — presentation only, carried so the cost breakdown can list panels
 // room by room. The price book is keyed by id and holds no names.
 export type MeshPanel = BreakdownIdentity & {
+  noInstallation?: boolean;
   categoryId: string | null;
   colourId: string | null;
   widthCm: number | null;
@@ -154,7 +156,7 @@ export function scaleByArea(areaCm2: number, ratePerSqm: number): number {
 
 /** Panels that attract an installation charge. */
 export function meshInstallUnits(panels: MeshPanel[]): number {
-  return panels.filter(isMeasured).length;
+  return panels.filter((panel) => isMeasured(panel) && !panel.noInstallation).length;
 }
 
 type Money = { costRmbCents: number; saleSgdCents: number };
@@ -312,14 +314,8 @@ export function panelQuote(p: MeshPanel, book: MeshPriceBook): Money {
   };
 }
 
-export function computeMeshQuote(
-  panels: MeshPanel[],
-  book: MeshPriceBook,
-  a: MeshCalcAssumptions,
-  freightMode: FreightMode = "sea",
-  extraInstallSgdCents = 0,
-  discountBps = 0,
-): QuoteResult {
+/** Raw mesh totals, before freight, conversion, order minimum or discounts. */
+export function meshQuoteTotals(panels: MeshPanel[], book: MeshPriceBook, a: MeshCalcAssumptions) {
   const minimumOrderSgdCents = panels.reduce((minimum, panel) => {
     if (!isMeasured(panel) || !panel.categoryId) return minimum;
     return Math.max(
@@ -347,8 +343,7 @@ export function computeMeshQuote(
     },
   );
 
-  return finaliseQuote(
-    {
+  return { totals: {
       cogsRmbCents: totals.costRmbCents,
       cogsRooms: groupIntoRooms(totals.breakdown, "Panel"),
       // Mesh buys no rails: a panel's own system hardware is priced into it.
@@ -358,13 +353,15 @@ export function computeMeshQuote(
       freightBaseRmbCents: totals.costRmbCents,
       saleSgdCents: totals.saleSgdCents,
       installSgdCents: meshInstallUnits(panels) * a.handymanMeshSgdCents,
-    },
-    a,
-    freightMode,
-    extraInstallSgdCents,
-    discountBps,
-    minimumOrderSgdCents,
-  );
+    } satisfies QuoteTotals, minimumOrderSgdCents };
+}
+
+export function computeMeshQuote(
+  panels: MeshPanel[], book: MeshPriceBook, a: MeshCalcAssumptions,
+  freightMode: FreightMode = "sea", extraInstallSgdCents = 0, discountBps = 0,
+): QuoteResult {
+  const { totals, minimumOrderSgdCents } = meshQuoteTotals(panels, book, a);
+  return finaliseQuote(totals, a, freightMode, extraInstallSgdCents, discountBps, minimumOrderSgdCents);
 }
 
 // ── warnings ─────────────────────────────────────────────────────────────

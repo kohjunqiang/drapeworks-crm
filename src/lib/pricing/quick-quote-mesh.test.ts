@@ -1,0 +1,135 @@
+import { describe, expect, it } from "vitest";
+import { calculatorDefaults, newCalculatorWindow, type CalculatorValues, type CalculatorWindow } from "@/lib/validation/pricing-calculator";
+import { computeQuote, type CalcAssumptions } from "./calculator";
+import { computeMeshQuote } from "./mesh-calculator";
+import { CURTAIN_RATE_KEYS, type CurtainRates } from "./curtain-package-rules";
+import { changeCovering, finalQuoteMetrics, newWorksheet, quickQuote, type QuickQuoteData } from "./quick-quote";
+import { createQuickQuoteDraftStore } from "./quick-quote-draft";
+
+const assumptions: CalcAssumptions = {
+  fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, groupbuyDiscountBps: 1500, styleMultiplier: 20000,
+  handymanSingleSgdCents: 6000, handymanDoubleSgdCents: 10000, handymanBlindsSgdCents: 8000,
+  seaFreightRmbCentsPerM3: 40000, airFreightRateBps: 6000, airFreightFloorRmbCents: 50000,
+  airFreightCapRmbCents: 140000, trackCostRmbCentsPerM: 2500,
+};
+const data: QuickQuoteData = {
+  options: [{ id: "day", name: "Essential", category: "Day", productLine: "curtain", costRmbCents: 2500, saleSgdCents: 6000 },
+    { id: "blind", name: "Roller", category: null, productLine: "blind", costRmbCents: 5000, saleSgdCents: 15000 }],
+  config: { assumptions, curtainRates: Object.fromEntries(CURTAIN_RATE_KEYS.map((key) => [key, 5000])) as CurtainRates,
+    minMarginBps: 3500, minMarginCarousellBps: 3000, addonCatalogue: [] },
+  packages: [{ id: "11111111-1111-4111-8111-111111111111", name: "Single-room day package", propertyTierId: "tier", propertyTierLabel: "1 room", roomSetCount: 1,
+    packageType: "single", baseTier: "essential", priceSgd: "800.00", tier2UpgradeSgd: "100.00", roomTier2UpgradeSgd: "100.00", roomTier2DowngradeSgd: "100.00", isActive: true }],
+  combos: [], mesh: {
+    assumptions: { ...assumptions, handymanMeshSgdCents: 6000 }, minMarginBps: 3500, minMarginCarousellBps: 3000,
+    categories: [{ id: "air", name: "AirGuard", selectable: true }, { id: "max", name: "MaxGuard", selectable: true }],
+    colours: [{ id: "black", name: "Black", selectable: true }],
+    book: { rates: { air: { costRmbCentsPerSqm: 17800, saleSgdCentsPerSqm: 20000, minimumOrderSgdCents: 55000 }, max: { costRmbCentsPerSqm: 37800, saleSgdCentsPerSqm: 30000, minimumOrderSgdCents: 65000 } },
+      colours: { black: { costRmbCents: null, saleSgdCents: null } },
+      bands: [{ maxWidthCm: 380, singleSystem: "55", doubleSystem: "55" }, { maxWidthCm: 760, singleSystem: null, doubleSystem: "80" }],
+      doubleSurcharges: { "55": { costRmbCents: 1000, saleSgdCents: 1500 } }, minimumAreas: { "air:55": 10000, "max:55": 20000 } },
+  },
+};
+const meshWindow = (patch: Partial<CalculatorWindow> = {}): CalculatorWindow => ({ ...newCalculatorWindow("mesh", "mesh"), active: true, width: "100", height: "150", meshCategoryId: "air", meshColourId: "black", meshDraw: "Single Left", ...patch });
+const curtainWindow = (): CalculatorWindow => ({ ...newCalculatorWindow("curtain", "day"), width: "300", dayId: "day", active: true });
+const input = (...windows: CalculatorWindow[]): CalculatorValues => ({ ...calculatorDefaults, rooms: [{ id: "living", label: "Living Room", windows }] });
+
+describe("mesh and mixed worksheet quotes", () => {
+  it("matches the existing mesh engine exactly, including area, cost, freight, minimum and promotion", () => {
+    const values = input(meshWindow({ width: "113.25", height: "157.5" })); values.discount = "7.25"; values.extraInstallation = "18.30";
+    const result = quickQuote(values, data);
+    expect(result.complete).toBe(true);
+    expect(result.quote).toEqual(computeMeshQuote(result.panels, data.mesh!.book, data.mesh!.assumptions, "air", 1830, 725));
+    expect(result.items[0].subtotalCents).toBe(36000); // 1.7836875 rounds up to 1.8 m²
+    expect(result.quote.minimumOrderSgdCents).toBe(55000);
+  });
+  it("does not apply the curtain minimum to pure mesh categories without a minimum", () => {
+    const config = structuredClone(data); config.mesh!.book.rates.air.minimumOrderSgdCents = 0;
+    expect(quickQuote(input(meshWindow()), config).quote.saleSgdCents).toBe(30000);
+  });
+  it("charges double hardware and per-leaf minimum, but installs one panel", () => {
+    const result = quickQuote(input(meshWindow({ height: "100", meshDraw: "Double" })), data);
+    expect(result.items[0].subtotalCents).toBe(41500); // 2 × 1m² plus one hardware charge
+    expect(result.meshInstallCount).toBe(1); expect(result.quote.automaticInstallSgdCents).toBe(6000);
+    const two = quickQuote(input(meshWindow(), meshWindow({ id: "second" })), data);
+    expect(two.meshInstallCount).toBe(2); expect(two.quote.automaticInstallSgdCents).toBe(12000);
+  });
+  it("no installation removes only the panel handyman charge", () => {
+    const before = quickQuote(input(meshWindow()), data); const after = quickQuote(input(meshWindow({ noInstallation: true })), data);
+    expect(after.quote.netCostSgdCents).toBe(before.quote.netCostSgdCents - 6000);
+    expect(after.quote.cogsRmbCents).toBe(before.quote.cogsRmbCents);
+    expect(after.quote.saleSgdCents).toBe(before.quote.saleSgdCents);
+    expect(after.meshInstallCount).toBe(0);
+  });
+  it("combines raw costs and applies freight, rounding, extra installation and highest minimum only once", () => {
+    const values = input(curtainWindow(), meshWindow()); values.extraInstallation = "12.34"; values.discount = "10";
+    const result = quickQuote(values, data);
+    // Curtain: 3m * multiplier2 * RMB25 + track3m * RMB25. Mesh1.5m² * RMB178.
+    const cogs = 15000 + 7500 + 26700;
+    const gross = cogs + 50000 + Math.round(cogs * .1) + Math.round(cogs * .09);
+    expect(result.complete).toBe(true);
+    expect(result.quote.cogsRmbCents).toBe(cogs);
+    expect(result.quote.freightRmbCents).toBe(50000);
+    expect(result.quote.grossCostSgdCents).toBe(Math.round(gross * 10000 / 53000));
+    expect(result.quote.automaticInstallSgdCents).toBe(12000);
+    expect(result.quote.transportExtrasSgdCents).toBe(1234);
+    expect(result.quote.minimumOrderSgdCents).toBe(55000);
+    expect(result.quote.saleSgdCents).toBe(55000); expect(result.quote.discountedSaleSgdCents).toBe(55000);
+  });
+  it("retains curtain engine results without mesh, and blind height never changes pricing", () => {
+    const result = quickQuote(input(curtainWindow()), data);
+    expect(result.quote).toEqual(computeQuote(result.windows, assumptions));
+    const blind = { ...newCalculatorWindow("blind", "blind"), width: "200", height: "100", blindId: "blind" };
+    expect(quickQuote(input(blind), data).quote).toEqual(quickQuote(input({ ...blind, height: "300" }), data).quote);
+    expect(quickQuote(input({ ...blind, height: "" }), data).complete).toBe(true);
+    expect(quickQuote(input({ ...blind, height: "bad" }), data).complete).toBe(false);
+  });
+  it("prices mesh beside a curtain package without adding package rooms or another groupbuy discount", () => {
+    const values = input(curtainWindow()); values.packageId = "11111111-1111-4111-8111-111111111111"; values.singleLayer = "day";
+    const before = quickQuote(values, data);
+    values.rooms.push({ id: "study", label: "Study", windows: [meshWindow()] });
+    const result = quickQuote(values, data);
+    expect(before.complete).toBe(true); expect(result.complete).toBe(true);
+    expect(result.quote.saleSgdCents).toBe(before.quote.saleSgdCents + 30000);
+    expect(result.quote.groupbuySgdCents).toBe(result.quote.discountedSaleSgdCents);
+    expect(result.quote.packageLines).toEqual(before.quote.packageLines);
+  });
+  it.each(["width", "height", "meshCategoryId", "meshColourId", "meshDraw"] as const)("keeps missing %s neutral, withholds totals, and retains a manual override", (key) => {
+    const result = quickQuote(input(meshWindow({ [key]: "" })), data);
+    expect(result.complete).toBe(false); expect(result.issues.some((issue) => issue.severity === "pending")).toBe(true);
+    expect(finalQuoteMetrics(result.quote.discountedSaleSgdCents, result.quote.netCostSgdCents, "987", result.complete)).toMatchObject({ cents: 98700, margin: null });
+    const restored = quickQuote(input(meshWindow()), data);
+    expect(finalQuoteMetrics(restored.quote.discountedSaleSgdCents, restored.quote.netCostSgdCents, "987", restored.complete).margin).not.toBeNull();
+  });
+  it.each([{ width: "0" }, { height: "-1" }, { width: "10.001" }, { meshCategoryId: "stale" }, { meshColourId: "stale" }, { width: "500", meshDraw: "Single Left" as const }, { width: "761", meshDraw: "Double" as const }])("blocks invalid/unavailable/unbuildable mesh %j", (patch) => {
+    const result = quickQuote(input(meshWindow(patch)), data);
+    expect(result.complete).toBe(false); expect(result.issues.some((issue) => issue.severity === "error")).toBe(true);
+    expect(result.items[0].subtotalCents).toBeNull();
+  });
+  it("detects missing category and charged colour/hardware costs without rejecting free standard colours", () => {
+    expect(quickQuote(input(meshWindow()), data).complete).toBe(true);
+    const category = structuredClone(data); category.mesh!.book.rates.air.costRmbCentsPerSqm = null;
+    const colour = structuredClone(data); colour.mesh!.book.colours.black.saleSgdCents = 500;
+    const hardware = structuredClone(data); hardware.mesh!.book.doubleSurcharges["55"].costRmbCents = null;
+    for (const config of [category, colour, hardware]) {
+      const result = quickQuote(input(meshWindow({ meshDraw: "Double" })), config);
+      expect(result.issues.some((issue) => issue.kind === "missing_cost")).toBe(true);
+      expect(result.complete).toBe(false);
+    }
+  });
+  it("ignores untouched preset rows around mesh and clears incompatible selections when type changes", () => {
+    const values = newWorksheet(data.options); values.rooms[0].windows = [meshWindow()];
+    expect(quickQuote(values, data)).toMatchObject({ roomCount: 1, coveringCount: 1, complete: true });
+    expect(changeCovering(meshWindow(), "blind")).toMatchObject({ meshCategoryId: "", meshColourId: "", meshDraw: "", addonIds: [], comboId: "" });
+  });
+  it("normalizes legacy tab drafts without losing values or activity, and round-trips mesh drafts", () => {
+    const store = createQuickQuoteDraftStore(); const values = input(curtainWindow());
+    const legacy = values.rooms[0].windows[0] as Partial<CalculatorWindow>;
+    delete legacy.meshCategoryId; delete legacy.meshColourId; delete legacy.meshDraw;
+    store.write("a", { values, override: "987" });
+    const restored = store.read("a")!;
+    expect(restored.values.rooms[0].windows[0]).toMatchObject({ width: "300", dayId: "day", active: true, meshCategoryId: "", meshColourId: "", meshDraw: "" });
+    expect(restored.override).toBe("987");
+    store.write("a", { values: input(meshWindow()), override: "" });
+    expect(store.read("a")).toEqual({ values: input(meshWindow()), override: "" });
+  });
+});

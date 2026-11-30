@@ -822,14 +822,11 @@ export function finaliseQuote(
   };
 }
 
-export function computeQuote(
-  windows: CalcWindow[],
-  a: CalcAssumptions,
-  freightMode: FreightMode = "air",
-  extraInstallSgdCents = 0,
-  discountBps = 0,
+/** Raw product totals: shared once by pure and mixed quotes before any order rounding. */
+export function curtainQuoteTotals(
+  windows: CalcWindow[], a: CalcAssumptions,
   curtainPackage: number | CurtainPackageContext | null = null,
-): QuoteResult {
+) {
   const packageQuote = typeof curtainPackage === "object" && curtainPackage != null
     ? resolveCurtainPackageQuote(windows, curtainPackage) : null;
   const curtainPackageSaleSgdCents = packageQuote ? packageQuote.totalSgdCents : typeof curtainPackage === "number" ? curtainPackage : null;
@@ -890,8 +887,7 @@ export function computeQuote(
 
   // Curtains bill air freight on curtain-only COGS — add-ons and tracks are
   // excluded, per the Excel's sum(Day COGS, Night COGS) × rate.
-  const result = finaliseQuote(
-    {
+  return { totals: {
       cogsRmbCents: totals.costRmbCents,
       cogsRooms: groupIntoRooms(totals.breakdown, "Window"),
       cogsExtras: countTracks(totals.tracks),
@@ -901,13 +897,20 @@ export function computeQuote(
           ? totals.saleSgdCents
           : curtainPackageSaleSgdCents + totals.nonPackageSaleSgdCents,
       installSgdCents: totals.installSgdCents,
-    },
-    a,
-    freightMode,
-    extraInstallSgdCents,
-    discountBps,
-    CURTAINS_AND_BLINDS_ORDER_MINIMUM_SGD_CENTS,
-  );
+    } satisfies QuoteTotals, packageQuote };
+}
+
+export function computeQuote(
+  windows: CalcWindow[], a: CalcAssumptions, freightMode: FreightMode = "air",
+  extraInstallSgdCents = 0, discountBps = 0,
+  curtainPackage: number | CurtainPackageContext | null = null,
+): QuoteResult {
+  const { totals, packageQuote } = curtainQuoteTotals(windows, a, curtainPackage);
+  const result = finaliseQuote(totals, a, freightMode, extraInstallSgdCents, discountBps, CURTAINS_AND_BLINDS_ORDER_MINIMUM_SGD_CENTS);
+  return applyCurtainPackageResult(result, packageQuote);
+}
+
+export function applyCurtainPackageResult(result: QuoteResult, packageQuote: ReturnType<typeof resolveCurtainPackageQuote> | null): QuoteResult {
   if (!packageQuote) return result;
   // Never publish a partial/misleading quote while one charge is unresolved.
   return {

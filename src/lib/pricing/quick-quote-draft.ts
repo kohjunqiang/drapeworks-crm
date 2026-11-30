@@ -1,4 +1,4 @@
-import type { CalculatorValues } from "@/lib/validation/pricing-calculator";
+import { pricingCalculatorSchema, type CalculatorValues } from "@/lib/validation/pricing-calculator";
 
 export type QuickQuoteDraft = { values: CalculatorValues; override: string | null };
 
@@ -9,7 +9,9 @@ export function createQuickQuoteDraftStore() {
   return {
     read(profileId: string): QuickQuoteDraft | null {
       const draft = drafts.get(profileId);
-      return draft ? structuredClone(draft) : null;
+      if (!draft) return null;
+      const parsed = pricingCalculatorSchema.safeParse(draft.values);
+      return parsed.success ? { values: parsed.data, override: draft.override } : null;
     },
     write(profileId: string, draft: QuickQuoteDraft) {
       drafts.set(profileId, structuredClone(draft));

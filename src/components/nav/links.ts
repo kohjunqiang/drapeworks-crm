@@ -28,6 +28,12 @@ export const NAV_LINKS: NavLink[] = [
       p === "/orders" || (p.startsWith("/orders/") && !p.startsWith("/orders/new")),
   },
   {
+    // Due work from both sides of the funnel — every role has a tab here.
+    href: "/reminders",
+    label: "Reminders",
+    match: (p) => p === "/reminders" || p.startsWith("/admin/reminders"),
+  },
+  {
     href: "/pricing-calculator",
     label: "Pricing Calculator",
     roles: ["consultant", "admin"],

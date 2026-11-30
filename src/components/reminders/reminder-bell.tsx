@@ -1,0 +1,227 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Bell, RefreshCw } from "lucide-react";
+
+import type {
+  LoadedReminder,
+  RemindersPayload,
+} from "@/lib/reminders/engine";
+import { REMINDERS_CHANGED_EVENT } from "@/lib/reminders/rules";
+
+import { ReminderReadToggle } from "./read-toggle";
+
+type BellState =
+  | { kind: "loading" }
+  | { kind: "error" }
+  | { kind: "ok"; data: RemindersPayload };
+
+const POLL_MS = 60_000;
+const MAX_ITEMS = 8;
+
+/**
+ * The in-app notification bell. All reminders are derived server-side; this
+ * only polls /api/reminders — on mount, on window focus, and on a modest
+ * interval while the tab is visible. A failed fetch shows an explicit retry
+ * state, never a silently-zero badge.
+ */
+export function ReminderBell() {
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<BellState>({ kind: "loading" });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const res = await fetch("/api/reminders", { cache: "no-store" });
+      if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json()) as RemindersPayload;
+      setState({ kind: "ok", data });
+    } catch {
+      setState({ kind: "error" });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFocus = () => void refresh();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    // The initial fetch is scheduled rather than run in the effect body so
+    // the resulting setState cannot trigger a cascading synchronous render.
+    const initial = window.setTimeout(() => void refresh(), 0);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refresh();
+    }, POLL_MS);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener(REMINDERS_CHANGED_EVENT, onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearTimeout(initial);
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener(REMINDERS_CHANGED_EVENT, onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [refresh]);
+
+  // Escape closes and focus returns to the trigger; outside clicks close.
+  // On open, focus lands inside the panel.
+  useEffect(() => {
+    if (!open) return;
+    const panel = panelRef.current;
+    panel
+      ?.querySelector<HTMLElement>(
+          "a[href], button:not([disabled])",
+        )
+      ?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    const onPointer = (e: MouseEvent) => {
+      if (
+        panel &&
+        !panel.contains(e.target as Node) &&
+        !triggerRef.current?.contains(e.target as Node)
+      ) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onPointer);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onPointer);
+    };
+  }, [open]);
+
+  const unread =
+    state.kind === "ok" ? state.data.unreadDueCount : null;
+
+  const due: LoadedReminder[] =
+    state.kind === "ok"
+      ? state.data.occurrences.filter((o) => o.isDue)
+      : [];
+
+  return (
+    <div className="relative">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={
+          unread !== null && unread > 0
+            ? `Notifications, ${unread} unread`
+            : "Notifications"
+        }
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen((o) => !o)}
+        className="relative flex min-h-11 min-w-11 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+      >
+        <Bell className="h-5 w-5" />
+        {unread !== null && unread > 0 && (
+          <span
+            aria-hidden
+            className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-teal-600 px-1 text-[10px] font-semibold leading-none text-white"
+          >
+            {unread > 99 ? "99+" : unread}
+          </span>
+        )}
+      </button>
+      {open && (
+        <div
+          ref={panelRef}
+          role="dialog"
+          aria-label="Notifications"
+          className="absolute right-0 top-full z-50 mt-1 w-80 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg max-sm:fixed max-sm:left-3 max-sm:right-3 max-sm:top-16 max-sm:w-auto"
+        >
+          <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
+            <span className="text-sm font-semibold text-slate-900">
+              Reminders
+            </span>
+            <button
+              type="button"
+              aria-label="Refresh reminders"
+              onClick={() => void refresh()}
+              className="flex min-h-11 min-w-11 items-center justify-center rounded text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+            >
+              <RefreshCw className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="max-h-80 overflow-y-auto">
+            {state.kind === "loading" && (
+              <p className="px-4 py-6 text-center text-sm text-slate-500">
+                Loading…
+              </p>
+            )}
+            {state.kind === "error" && (
+              <div className="px-4 py-6 text-center">
+                <p className="text-sm text-red-700">
+                  Reminders could not be loaded
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void refresh()}
+                  className="mt-3 inline-flex min-h-11 items-center rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {state.kind === "ok" && due.length === 0 && (
+              <p className="px-4 py-6 text-center text-sm text-slate-500">
+                Nothing due right now
+              </p>
+            )}
+            {state.kind === "ok" &&
+              due.slice(0, MAX_ITEMS).map((r) => (
+                <div
+                  key={r.key}
+                  className={`flex items-start gap-2 border-b border-slate-100 px-4 py-3 last:border-0 ${
+                    r.read ? "" : "bg-teal-50/40"
+                  }`}
+                >
+                  {!r.read && (
+                    <span
+                      aria-hidden
+                      className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-teal-500"
+                    />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <Link
+                      href={r.href}
+                      onClick={() => setOpen(false)}
+                      className="block truncate text-sm font-medium text-slate-900 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                    >
+                      {r.action}
+                    </Link>
+                    <p className="truncate text-xs text-slate-500">
+                      {r.customerName} · {r.reference} · due {r.initialDue}
+                    </p>
+                  </div>
+                  <ReminderReadToggle
+                    compact
+                    reminderKey={r.key}
+                    read={r.read}
+                  />
+                </div>
+              ))}
+          </div>
+          <div className="border-t border-slate-100 px-4 py-2.5">
+            <Link
+              href="/reminders"
+              onClick={() => setOpen(false)}
+              className="block text-center text-sm font-medium text-teal-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+            >
+              View reminders
+            </Link>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

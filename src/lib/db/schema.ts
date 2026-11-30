@@ -111,6 +111,8 @@ export type PropertyType = "Commercial" | "Condo" | "HDB" | "Landed";
 
 export type QuotationStatus = "conflict" | "local_draft" | "sending" | "sent" | "superseded" | "sync_failed" | "syncing" | "zoho_draft";
 
+export type ReminderRuleKey = "delivered_checked" | "lead_next_action" | "po_ready" | "sent_logistic" | "sent_to_vendor" | "shipping_sg";
+
 export type RoomType = "Balcony" | "Bedroom" | "Common Toilet" | "Kitchen" | "Living Room" | "Master Bedroom" | "Master Toilet" | "Other" | "Service Yard" | "Study Room";
 
 export type SalesChannel = "carousell" | "standard";
@@ -1265,6 +1267,31 @@ export interface RealtimeSubscription {
   subscription_id: string;
 }
 
+export interface ReminderReadReceipts {
+  anchor_key: string;
+  created_at: Generated<Timestamp>;
+  entity_id: string;
+  id: Generated<string>;
+  is_read: boolean;
+  occurrence_due: Timestamp;
+  read_at: Timestamp | null;
+  rule_key: ReminderRuleKey;
+  updated_at: Generated<Timestamp>;
+  user_id: string;
+}
+
+export interface ReminderRules {
+  delay_days: Generated<number>;
+  description: string;
+  enabled: Generated<boolean>;
+  key: ReminderRuleKey;
+  label: string;
+  position: number;
+  repeat_days: number | null;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
+}
+
 export interface RoomPhotos {
   created_at: Generated<Timestamp>;
   id: Generated<string>;
@@ -1629,6 +1656,8 @@ export interface DB {
   "realtime.messages": RealtimeMessages;
   "realtime.schema_migrations": RealtimeSchemaMigrations;
   "realtime.subscription": RealtimeSubscription;
+  reminder_read_receipts: ReminderReadReceipts;
+  reminder_rules: ReminderRules;
   room_photos: RoomPhotos;
   room_type_labels: RoomTypeLabels;
   rooms: Rooms;

@@ -27,3 +27,5 @@ scripts/set-pricing-calculator-role-local.ts
 scripts/qa-deposit-picker.cjs
 scripts/start-deposit-picker-local.mjs
 scripts/seed-day-labels-local.ts
+scripts/start-reminders-local.mjs
+scripts/qa-reminders-local.ts

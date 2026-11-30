@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 
 import type { SessionData } from "@/lib/auth/get-session";
 
+import { ReminderBell } from "@/components/reminders/reminder-bell";
+
 import { linksForRole } from "./links";
 import { MobileMenu } from "./mobile-menu";
 import { UserMenu } from "./user-menu";
@@ -49,6 +51,7 @@ export function TopNav({ profile }: Props) {
           </div>
         </div>
         <div className="flex items-center gap-2 sm:gap-3">
+          <ReminderBell />
           <UserMenu profile={profile} />
           <MobileMenu role={profile.role} />
         </div>

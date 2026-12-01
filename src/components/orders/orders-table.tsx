@@ -1,12 +1,13 @@
 import Link from "next/link";
 
-import type { FulfilmentStatus } from "@/lib/db/schema";
+import type { FulfilmentStatus, LeadContactChannel } from "@/lib/db/schema";
 import { formatSGD } from "@/lib/money";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
 import {
   type ShipmentCategory,
 } from "@/lib/logistics/shipments";
 
+import { ContactChannelIcon } from "./contact-channel-icon";
 import { StatusBadge } from "./status-badge";
 import { DeleteOrderDialog } from "./delete-order-dialog";
 import { OrderShipmentItems } from "./order-shipment-items";
@@ -20,6 +21,7 @@ export type OrderRow = {
   display_id: string;
   order_reference: string | null;
   customer_name: string;
+  contact_channel?: LeadContactChannel | null;
   development: string | null;
   move_in_date: Date | string | null;
   installation_date: Date | string | null;
@@ -166,8 +168,9 @@ export function OrdersTable({
                 </Link>
               </td>
               <td className="px-4 py-3 font-medium text-slate-900">
-                <Link href={`/orders/${o.id}`} className="block">
-                  {o.customer_name}
+                <Link href={`/orders/${o.id}`} className="flex items-center gap-1.5">
+                  <span>{o.customer_name}</span>
+                  <ContactChannelIcon channel={o.contact_channel} />
                 </Link>
               </td>
               <td className="px-4 py-3 text-slate-600">

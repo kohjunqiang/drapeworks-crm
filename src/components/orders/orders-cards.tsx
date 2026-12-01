@@ -6,6 +6,7 @@ import { primaryOrderIdentifier } from "@/lib/orders/reference";
 
 import { productLineLabel } from "./orders-table";
 
+import { ContactChannelIcon } from "./contact-channel-icon";
 import { StatusBadge } from "./status-badge";
 import type { OrderRow } from "./orders-table";
 import { DeleteOrderDialog } from "./delete-order-dialog";
@@ -48,8 +49,9 @@ export function OrdersCards({ orders, canDelete = false, canSelect = false }: Pr
           <Link href={`/orders/${o.id}`} className="block min-w-0 flex-1 active:bg-slate-50">
           <div className="flex items-start justify-between gap-2 mb-2">
             <div className="min-w-0 flex-1">
-              <div className="font-semibold text-slate-900 truncate">
-                {o.customer_name}
+              <div className="flex min-w-0 items-center gap-1.5 font-semibold text-slate-900">
+                <span className="min-w-0 truncate">{o.customer_name}</span>
+                <ContactChannelIcon channel={o.contact_channel} />
               </div>
               <div className="text-xs text-slate-500 mt-0.5">
                 {[o.development, primaryOrderIdentifier(o.order_reference, o.display_id)]

@@ -147,6 +147,7 @@ export default async function OrdersDashboardPage({
     .selectFrom("orders")
     .innerJoin("customers", "customers.id", "orders.customer_id")
     .leftJoin("profiles", "profiles.id", "orders.consultant_id")
+    .leftJoin("leads", "leads.id", "orders.lead_id")
     .leftJoin("fulfilment_arrangements", (join) =>
       join
         .onRef("fulfilment_arrangements.order_id", "=", "orders.id")
@@ -165,6 +166,7 @@ export default async function OrdersDashboardPage({
       "orders.consultant_id as consultant_id",
       "orders.product_line as product_line",
       "customers.name as customer_name",
+      "leads.contact_channel as contact_channel",
       "profiles.full_name as consultant_name",
       "profiles.email as consultant_email",
     ]);
@@ -329,6 +331,7 @@ export default async function OrdersDashboardPage({
     display_id: r.display_id,
     order_reference: r.order_reference,
     customer_name: r.customer_name,
+    contact_channel: r.contact_channel,
     development: r.development,
     product_line: r.product_line,
     move_in_date: r.move_in_date,

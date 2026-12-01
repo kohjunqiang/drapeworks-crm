@@ -192,6 +192,9 @@ export function ReminderBell() {
                     />
                   )}
                   <div className="min-w-0 flex-1">
+                    <span className="mb-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
+                      {r.fn === "presales" ? "Pre-sales" : "Post-sales"}
+                    </span>
                     <Link
                       href={r.href}
                       onClick={() => setOpen(false)}

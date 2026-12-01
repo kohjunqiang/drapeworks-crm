@@ -449,7 +449,7 @@ export default async function OrdersDashboardPage({
       canManage={canManage}
       referenceTime={new Date().toISOString()}
     >
-    <main className="mx-auto max-w-[1536px] px-4 py-6 sm:px-6 sm:py-8">
+    <main className="w-full min-w-0 px-4 py-6 sm:px-6 sm:py-8">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900">

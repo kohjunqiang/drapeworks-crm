@@ -44,7 +44,9 @@ const PRICE_RE = /^\d+(\.\d{1,2})?$/;
 function SeriesRow({
   row,
   vendors,
+  productLine,
 }: {
+  productLine: "curtain" | "blind";
   row: CurtainSeriesRow;
   vendors: VendorOption[];
 }) {
@@ -134,14 +136,14 @@ function SeriesRow({
         </Select>
         <Input
           inputMode="decimal"
-          placeholder="¥ cost/m"
+          placeholder={productLine === "blind" ? "¥ cost/m²" : "¥ cost/m"}
           value={cost}
           onChange={(e) => setCost(e.target.value)}
           className="w-24"
         />
         <Input
           inputMode="decimal"
-          placeholder="S$ sale/m"
+          placeholder={productLine === "blind" ? "S$ sale/m²" : "S$ sale/m"}
           value={sale}
           onChange={(e) => setSale(e.target.value)}
           className="w-24"
@@ -199,7 +201,7 @@ export function CurtainSeriesDialog({
         </DialogHeader>
         <p className="text-xs text-slate-500">
           Pricing is set per series — every {noun} in a series inherits its
-          vendor, cost and sale price.
+          vendor, cost and sale price. {productLine === "blind" ? "Blind cost and sale rates are per square metre (m²)." : "Curtain rates are per metre of width."}
         </p>
 
         <div className="flex items-center gap-2">
@@ -231,7 +233,7 @@ export function CurtainSeriesDialog({
             </p>
           ) : (
             series.map((s) => (
-              <SeriesRow key={s.id} row={s} vendors={vendors} />
+              <SeriesRow key={s.id} row={s} vendors={vendors} productLine={productLine} />
             ))
           )}
         </div>

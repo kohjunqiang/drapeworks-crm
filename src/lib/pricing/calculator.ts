@@ -183,6 +183,8 @@ export type CalcWindow = BreakdownIdentity & {
   noInstallation?: boolean;
   covering?: "curtain" | "blind";
   widthCm: number | null;
+  heightCm?: number | null;
+  costHeightCm?: number | null;
   /**
    * Manufacturing width, when a set has been confirmed (Phase 13B). Cost only —
    * the sale side always uses widthCm, which is what the customer was quoted on.
@@ -190,10 +192,7 @@ export type CalcWindow = BreakdownIdentity & {
   costWidthCm?: number | null;
   dayPrice?: SeriesPrice | null;
   nightPrice?: SeriesPrice | null;
-  // Phase 12 — a blind occupies the window INSTEAD of curtains, so this is
-  // mutually exclusive with day/night. Priced per metre of width like a
-  // curtain, but with no style multiplier and no track. Phase 14 gave it
-  // add-ons, which it had never had.
+  // Blinds price by measured area, with no style multiplier or curtain track.
   blindPrice?: SeriesPrice | null;
   /**
    * The add-ons this window carries, already resolved. The calculator prices
@@ -274,32 +273,23 @@ function curtainLeg(
   };
 }
 
-// A blind, priced by width like a curtain but WITHOUT the style multiplier:
-// the multiplier buys extra fabric for gathering, and a blind hangs flat.
-//
-// NOTE: the Excel prices blinds by area (height x width). Per-width is a
-// deliberate product decision -- see docs/specs/phase-12 §2.1 -- with the known
-// consequence that height does not affect the price.
+// Blind rates are per square metre. Manufacturing dimensions affect COST only;
+// unlike gathered curtain fabric, a blind uses its exact rectangular area.
 function blindLeg(
-  price: SeriesPrice | null | undefined,
-  widthCm: number | null,
-  costWidthCm: number | null | undefined,
+  price: SeriesPrice | null | undefined, widthCm: number | null,
+  heightCm: number | null | undefined, costWidthCm?: number | null, costHeightCm?: number | null,
 ): Money {
-  if (!price || widthCm == null || widthCm <= 0) return ZERO;
-  const widthM = widthCm / 100;
-  const costWidthM = costWidthOf(widthCm, costWidthCm) / 100;
+  if (!price || !validBlindDimension(widthCm) || !validBlindDimension(heightCm)) return ZERO;
+  const area = widthCm * heightCm / 10000;
+  const costArea = (validBlindDimension(costWidthCm) ? costWidthCm : widthCm) *
+    (validBlindDimension(costHeightCm) ? costHeightCm : heightCm) / 10000;
   return {
-    costRmbCents: Math.round(costWidthM * (price.costRmbCents ?? 0)),
-    // Do not turn an unpriced series into a valid-looking S$300 quote. The
-    // starting price applies only after the catalogue has a sale rate.
-    saleSgdCents:
-      price.saleSgdCents == null
-        ? 0
-        : Math.max(
-            Math.round(widthM * price.saleSgdCents),
-            blindMinimumSgdCents(price.label),
-          ),
+    costRmbCents: Math.round(costArea * (price.costRmbCents ?? 0)),
+    saleSgdCents: price.saleSgdCents == null ? 0 : Math.max(Math.round(area * price.saleSgdCents), blindMinimumSgdCents(price.label)),
   };
+}
+function validBlindDimension(value: number | null | undefined): value is number {
+  return value != null && Number.isFinite(value) && value > 0 && value <= 1000;
 }
 
 // An add-on: per-metre scales by width, per-unit is a flat charge.
@@ -506,14 +496,13 @@ export function windowQuote(
       legs: charged(extra.legs),
     };
   }
-  // A blind window is priced and installed on its own terms: per metre of
-  // width, with NO style multiplier (that models gathered fabric fullness, and
+  // A blind window is priced by measured area, with NO style multiplier (that models gathered fabric fullness, and
   // a blind doesn't gather) and no track (a blind carries its own headrail).
   // Its covering cost still joins the air-freight base, which is why it is
   // returned as curtainCostRmbCents.
   if (win.blindPrice) {
-    const leg = blindLeg(win.blindPrice, win.widthCm, win.costWidthCm);
-    const measured = win.widthCm != null && win.widthCm > 0;
+    const leg = blindLeg(win.blindPrice, win.widthCm, win.heightCm, win.costWidthCm, win.costHeightCm);
+    const measured = validBlindDimension(win.widthCm) && validBlindDimension(win.heightCm);
     // No covering, no add-on. An unmeasured blind is free on both sides, and a
     // flat per-unit add-on must not be the exception that slips through.
     const extra = measured
@@ -710,7 +699,7 @@ export function marginBps(netCostSgdCents: number, saleSgdCents: number): number
   return Math.round((1 - netCostSgdCents / saleSgdCents) * 10000);
 }
 
-const installFor = (offering: Offering, a: CalcAssumptions): number =>
+export const installFor = (offering: Offering, a: CalcAssumptions): number =>
   offering === "blind"
     ? a.handymanBlindsSgdCents
     : offering === "double"
@@ -907,7 +896,12 @@ export function computeQuote(
 ): QuoteResult {
   const { totals, packageQuote } = curtainQuoteTotals(windows, a, curtainPackage);
   const result = finaliseQuote(totals, a, freightMode, extraInstallSgdCents, discountBps, CURTAINS_AND_BLINDS_ORDER_MINIMUM_SGD_CENTS);
-  return applyCurtainPackageResult(result, packageQuote);
+  const priced = applyCurtainPackageResult(result, packageQuote);
+  const missing = windows.flatMap((window, index) => (window.covering === "blind" || window.blindPrice) &&
+    (!validBlindDimension(window.widthCm) || !validBlindDimension(window.heightCm))
+    ? [`${window.roomLabel || `Room ${(window.roomIndex ?? index) + 1}`} · ${window.itemLabel || "Blind"}: enter valid width and height to calculate.`] : []);
+  return missing.length ? { ...priced, pricingIssues: [...(priced.pricingIssues ?? []), ...missing], saleSgdCents: 0,
+    discountedSaleSgdCents: 0, groupbuySgdCents: 0, marginBps: 0, groupbuyMarginBps: 0 } : priced;
 }
 
 export function applyCurtainPackageResult(result: QuoteResult, packageQuote: ReturnType<typeof resolveCurtainPackageQuote> | null): QuoteResult {

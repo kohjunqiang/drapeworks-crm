@@ -115,7 +115,7 @@ describe("a confirmed manufacturing set does not raise the stale banner", () => 
       {
         roomIndex: 0,
         widthCm: 242,
-        blindPrice: BLIND,
+        heightCm: 100, blindPrice: BLIND,
         addons: [],
       },
     ];

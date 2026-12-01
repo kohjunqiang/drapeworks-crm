@@ -32,7 +32,6 @@ export async function upsertCurtainSeries(input: unknown) {
       parsed.sale_sgd && parsed.sale_sgd !== ""
         ? dollarsToCents(parsed.sale_sgd)
         : null,
-    calc_method: parsed.calc_method,
   };
 
   try {
@@ -48,13 +47,16 @@ export async function upsertCurtainSeries(input: unknown) {
           created_by: session.user.id,
           product_line: parsed.product_line,
           ...pricing,
+          calc_method: parsed.product_line === "blind" ? "by_sqm" : parsed.calc_method,
         })
         .execute();
     } else {
       if (!parsed.id) throw new Error("Missing series id");
+      const current = await db.selectFrom("curtain_series").select("product_line").where("id", "=", parsed.id).executeTakeFirst();
+      if (!current) throw new Error("Series not found");
       await db
         .updateTable("curtain_series")
-        .set({ name: parsed.name, ...pricing })
+        .set({ name: parsed.name, ...pricing, calc_method: current.product_line === "blind" ? "by_sqm" : parsed.calc_method })
         .where("id", "=", parsed.id)
         .execute();
     }

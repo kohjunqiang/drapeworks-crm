@@ -31,23 +31,23 @@ describe("quick quote adapter", () => {
   it("matches existing whole-home curtain/blind engine to the cent including freight, tracks, installation, automatic add-ons and discount", () => {
     const input = values(); input.discount = "7.25"; input.extraInstallation = "18.30"; input.freight = "sea";
     input.rooms[0].windows[0].dayTrack = false;
-    input.rooms.push({ id: "bedroom", label: "Bedroom", windows: [{ ...newCalculatorWindow("blind-window", "blind"), width: "245", blindId: "blind", noInstallation: true }] });
+    input.rooms.push({ id: "bedroom", label: "Bedroom", windows: [{ ...newCalculatorWindow("blind-window", "blind"), width: "245", height: "100", blindId: "blind", noInstallation: true }] });
     const actual = quickQuote(input, data);
     const expected = computeQuote([
       { roomIndex: 0, roomLabel: "Living Room", covering: "curtain", widthCm: 300, noInstallation: false,
         dayPrice: { costRmbCents: 2500, saleSgdCents: 6000, label: "Essential" }, nightPrice: { costRmbCents: 4500, saleSgdCents: 12000, label: "Performance" }, dayTrackRequired: false, nightTrackRequired: true, addons: [], comboPriceSgdCents: null },
-      { roomIndex: 1, roomLabel: "Bedroom", covering: "blind", widthCm: 245, noInstallation: true,
+      { roomIndex: 1, roomLabel: "Bedroom", covering: "blind", widthCm: 245, heightCm: 100, noInstallation: true,
         blindPrice: { costRmbCents: 5000, saleSgdCents: 15000, label: "Roller" }, addons: [{ key: "extra_shipping", label: "Wide blind", costRmbCents: 1000, saleSgdCents: 2000, basis: "per_unit" }] },
     ], assumptions, "sea", 1830, 725);
     expect(actual.complete).toBe(true); expect(actual.quote).toEqual(expected);
   });
-  it("uses width-based blinds; entered heights do not change price", () => {
+  it("uses blind area; changing height changes item price", () => {
     const input = values(); input.rooms[0].windows[0] = { ...newCalculatorWindow("w", "blind"), width: "200", height: "100", blindId: "blind" };
     const first = quickQuote(input, data); input.rooms[0].windows[0].height = "300";
-    expect(quickQuote(input, data).quote).toEqual(first.quote);
+    expect(quickQuote(input, data).items[0].subtotalCents).toBe(first.items[0].subtotalCents! * 3);
   });
   it("crosses the current automatic add-on threshold, not an Excel threshold", () => {
-    const input = values(); input.rooms[0].windows[0] = { ...newCalculatorWindow("w", "blind"), width: "200", blindId: "blind" };
+    const input = values(); input.rooms[0].windows[0] = { ...newCalculatorWindow("w", "blind"), width: "200", height: "100", blindId: "blind" };
     expect(quickQuote(input, data).windows[0].addons).toEqual([]);
     input.rooms[0].windows[0].width = "201";
     expect(quickQuote(input, data).windows[0].addons).toHaveLength(1);
@@ -153,7 +153,7 @@ describe("quick-entry defaults and neutral pending inputs", () => {
     expect(finalQuoteMetrics(fresh.quote.discountedSaleSgdCents, fresh.quote.netCostSgdCents, "2200", fresh.complete)).toMatchObject({ profitCents: null, margin: null });
     input.rooms[0].windows[0].dayId = "";
     expect(quickQuote(input, { ...data, options }).issues).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "missing_selection", severity: "pending" })]));
-    input.rooms[0].windows[0] = { ...newQuickQuoteWindow("b", options, "blind"), width: "300" };
+    input.rooms[0].windows[0] = { ...newQuickQuoteWindow("b", options, "blind"), width: "300", height: "100" };
     expect(quickQuote(input, { ...data, options }).issues).toEqual([expect.objectContaining({ kind: "missing_selection", severity: "pending", message: expect.stringContaining("Select blind type to calculate") })]);
   });
   it.each(["0", "-1", "abc", "300.5", "1001"])("keeps nonblank invalid width %s an error", (width) => {
@@ -227,4 +227,36 @@ describe("worksheet inclusion and item pricing", () => {
     expect(actual).toMatchObject({ roomCount: 3, coveringCount: 3, complete: true });
     expect(actual.items.every((item) => item.includedInPackage)).toBe(true);
   });
+});
+
+
+describe("blind pending height and mesh defaults", () => {
+  it("keeps a manual price while a blind height is blank and recomputes on completion", () => {
+    const input = values(); input.rooms[0].windows.push({ ...newCalculatorWindow("blind", "blind"), width: "200", blindId: "blind" });
+    const pending = quickQuote(input, data);
+    expect(pending.complete).toBe(false); expect(pending.issues).toEqual([expect.objectContaining({ kind: "missing_height", severity: "pending" })]);
+    expect(finalQuoteMetrics(pending.quote.discountedSaleSgdCents, pending.quote.netCostSgdCents, "987", pending.complete)).toMatchObject({ cents: 98700, margin: null });
+    input.rooms[0].windows[1].height = "180";
+    const ready = quickQuote(input, data);
+    expect(ready.complete).toBe(true); expect(finalQuoteMetrics(ready.quote.discountedSaleSgdCents, ready.quote.netCostSgdCents, "987", ready.complete).margin).not.toBeNull();
+  });
+  it("defaults only newly introduced mesh to selectable Black or first colour and Single Left", () => {
+    const colours = [{ id: "white", name: "White", selectable: true }, { id: "black", name: "Black", selectable: true }];
+    const window = newCalculatorWindow("w");
+    const mesh = changeCovering(window, "mesh", [], colours);
+    expect(mesh).toMatchObject({ width: "", height: "", meshColourId: "black", meshDraw: "Single Left", meshCategoryId: "" });
+    expect(changeCovering(window, "mesh", [], [{ ...colours[1], selectable: false }, colours[0]]).meshColourId).toBe("white");
+    expect(changeCovering(window, "mesh").meshColourId).toBe("");
+    expect(changeCovering({ ...mesh, meshColourId: "white", meshDraw: "Double" }, "mesh", [], colours)).toMatchObject({ meshColourId: "white", meshDraw: "Double" });
+    expect(changeCovering({ ...mesh, meshColourId: "", meshDraw: "" }, "mesh", [], colours)).toMatchObject({ meshColourId: "", meshDraw: "" });
+  });
+});
+
+
+it("keeps installation covering numbers aligned when the first preset covering is untouched", () => {
+  const input = values();
+  input.rooms[0].windows.unshift({ ...newCalculatorWindow("unused"), active: false });
+  const result = quickQuote(input, data);
+  expect(result.installationRooms[0].lines[0].label).toContain("Covering 2");
+  expect(result.installationRooms[0].totalCents).toBe(result.quote.automaticInstallSgdCents);
 });

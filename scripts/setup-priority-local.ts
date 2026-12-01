@@ -11,6 +11,7 @@ const url = new URL(connectionString);
 if (url.hostname !== "127.0.0.1" || url.port !== "55439" || url.pathname !== "/drapeworks_priority_local") throw new Error("Refusing non-test destination");
 const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString, ssl: false, max: 1 }) }) });
 const skip = new Set([
+  "20260903134000_close_germaine_and_dawn_won",
   "20260903110000_import_germaine_order_shell", "20260903112000_import_dawn_order_shell", "20260903113000_import_isaac_order_shell",
   "20260903131000_exclude_shimin_repeat_appointment_conversion", "20260903132000_close_isaac_won",
 ]);

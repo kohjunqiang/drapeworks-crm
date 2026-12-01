@@ -36,23 +36,28 @@ pipeline and the cost engine, blinds are **not** a separate order type. They sit
 a curtain order. `orders.product_line` stays `curtain | mesh`; the "Curtains" card at
 `/orders/new` is relabelled **Curtains & Blinds**.
 
-### 2.1 Pricing decision — per width, not per area
+### 2.1 Pricing decision — by area (updated 1 December 2026)
 
-The working Excel prices blinds by area (`Height × Width × CostPerM`) while curtains
-price per metre of width. **We are deliberately not doing that.** Blinds price per metre
-of width, exactly like a curtain leg.
+The current user-approved rule supersedes the original width-only decision:
+blinds price by measured width × height in cm ÷ 10,000 × the per-square-metre
+rate, rounded to integer cents. A 200 × 180 cm Roller at S$95/m² has an item
+sale of S$342 before whole-order minimums and discounts. Both dimensions are
+required for a complete quote. Curtains remain width-priced; mesh retains its
+own area rounding and per-leaf minimum rules.
 
-This was an explicit product decision, taken with the consequence stated: a 3 m-tall
-blind and a 1 m-tall blind on the same width quote identically. If blind margins later
-come in wrong on tall windows, this is the first thing to revisit — the `by_sqm` value
-on `pricing_calc_method` is still there, still inert, and is where an area-based
-implementation would hook in.
+Blind COGS uses exact manufacturing width × manufacturing height when available,
+falling back independently to measured dimensions. Manufacturing changes never
+change the customer's measured-area sale. No curtain fullness or 10 cm fabric
+round-up applies to blind material; width-based add-ons keep their existing rules.
+Blind minimums and fixed per-covering installation remain in force. Catalogue
+blind rates are labelled per m² and `calc_method` is `by_sqm`. This change does
+not rewrite historical quoted prices, package snapshots or calc baselines.
 
 ### 2.2 What blinds do *not* inherit from curtains
 
 | Curtain behaviour | Applies to blinds? | Why |
 |---|---|---|
-| Per-metre-of-width rate | **Yes** | §2.1 |
+| Per-metre-of-width rate | **No** | Blinds use measured area; §2.1 |
 | `draw` direction | **Yes**, as control side | A blind has a chain/control side. Reuses the existing column, restricted to the two single values and relabelled — see §5. |
 | Style multiplier on cost | No | The multiplier models gathered fabric fullness (~2× material). Blinds don't gather. |
 | S-Fold / Slim Tracks add-ons | No | Curtain-specific hardware. |
@@ -396,7 +401,7 @@ Following the `mesh-calculator.test.ts` pattern:
 5. ✅ Consultation form (toggle, option filtering, chooser relabel)
 6. ✅ Read surfaces (§8)
 7. ⬜ **Seed the first blind series through the admin UI** — needs real data: series
-   name, vendor, cost (RMB/m) and sale (SGD/m). Until then the Blinds tab is empty and
+   name, vendor, cost (RMB/m²) and sale (SGD/m²). Until then the Blinds tab is empty and
    the Curtains/Blinds toggle stays hidden on consultations, by design.
 8. ⬜ **Browser QA while logged in** — the automated verification below covers the data
    and pricing paths, but nobody has clicked through the Product tabs or the toggle in a
@@ -406,7 +411,7 @@ Following the `mesh-calculator.test.ts` pattern:
 pass (20 new). Two rolled-back-transaction checks against the live schema: all eight
 `validate_window_shape` cases behave as specified (§3.1), and the full blind path —
 blind series → blind type with null category → blind window in a Master Toilet →
-quote join → S$140 on 2.0m at S$70/m with no style multiplier, installed at the blinds
+quote join → S$140 on a 2.0 × 1.0m blind at S$70/m² with no style multiplier, installed at the blinds
 rate — round-trips correctly.
 
 Steps 1–4 were shippable without step 5 only because the option loader filters on

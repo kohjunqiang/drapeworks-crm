@@ -134,7 +134,7 @@ describe("integrated quote", () => {
   });
   it("replaces matching add-on sale but preserves COGS, tracks, freight, install and other items", () => {
     const windows = [window({addons:[sfold,{label:"Special delivery",costRmbCents:500,saleSgdCents:2000,basis:"per_unit"}]}),
-      {roomIndex:1,widthCm:200,blindPrice:fabric("Roller"),addons:[sfold]}];
+      {roomIndex:1,widthCm:200,heightCm: 100, blindPrice:fabric("Roller"),addons:[sfold]}];
     const normal = computeQuote(windows,assumptions);
     const packaged = computeQuote(windows,assumptions,"air",0,1000,context());
     expect(packaged.pricingIssues).toEqual([]);

@@ -44,7 +44,7 @@ export function QuoteCard({
 
   if (quote.pricingIssues?.length) return (
     <section className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-      <h2 className="font-semibold">Package pricing needs attention</h2>
+      <h2 className="font-semibold">Quote needs attention</h2>
       <ul className="mt-2 list-disc pl-4">{quote.pricingIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul>
       <p className="mt-2">The saved customer price has not changed. Resolve these items before re-quoting.</p>
     </section>

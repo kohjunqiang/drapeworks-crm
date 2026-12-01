@@ -151,6 +151,7 @@ export function LiveQuote({
           return {
             ...where,
             covering: "blind",
+            heightCm: toWidthCm(w.height_cm),
             widthCm,
             noInstallation: w.no_installation ?? false,
             blindPrice: priceOf(w.blind_type_id || undefined),
@@ -276,7 +277,7 @@ export function LiveQuote({
           </div>
         ) : (
           <span className="text-xs text-slate-400">
-            {quote.pricingIssues?.length ? "Resolve package pricing below to see a quote" : "Select priced curtains + widths to see the margin"}
+            {quote.pricingIssues?.length ? "Complete the measurements and pricing below to see a quote" : "Select materials and enter dimensions to see the margin"}
           </span>
         )}
       </div>
@@ -299,8 +300,8 @@ export function LiveQuote({
         </p>
       )}
       {!!quote.pricingIssues?.length && (
-        <div role="alert" className="mt-2 rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
-          <p className="font-semibold">Package pricing incomplete — final save is blocked</p>
+        <div role="status" className="mt-2 rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-600">
+          <p className="font-semibold">Quote incomplete — review before final save</p>
           <ul className="mt-1 list-disc pl-4">{quote.pricingIssues.map((issue) => <li key={issue}>{issue}</li>)}</ul>
         </div>
       )}

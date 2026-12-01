@@ -203,3 +203,7 @@ Mesh gates on its chooser card; blinds gate on the Curtains/Blinds toggle.
 - Submitting without `handleSubmit(...)` wrapper
 - Deriving a user-chosen discriminator from something else on save or load
 - "Fixing" a supplied catalogue label
+
+### Blind area pricing (1 December 2026)
+
+Blind material rates are per square metre. Both measured width and height are required for a complete quote; an incomplete blind must suppress the whole recommendation and margin without replacing a manual quoted price. Manufacturing width/height affect cost only. Curtain widths, blind add-on widths, mesh pricing, and existing order snapshots retain their separate rules. This supersedes the original Phase 12 width-only blind decision.

@@ -75,12 +75,12 @@ describe("mesh and mixed worksheet quotes", () => {
     expect(result.quote.minimumOrderSgdCents).toBe(55000);
     expect(result.quote.saleSgdCents).toBe(55000); expect(result.quote.discountedSaleSgdCents).toBe(55000);
   });
-  it("retains curtain engine results without mesh, and blind height never changes pricing", () => {
+  it("retains curtain engine results without mesh, and blind height changes area pricing", () => {
     const result = quickQuote(input(curtainWindow()), data);
     expect(result.quote).toEqual(computeQuote(result.windows, assumptions));
     const blind = { ...newCalculatorWindow("blind", "blind"), width: "200", height: "100", blindId: "blind" };
-    expect(quickQuote(input(blind), data).quote).toEqual(quickQuote(input({ ...blind, height: "300" }), data).quote);
-    expect(quickQuote(input({ ...blind, height: "" }), data).complete).toBe(true);
+    expect(quickQuote(input({ ...blind, height: "300" }), data).items[0].subtotalCents).toBe(quickQuote(input(blind), data).items[0].subtotalCents! * 3);
+    expect(quickQuote(input({ ...blind, height: "" }), data).complete).toBe(false);
     expect(quickQuote(input({ ...blind, height: "bad" }), data).complete).toBe(false);
   });
   it("prices mesh beside a curtain package without adding package rooms or another groupbuy discount", () => {
@@ -132,4 +132,17 @@ describe("mesh and mixed worksheet quotes", () => {
     store.write("a", { values: input(meshWindow()), override: "" });
     expect(store.read("a")).toEqual({ values: input(meshWindow()), override: "" });
   });
+});
+
+
+it("installation room lines sum exactly across curtains, blinds, mesh, double panels and exclusions", () => {
+  const values = input(curtainWindow(), meshWindow({ meshDraw: "Double" }), { ...newCalculatorWindow("blind", "blind"), width: "200", height: "180", blindId: "blind", noInstallation: true });
+  values.rooms.push({ id: "second", label: "Same name", windows: [meshWindow({ id: "mesh-2" })] });
+  const result = quickQuote(values, data);
+  expect(result.complete).toBe(true);
+  expect(result.installationRooms.reduce((sum, room) => sum + room.totalCents, 0)).toBe(result.quote.automaticInstallSgdCents);
+  expect(result.installationRooms[0].lines).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "mesh", quantity: 1, rateCents: 6000, totalCents: 6000 }),
+    expect.objectContaining({ id: "blind", quantity: 0, rateCents: 8000, totalCents: 0, excluded: true }),
+  ]));
 });

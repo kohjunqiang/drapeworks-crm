@@ -2,11 +2,11 @@ import type { ActiveCombo } from "@/lib/db/combos";
 import type { CurtainPackageRow } from "@/lib/db/product-pricing-settings";
 import { resolveWindowAddons, toCalcAddons } from "@/lib/orders/window-addons";
 import { newCalculatorWindow, pricingCalculatorSchema, calculatorDefaults, type CalculatorRoom, type CalculatorValues, type CalculatorWindow } from "@/lib/validation/pricing-calculator";
-import { applyCurtainPackageResult, curtainQuoteTotals, finaliseQuote, computeQuote, marginBps, windowQuote, type CalcWindow } from "./calculator";
+import { applyCurtainPackageResult, curtainQuoteTotals, finaliseQuote, computeQuote, marginBps, installFor, windowQuote, type CalcWindow } from "./calculator";
 import { makePackageContext } from "./curtain-package-rules";
-import type { CalcConfig, MeshCalcConfig } from "./order-quote";
+import type { CalcConfig, MeshCalcConfig, MeshCatalogueOption } from "./order-quote";
 
-import { computeMeshQuote, meshInstallUnits, meshQuoteTotals, panelQuote, type MeshPanel } from "./mesh-calculator";
+import { computeMeshQuote, isMeasured, meshInstallUnits, meshQuoteTotals, panelQuote, type MeshPanel } from "./mesh-calculator";
 import { resolveMeshSystem } from "@/lib/orders/mesh-system";
 import { CURTAINS_AND_BLINDS_ORDER_MINIMUM_SGD_CENTS } from "./order-minimums";
 
@@ -36,9 +36,9 @@ const usesDay = (covering: CalculatorWindow["covering"]) => covering === "day" |
 const usesNight = (covering: CalculatorWindow["covering"]) => covering === "night" || covering === "both";
 
 /** Used by both Add room and Add another covering. Dimensions stay blank. */
-export function newQuickQuoteWindow(id: string, options: readonly QuickQuoteOption[], covering: CalculatorWindow["covering"] = "both"): CalculatorWindow {
+export function newQuickQuoteWindow(id: string, options: readonly QuickQuoteOption[], covering: CalculatorWindow["covering"] = "both", colours: readonly MeshCatalogueOption[] = []): CalculatorWindow {
   const window = newCalculatorWindow(id, covering);
-  return { ...window,
+  return { ...window, ...(covering === "mesh" ? meshDefaults(colours) : {}),
     dayId: usesDay(covering) ? essentialOptionId(options, "Day") : "",
     nightId: usesNight(covering) ? essentialOptionId(options, "Night") : "" };
 }
@@ -78,14 +78,18 @@ export function meshMeasurement(raw: string): number | null {
   const hundredths = decimalCents(raw);
   return hundredths !== null && hundredths > 0 && hundredths <= 100000 ? hundredths / 100 : null;
 }
-export function changeCovering(window: CalculatorWindow, covering: CalculatorWindow["covering"], options: readonly QuickQuoteOption[] = []): CalculatorWindow {
+export function meshDefaults(colours: readonly MeshCatalogueOption[]) {
+  const selectable = colours.filter((colour) => colour.selectable);
+  return { meshColourId: (selectable.find((colour) => colour.name.trim().toLowerCase() === "black") ?? selectable[0])?.id ?? "", meshDraw: "Single Left" as const };
+}
+export function changeCovering(window: CalculatorWindow, covering: CalculatorWindow["covering"], options: readonly QuickQuoteOption[] = [], colours: readonly MeshCatalogueOption[] = []): CalculatorWindow {
   return { ...window, covering, addonIds: [], comboId: "",
     dayId: usesDay(covering) ? window.dayId || (!usesDay(window.covering) ? essentialOptionId(options, "Day") : "") : "",
     nightId: usesNight(covering) ? window.nightId || (!usesNight(window.covering) ? essentialOptionId(options, "Night") : "") : "",
     blindId: covering === "blind" ? window.blindId : "",
     meshCategoryId: covering === "mesh" ? window.meshCategoryId ?? "" : "",
-    meshColourId: covering === "mesh" ? window.meshColourId ?? "" : "",
-    meshDraw: covering === "mesh" ? window.meshDraw ?? "" : "" };
+    meshColourId: covering === "mesh" ? (window.covering === "mesh" ? window.meshColourId ?? "" : meshDefaults(colours).meshColourId) : "",
+    meshDraw: covering === "mesh" ? (window.covering === "mesh" ? window.meshDraw ?? "" : "Single Left") : "" };
 }
 export function finalQuoteMetrics(calculatedCents: number, netCostCents: number, override: string | null, complete: boolean) {
   const cents = override === null ? calculatedCents : decimalCents(override);
@@ -120,8 +124,8 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
       const heightCm = measure(window.height);
       if (window.width.trim() === "") issue("missing_width", "Enter width to calculate.", "pending");
       else if (widthCm === null) issue("invalid_measurement", isMesh ? "Enter a width above 0 and up to 1000 cm, with up to two decimals." : "Enter a width from 1 to 1000 cm (whole centimetres).");
-      // Height does not price curtains/blinds in today's CRM. It is optional,
-      // but an entered invalid height must never look accepted.
+      if (window.covering === "blind" && window.height.trim() === "") issue("missing_height", "Enter height to calculate the blind area.", "pending");
+      // Curtain height is optional; blinds and mesh require both dimensions.
       if (window.height.trim() !== "" && heightCm === null) issue("invalid_measurement", isMesh ? "Enter a height above 0 and up to 1000 cm, with up to two decimals." : "Height must be from 1 to 1000 cm (whole centimetres).");
       if (isMesh) {
         if (window.height.trim() === "") issue("missing_height", "Enter height to calculate mesh.", "pending");
@@ -169,7 +173,7 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
       const common = { roomIndex, roomLabel: room.label, widthCm, noInstallation: window.noInstallation, covering,
         addons: toCalcAddons(resolved) } as const;
       return covering === "blind"
-        ? { ...common, blindPrice: price(window.blindId, "blind") }
+        ? { ...common, heightCm, blindPrice: price(window.blindId, "blind") }
         : { ...common, dayPrice: window.covering !== "night" ? price(window.dayId, "day") : null,
           nightPrice: window.covering !== "day" ? price(window.nightId, "night") : null,
           dayTrackRequired: window.dayTrack, nightTrackRequired: window.nightTrack, comboPriceSgdCents: combo?.priceSgdCents ?? null };
@@ -224,6 +228,20 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
   }));
   items.push(...panels.map((panel, index) => ({ windowId: meshInputs[index].id, includedInPackage: false,
     subtotalCents: !data.mesh || issues.some((issue) => issue.windowId === meshInputs[index].id) ? null : panelQuote(panel, data.mesh.book).saleSgdCents })));
-  return { meshInstallCount: meshInstallUnits(panels), panels, quote, issues, complete: issues.length === 0, windows, packageContext, items,
+  const installationRooms = activeRooms.map((room) => {
+    const lines = room.windows.map((input, index) => {
+      const originalIndex = values.rooms.find((original) => original.id === room.id)?.windows.findIndex((window) => window.id === input.id) ?? index;
+      const curtainIndex = curtainInputs.findIndex((window) => window.id === input.id);
+      const meshIndex = meshInputs.findIndex((window) => window.id === input.id);
+      const offering = curtainIndex >= 0 ? windowQuote(windows[curtainIndex], data.config.assumptions).offering : "none";
+      const rateCents = meshIndex >= 0 ? data.mesh?.assumptions.handymanMeshSgdCents ?? 0 : installFor(offering, data.config.assumptions);
+      const measured = meshIndex >= 0 ? isMeasured(panels[meshIndex]) : offering !== "none";
+      const quantity = measured && !input.noInstallation ? 1 : 0;
+      return { id: input.id, label: `Covering ${originalIndex + 1} · ${input.covering === "mesh" ? "Mesh panel" : input.covering === "blind" ? "Blind" : offering === "double" ? "Day & night curtains" : "Curtain"}`,
+        quantity, rateCents, totalCents: quantity * rateCents, excluded: input.noInstallation };
+    });
+    return { id: room.id, label: room.label, lines, totalCents: lines.reduce((sum, line) => sum + line.totalCents, 0) };
+  });
+  return { installationRooms, meshInstallCount: meshInstallUnits(panels), panels, quote, issues, complete: issues.length === 0, windows, packageContext, items,
     roomCount: activeRooms.length, coveringCount: windows.length + panels.length };
 }

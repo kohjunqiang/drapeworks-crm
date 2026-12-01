@@ -357,12 +357,14 @@ type WindowPriceRow = {
   track_only: boolean;
   track_kind: string | null;
   width_cm: number | null;
+  height_cm: number | null;
   /**
    * The width the vendor is actually cutting, present only once the order's
    * manufacturing set has been confirmed. Cost side only — see
    * CalcWindow.costWidthCm.
    */
   mfg_width_cm: number | null;
+  mfg_height_cm: number | null;
   day_track_required: boolean;
   night_track_required: boolean;
   no_installation: boolean;
@@ -418,6 +420,8 @@ function rowToCalcWindow(
     return {
       ...where,
       covering: "blind",
+      heightCm: w.height_cm,
+      costHeightCm: w.mfg_height_cm,
       widthCm: w.width_cm,
       costWidthCm: w.mfg_width_cm,
       noInstallation: w.no_installation,
@@ -513,7 +517,9 @@ export async function computeOrderQuote(
         "rooms.label as room_label",
         "rooms.position as room_position",
         "windows.width_cm as width_cm",
+        "windows.height_cm as height_cm",
         "mm.mfg_width_cm as mfg_width_cm",
+        "mm.mfg_height_cm as mfg_height_cm",
         "dcs.cost_rmb_cents as day_cost",
         "dcs.sale_sgd_cents as day_sale",
         "dcs.name as day_series",
@@ -679,7 +685,9 @@ export async function orderStaleFlags(
           "rooms.label as room_label",
           "rooms.position as room_position",
           "windows.width_cm as width_cm",
+          "windows.height_cm as height_cm",
           "mm.mfg_width_cm as mfg_width_cm",
+          "mm.mfg_height_cm as mfg_height_cm",
           "dcs.cost_rmb_cents as day_cost",
           "dcs.sale_sgd_cents as day_sale",
         "dcs.name as day_series",

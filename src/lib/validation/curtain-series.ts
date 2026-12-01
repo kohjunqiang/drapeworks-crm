@@ -33,8 +33,8 @@ export const curtainSeriesSchema = z.object({
   is_active: z.boolean().optional(),
   // Pricing — all optional.
   vendor_id: vendorField,
-  cost_rmb: priceField, // vendor cost per metre (RMB)
-  sale_sgd: priceField, // curated sale price per metre (SGD)
+  cost_rmb: priceField, // RMB rate: per metre for curtains, per m² for blinds
+  sale_sgd: priceField, // SGD rate: per metre for curtains, per m² for blinds
   calc_method: z.enum(CURTAIN_CALC_METHODS).default("by_width"),
   product_line: z.enum(CURTAIN_PRODUCT_LINES).default("curtain"),
 });

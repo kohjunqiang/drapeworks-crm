@@ -63,7 +63,7 @@ export function ProductLineChooser({
         <Card
           href={`/orders/new?product=curtain${sourceQuery}`}
           title="Curtains & Blinds"
-          blurb="Day and night curtains, tracks and add-ons, or blinds — priced per metre of width."
+          blurb="Day and night curtains priced by width, or blinds priced by width × height. Tracks and add-ons follow their own rates."
           icon="🪟"
         />
         {meshEnabled && (

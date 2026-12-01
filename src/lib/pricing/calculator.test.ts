@@ -229,7 +229,7 @@ describe("computeQuote — cost breakdown by room", () => {
           roomIndex: 1,
           roomLabel: "Bedroom",
           widthCm: 150,
-          blindPrice: { ...SIGNATURE, label: "Korean Combi" },
+          heightCm: 100, blindPrice: { ...SIGNATURE, label: "Korean Combi" },
           addons: [],
         },
       ],
@@ -361,7 +361,7 @@ describe("computeQuote — cost breakdown by room", () => {
           roomIndex: 0,
           roomLabel: "Bedroom",
           widthCm: 150,
-          blindPrice: { ...SIGNATURE, label: "Korean Combi" },
+          heightCm: 100, blindPrice: { ...SIGNATURE, label: "Korean Combi" },
           addons: [],
         },
       ],
@@ -736,9 +736,9 @@ describe("windowQuote — no covering, no add-on", () => {
 });
 
 describe("windowQuote — blinds", () => {
-  it("prices by width with NO style multiplier on cost", () => {
+  it("prices a 1m-high blind by area with no style multiplier", () => {
     const q = windowQuote(
-      { widthCm: 200, blindPrice: BLIND, addons: [] },
+      { widthCm: 200, heightCm: 100, blindPrice: BLIND, addons: [] },
       ASSUMPTIONS,
     );
 
@@ -752,7 +752,7 @@ describe("windowQuote — blinds", () => {
     const q = windowQuote(
       {
         widthCm: 100,
-        blindPrice: { ...BLIND, label: "Venetian Blinds" },
+        heightCm: 100, blindPrice: { ...BLIND, label: "Venetian Blinds" },
         addons: [BLACKOUT],
       },
       ASSUMPTIONS,
@@ -765,7 +765,7 @@ describe("windowQuote — blinds", () => {
     const q = windowQuote(
       {
         widthCm: 100,
-        blindPrice: {
+        heightCm: 100, blindPrice: {
           costRmbCents: 4_000,
           saleSgdCents: null,
           label: "Venetian",
@@ -784,7 +784,7 @@ describe("windowQuote — blinds", () => {
     // keeps a curtain-scoped add-on off a blind by SCOPE. The calculator now
     // trusts what it is handed, so the two facts are tested apart.
     const q = windowQuote(
-      { widthCm: 200, blindPrice: BLIND, addons: [BLACKOUT] },
+      { widthCm: 200, heightCm: 100, blindPrice: BLIND, addons: [BLACKOUT] },
       ASSUMPTIONS,
     );
     expect(q.trackRmbCents).toBe(0);
@@ -795,7 +795,7 @@ describe("windowQuote — blinds", () => {
     const q = windowQuote(
       {
         widthCm: 200,
-        blindPrice: BLIND,
+        heightCm: 100, blindPrice: BLIND,
         addons: [],
         comboPriceSgdCents: 999_00,
       },
@@ -806,7 +806,7 @@ describe("windowQuote — blinds", () => {
 
   it("counts blind cost toward the air-freight base", () => {
     const q = windowQuote(
-      { widthCm: 200, blindPrice: BLIND, addons: [] },
+      { widthCm: 200, heightCm: 100, blindPrice: BLIND, addons: [] },
       ASSUMPTIONS,
     );
     expect(q.curtainCostRmbCents).toBe(8000);
@@ -814,7 +814,7 @@ describe("windowQuote — blinds", () => {
 
   it("is 'none' — and free — when unmeasured", () => {
     const q = windowQuote(
-      { widthCm: null, blindPrice: BLIND, addons: [] },
+      { widthCm: null, heightCm: 100, blindPrice: BLIND, addons: [] },
       ASSUMPTIONS,
     );
     expect(q.offering).toBe("none");
@@ -824,7 +824,7 @@ describe("windowQuote — blinds", () => {
 
   it("charges a per-metre add-on", () => {
     const q = windowQuote(
-      { widthCm: 200, blindPrice: BLIND, addons: [BLACKOUT] },
+      { widthCm: 200, heightCm: 100, blindPrice: BLIND, addons: [BLACKOUT] },
       ASSUMPTIONS,
     );
     // blind 2m × ¥40 = ¥80, blackout 2m × ¥27 = ¥54
@@ -834,7 +834,7 @@ describe("windowQuote — blinds", () => {
 
   it("charges a per-unit add-on flat", () => {
     const q = windowQuote(
-      { widthCm: 230, blindPrice: BLIND, addons: [SHIPPING] },
+      { widthCm: 230, heightCm: 100, blindPrice: BLIND, addons: [SHIPPING] },
       ASSUMPTIONS,
     );
     expect(q.saleSgdCents).toBe(Math.round(2.3 * 7000) + 13000);
@@ -842,7 +842,7 @@ describe("windowQuote — blinds", () => {
 
   it("keeps add-on cost out of the air-freight base", () => {
     const q = windowQuote(
-      { widthCm: 200, blindPrice: BLIND, addons: [BLACKOUT] },
+      { widthCm: 200, heightCm: 100, blindPrice: BLIND, addons: [BLACKOUT] },
       ASSUMPTIONS,
     );
     // curtainCostRmbCents is the freight base: the covering alone.
@@ -851,7 +851,7 @@ describe("windowQuote — blinds", () => {
 
   it("emits a leg per add-on, alongside its own", () => {
     const q = windowQuote(
-      { widthCm: 200, blindPrice: BLIND, addons: [BLACKOUT] },
+      { widthCm: 200, heightCm: 100, blindPrice: BLIND, addons: [BLACKOUT] },
       ASSUMPTIONS,
     );
     expect(q.legs.map((l) => l.label)).toEqual(["Blind", "Blackout"]);
@@ -859,7 +859,7 @@ describe("windowQuote — blinds", () => {
 
   it("charges no add-on when unmeasured, per-unit included", () => {
     const q = windowQuote(
-      { widthCm: null, blindPrice: BLIND, addons: [SHIPPING] },
+      { widthCm: null, heightCm: 100, blindPrice: BLIND, addons: [SHIPPING] },
       ASSUMPTIONS,
     );
     expect(q.saleSgdCents).toBe(0);
@@ -870,7 +870,7 @@ describe("windowQuote — blinds", () => {
     const q = windowQuote(
       {
         widthCm: 200,
-        blindPrice: BLIND,
+        heightCm: 100, blindPrice: BLIND,
         addons: [BLACKOUT],
         comboPriceSgdCents: 999_00,
       },
@@ -884,7 +884,7 @@ describe("windowQuote — blinds", () => {
     const q = windowQuote(
       {
         widthCm: 200,
-        blindPrice: BLIND,
+        heightCm: 100, blindPrice: BLIND,
         dayPrice: SIGNATURE,
         nightPrice: SIGNATURE,
         addons: [],
@@ -986,12 +986,12 @@ describe("costWidthCm", () => {
       {
         widthCm: 202,
         costWidthCm: 198,
-        blindPrice: BLIND,
+        heightCm: 100, blindPrice: BLIND,
         addons: [],
       },
       ASSUMPTIONS,
     );
-    expect(made.costRmbCents).toBe(8000); // 1.98m → 2.00m × ¥40
+    expect(made.costRmbCents).toBe(7920); // exact 1.98m² × ¥40
     expect(made.saleSgdCents).toBe(14140); // still the measured 2.02m × S$70
   });
 
@@ -1104,7 +1104,7 @@ describe("installation cost by offering", () => {
     expect(
       measure({
         widthCm: 200,
-        blindPrice: BLIND,
+        heightCm: 100, blindPrice: BLIND,
         addons: [],
       }),
     ).toBe(ASSUMPTIONS.handymanBlindsSgdCents);
@@ -1132,7 +1132,7 @@ describe("installation cost by offering", () => {
     expect(
       measure({
         widthCm: null,
-        blindPrice: BLIND,
+        heightCm: 100, blindPrice: BLIND,
         addons: [],
       }),
     ).toBe(0);
@@ -1142,7 +1142,7 @@ describe("installation cost by offering", () => {
     const total = computeQuote(
       [
         { widthCm: 200, dayPrice: SIGNATURE, nightPrice: SIGNATURE, addons: [] },
-        { widthCm: 200, blindPrice: BLIND, addons: [] },
+        { widthCm: 200, heightCm: 100, blindPrice: BLIND, addons: [] },
       ],
       ASSUMPTIONS,
       "sea",
@@ -1169,7 +1169,7 @@ describe("no installation", () => {
   };
   const blind = {
     widthCm: 200,
-    blindPrice: BLIND,
+    heightCm: 100, blindPrice: BLIND,
     addons: [],
   };
 
@@ -1327,7 +1327,7 @@ describe("track", () => {
     });
     expect(free.trackRmbCents).toBe(0);
     const blind = windowQuote(
-      { widthCm: 240, blindPrice: BLIND, addons: [] },
+      { widthCm: 240, heightCm: 100, blindPrice: BLIND, addons: [] },
       ASSUMPTIONS,
     );
     // A blind carries its own headrail.
@@ -1404,7 +1404,7 @@ describe("cost breakdown — legs", () => {
     expect(
       legsOf({
         widthCm: 150,
-        blindPrice: { ...SIGNATURE, label: "Korean Combi" },
+        heightCm: 100, blindPrice: { ...SIGNATURE, label: "Korean Combi" },
         addons: [],
       }),
     ).toBeUndefined();
@@ -1522,12 +1522,12 @@ describe("costing width", () => {
     expect(windowQuote(win(), ASSUMPTIONS).trackRmbCents).toBe(6675);
   });
 
-  it("rounds a blind's cost the same way", () => {
+  it("costs blind material at its exact area, without curtain width rounding", () => {
     const q = windowQuote(
-      { widthCm: 267, blindPrice: BLIND, addons: [] },
+      { widthCm: 267, heightCm: 100, blindPrice: BLIND, addons: [] },
       ASSUMPTIONS,
     );
-    expect(q.costRmbCents).toBe(10800); // 2.70m × ¥40
+    expect(q.costRmbCents).toBe(10680); // 2.67m² × ¥40
     expect(q.saleSgdCents).toBe(18690); // 2.67m × S$70
   });
 
@@ -1537,5 +1537,31 @@ describe("costing width", () => {
       ASSUMPTIONS,
     );
     expect(q.costRmbCents).toBe(0);
+  });
+});
+
+
+describe("blind area pricing", () => {
+  const blind = { widthCm: 200, heightCm: 180, covering: "blind" as const, blindPrice: { label: "Roller", costRmbCents: 6500, saleSgdCents: 9500 } };
+  it("prices 200 × 180 at S$95/m² as S$342 and costs the exact rectangular area", () => {
+    expect(windowQuote(blind, ASSUMPTIONS)).toMatchObject({ saleSgdCents: 34200, costRmbCents: 23400 });
+    expect(windowQuote({ ...blind, heightCm: 200 }, ASSUMPTIONS).saleSgdCents).toBe(38000);
+  });
+  it("uses manufacturing width and height for cost only, falling back independently", () => {
+    expect(windowQuote({ ...blind, costWidthCm: 198, costHeightCm: 178 }, ASSUMPTIONS)).toMatchObject({ saleSgdCents: 34200, costRmbCents: Math.round(1.98 * 1.78 * 6500) });
+    expect(windowQuote({ ...blind, costWidthCm: -1, costHeightCm: 178 }, ASSUMPTIONS).costRmbCents).toBe(Math.round(2 * 1.78 * 6500));
+  });
+  it.each([null, undefined, 0, -1, NaN, Infinity, 1001])("withholds a mixed quote when blind height is %s", (heightCm) => {
+    const result = computeQuote([{ widthCm: 300, dayPrice: SIGNATURE }, { ...blind, heightCm, roomLabel: "Study" }], ASSUMPTIONS);
+    expect(result.pricingIssues).toEqual([expect.stringContaining("Study")]);
+    expect(result).toMatchObject({ saleSgdCents: 0, discountedSaleSgdCents: 0, groupbuySgdCents: 0, marginBps: 0 });
+  });
+  it("keeps the order minimum and a fixed blind installation after area pricing", () => {
+    const quote = computeQuote([blind], ASSUMPTIONS);
+    const excluded = computeQuote([{ ...blind, noInstallation: true }], ASSUMPTIONS);
+    expect(quote.saleSgdCents).toBe(50000);
+    expect(quote.automaticInstallSgdCents).toBe(ASSUMPTIONS.handymanBlindsSgdCents);
+    expect(excluded.netCostSgdCents).toBe(quote.netCostSgdCents - ASSUMPTIONS.handymanBlindsSgdCents);
+    expect(excluded.saleSgdCents).toBe(quote.saleSgdCents);
   });
 });

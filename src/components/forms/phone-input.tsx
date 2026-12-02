@@ -17,9 +17,16 @@ import {
   typingPhoneCountry,
   type PhoneCountryChoice,
 } from "@/lib/phone";
+import { cn } from "@/lib/utils";
 
 export const PHONE_INPUT_BASE_CLASS =
   "w-full min-w-0 min-h-11 rounded-lg border border-slate-200 bg-white px-3 text-sm outline-none transition focus:border-teal-500 focus:ring-2 focus:ring-teal-100 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500";
+
+// iOS Safari auto-zooms focused form controls rendered under 16px. Appended
+// after every caller's classes, so mobile and coarse pointers (a landscape
+// iPhone exceeds the md breakpoint) get 16px while desktop keeps the
+// caller's 14px/12px.
+const MOBILE_TEXT_BASE_CLASS = "max-md:text-base pointer-coarse:text-base";
 
 type Props = {
   /**
@@ -181,8 +188,8 @@ export function PhoneInput({
     onBlur?.();
   }
 
-  const inputCls = inputClassName ?? PHONE_INPUT_BASE_CLASS;
-  const selectCls = selectClassName ?? PHONE_INPUT_BASE_CLASS;
+  const inputCls = cn(inputClassName ?? PHONE_INPUT_BASE_CLASS, MOBILE_TEXT_BASE_CLASS);
+  const selectCls = cn(selectClassName ?? PHONE_INPUT_BASE_CLASS, MOBILE_TEXT_BASE_CLASS);
   const selectId = id ? `${id}-country` : undefined;
   const accessibleName = ariaLabel ?? label;
 

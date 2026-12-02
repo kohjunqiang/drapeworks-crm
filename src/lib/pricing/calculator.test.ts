@@ -1551,7 +1551,7 @@ describe("blind area pricing", () => {
     expect(windowQuote({ ...blind, costWidthCm: 198, costHeightCm: 178 }, ASSUMPTIONS)).toMatchObject({ saleSgdCents: 34200, costRmbCents: Math.round(1.98 * 1.78 * 6500) });
     expect(windowQuote({ ...blind, costWidthCm: -1, costHeightCm: 178 }, ASSUMPTIONS).costRmbCents).toBe(Math.round(2 * 1.78 * 6500));
   });
-  it.each([null, undefined, 0, -1, NaN, Infinity, 1001])("withholds a mixed quote when blind height is %s", (heightCm) => {
+  it.each([null, undefined, 0, -1, NaN, Infinity])("withholds a mixed quote when blind height is %s", (heightCm) => {
     const result = computeQuote([{ widthCm: 300, dayPrice: SIGNATURE }, { ...blind, heightCm, roomLabel: "Study" }], ASSUMPTIONS);
     expect(result.pricingIssues).toEqual([expect.stringContaining("Study")]);
     expect(result).toMatchObject({ saleSgdCents: 0, discountedSaleSgdCents: 0, groupbuySgdCents: 0, marginBps: 0 });
@@ -1564,4 +1564,10 @@ describe("blind area pricing", () => {
     expect(excluded.netCostSgdCents).toBe(quote.netCostSgdCents - ASSUMPTIONS.handymanBlindsSgdCents);
     expect(excluded.saleSgdCents).toBe(quote.saleSgdCents);
   });
+});
+
+it.each([1000, 1001, 1500])("prices measured and manufacturing blind dimensions above 10 metres: %s", (dimension) => {
+  const result = windowQuote({ covering: "blind", widthCm: dimension, heightCm: 200, costWidthCm: 200, costHeightCm: dimension, blindPrice: { label: "Roller", costRmbCents: 6500, saleSgdCents: 9500 } }, ASSUMPTIONS);
+  expect(result.saleSgdCents).toBe(Math.round(dimension / 100 * 2 * 9500));
+  expect(result.costRmbCents).toBe(Math.round(2 * dimension / 100 * 6500));
 });

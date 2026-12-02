@@ -53,7 +53,7 @@ export function meshDrawIsDouble(draw: MeshDraw | undefined): boolean {
 // Keep dimensions numeric for pricing, while rejecting precision we cannot save.
 const optionalMeasurement = z.preprocess(
   (value) => value === "" || value == null ? null : typeof value === "string" ? Number(value) : value,
-  z.number().positive().max(1000).multipleOf(0.01, "Use up to 2 decimal places").nullable(),
+  z.number().finite().positive().multipleOf(0.01, "Use up to 2 decimal places").nullable(),
 );
 
 export const meshPanelSchema = z.object({

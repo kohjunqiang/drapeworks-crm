@@ -34,10 +34,6 @@ export function isToiletRoom(type: (typeof ROOM_TYPES)[number]): boolean {
   return type === "Master Toilet" || type === "Common Toilet";
 }
 
-// Curtain measurements rarely exceed a few metres; cap at 1000 cm (10 m) to
-// stop typo-driven nonsense like 100000 cm.
-const MAX_MEASUREMENT_CM = 1000;
-
 // Exported so the mesh schemas (validation/mesh.ts) reuse the exact same
 // coercion rules rather than duplicating them. No behaviour change here.
 export const optionalInt = z.preprocess(
@@ -49,7 +45,7 @@ export const optionalInt = z.preprocess(
     }
     return v;
   },
-  z.number().int().positive().max(MAX_MEASUREMENT_CM).nullable(),
+  z.number().int().positive().nullable(),
 );
 
 // A native <select>'s empty option submits "", which is not a valid uuid.

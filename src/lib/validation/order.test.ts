@@ -532,3 +532,14 @@ describe("windowSchema — no_installation", () => {
     ).toBe(true);
   });
 });
+
+it.each([1000, 1001, 1500])("accepts whole-centimetre order dimensions above 10 metres: %s", (dimension) => {
+  for (const variant of ["regular", "blind"]) {
+    const parsed = windowSchema.parse({ variant, position: 0, width_cm: String(dimension), height_cm: dimension, split_left_cm: dimension, split_right_cm: dimension });
+    expect(parsed).toMatchObject({ width_cm: dimension, height_cm: dimension });
+    if (variant === "regular") expect(parsed).toMatchObject({ split_left_cm: dimension, split_right_cm: dimension });
+  }
+});
+it.each([0, -1, 1.5, NaN, Infinity])("rejects invalid numeric order measurements: %s", (dimension) => {
+  expect(windowSchema.safeParse({ variant: "regular", position: 0, width_cm: dimension }).success).toBe(false);
+});

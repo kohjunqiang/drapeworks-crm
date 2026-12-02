@@ -289,7 +289,7 @@ function blindLeg(
   };
 }
 function validBlindDimension(value: number | null | undefined): value is number {
-  return value != null && Number.isFinite(value) && value > 0 && value <= 1000;
+  return value != null && Number.isFinite(value) && value > 0;
 }
 
 // An add-on: per-metre scales by width, per-unit is a flat charge.

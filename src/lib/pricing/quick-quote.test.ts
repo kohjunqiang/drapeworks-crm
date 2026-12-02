@@ -79,7 +79,7 @@ describe("quick quote adapter", () => {
     expect(result.issues).toEqual(expect.arrayContaining([expect.objectContaining({ roomId: "living", message: expect.stringContaining("Living Room") })]));
     expect(finalQuoteMetrics(result.quote.discountedSaleSgdCents, result.quote.netCostSgdCents, "2200", result.complete)).toMatchObject({ profitCents: null, margin: null });
   });
-  it.each(["", "0", "-1", "1.5", "1001", "Infinity"])("rejects invalid width %s", (width) => {
+  it.each(["", "0", "-1", "1.5", "9007199254740992", "Infinity", "NaN"])("rejects invalid width %s", (width) => {
     const input = values(); input.rooms[0].windows[0].width = width; expect(quickQuote(input, data).complete).toBe(false);
   });
   it("permits omitted height but rejects a malformed entered height", () => {
@@ -156,7 +156,7 @@ describe("quick-entry defaults and neutral pending inputs", () => {
     input.rooms[0].windows[0] = { ...newQuickQuoteWindow("b", options, "blind"), width: "300", height: "100" };
     expect(quickQuote(input, { ...data, options }).issues).toEqual([expect.objectContaining({ kind: "missing_selection", severity: "pending", message: expect.stringContaining("Select blind type to calculate") })]);
   });
-  it.each(["0", "-1", "abc", "300.5", "1001"])("keeps nonblank invalid width %s an error", (width) => {
+  it.each(["0", "-1", "abc", "300.5", "9007199254740992"])("keeps nonblank invalid width %s an error", (width) => {
     const input = values(); input.rooms[0].windows[0].width = width;
     expect(quickQuote(input, data).issues).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "invalid_measurement", severity: "error" })]));
   });
@@ -259,4 +259,16 @@ it("keeps installation covering numbers aligned when the first preset covering i
   const result = quickQuote(input, data);
   expect(result.installationRooms[0].lines[0].label).toContain("Covering 2");
   expect(result.installationRooms[0].totalCents).toBe(result.quote.automaticInstallSgdCents);
+});
+
+it.each([1000, 1001, 1500])("prices curtain and blind dimensions above the former cap: %s", (dimension) => {
+  const curtain = values(); curtain.rooms[0].windows[0].width = String(dimension);
+  curtain.rooms[0].windows[0].height = String(dimension);
+  const result = quickQuote(curtain, data);
+  expect(result.complete).toBe(true);
+  expect(result.quote).toEqual(computeQuote(result.windows, assumptions));
+  const blind = values(); blind.rooms[0].windows[0] = { ...newCalculatorWindow("large", "blind"), width: "200", height: String(dimension), blindId: "blind" };
+  const priced = quickQuote(blind, data);
+  expect(priced.complete).toBe(true);
+  expect(priced.items[0].subtotalCents).toBe(Math.round(2 * dimension / 100 * 15000));
 });

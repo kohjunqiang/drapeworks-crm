@@ -72,11 +72,11 @@ export function decimalCents(raw: string): number | null {
 export function measurement(raw: string): number | null {
   if (!/^\d+$/.test(raw.trim())) return null;
   const value = Number(raw);
-  return value > 0 && value <= 1000 ? value : null;
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
 }
 export function meshMeasurement(raw: string): number | null {
   const hundredths = decimalCents(raw);
-  return hundredths !== null && hundredths > 0 && hundredths <= 100000 ? hundredths / 100 : null;
+  return hundredths !== null && hundredths > 0 ? hundredths / 100 : null;
 }
 export function meshDefaults(colours: readonly MeshCatalogueOption[]) {
   const selectable = colours.filter((colour) => colour.selectable);
@@ -123,10 +123,10 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
       const widthCm = measure(window.width);
       const heightCm = measure(window.height);
       if (window.width.trim() === "") issue("missing_width", "Enter width to calculate.", "pending");
-      else if (widthCm === null) issue("invalid_measurement", isMesh ? "Enter a width above 0 and up to 1000 cm, with up to two decimals." : "Enter a width from 1 to 1000 cm (whole centimetres).");
+      else if (widthCm === null) issue("invalid_measurement", isMesh ? "Enter a width above 0 cm, with up to two decimals." : "Enter a width in positive whole centimetres.");
       if (window.covering === "blind" && window.height.trim() === "") issue("missing_height", "Enter height to calculate the blind area.", "pending");
       // Curtain height is optional; blinds and mesh require both dimensions.
-      if (window.height.trim() !== "" && heightCm === null) issue("invalid_measurement", isMesh ? "Enter a height above 0 and up to 1000 cm, with up to two decimals." : "Height must be from 1 to 1000 cm (whole centimetres).");
+      if (window.height.trim() !== "" && heightCm === null) issue("invalid_measurement", isMesh ? "Enter a height above 0 cm, with up to two decimals." : "Height must be in positive whole centimetres.");
       if (isMesh) {
         if (window.height.trim() === "") issue("missing_height", "Enter height to calculate mesh.", "pending");
         const mesh = data.mesh;

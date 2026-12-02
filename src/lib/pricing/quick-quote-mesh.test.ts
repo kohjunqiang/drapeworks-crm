@@ -146,3 +146,12 @@ it("installation room lines sum exactly across curtains, blinds, mesh, double pa
     expect.objectContaining({ id: "blind", quantity: 0, rateCents: 8000, totalCents: 0, excluded: true }),
   ]));
 });
+
+it("prices mesh height above 10 metres while retaining system width restrictions", () => {
+  const result = quickQuote(input(meshWindow({ height: "1000.01" })), data);
+  expect(result.complete).toBe(true);
+  expect(result.panels[0].heightCm).toBe(1000.01);
+  expect(result.quote).toEqual(computeMeshQuote(result.panels, data.mesh!.book, data.mesh!.assumptions, "air"));
+  expect(Number.isFinite(result.quote.saleSgdCents)).toBe(true);
+  expect(quickQuote(input(meshWindow({ width: "1001", height: "1000.01" })), data).complete).toBe(false);
+});

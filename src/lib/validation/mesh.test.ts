@@ -96,9 +96,9 @@ describe("meshPanelSchema", () => {
     if (both.success) expect(both.data.has_inset_vertical).toBe(true);
   });
 
-  it("rejects a measurement beyond the 1000 cm sanity cap", () => {
-    expect(meshPanelSchema.safeParse(panel({ width_cm: 100000 })).success).toBe(
-      false,
+  it("accepts dimensions beyond 10 metres", () => {
+    expect(meshPanelSchema.safeParse(panel({ width_cm: 1500, height_cm: 1000.01 })).success).toBe(
+      true,
     );
   });
 
@@ -177,8 +177,8 @@ describe("meshPanelSchema", () => {
     }
   });
 
-  it("rejects splits past 2 decimals, non-positive, or over 1000 cm", () => {
-    for (const value of [119.255, "119.255", 0, -1, 1000.01, "invalid"]) {
+  it("rejects splits past 2 decimals, non-positive, or non-finite", () => {
+    for (const value of [119.255, "119.255", 0, -1, NaN, Infinity, "Infinity", "invalid"]) {
       expect(
         meshPanelSchema.safeParse(panel({ split_left_cm: value })).success,
       ).toBe(false);
@@ -324,12 +324,12 @@ describe("meshOrderDraftSchema", () => {
   });
 });
 
-it.each([120, 120.2, 120.25, "120.25", "0.01"])("preserves two-decimal dimensions: %s", (value) => {
+it.each([120, 120.2, 120.25, "120.25", "0.01", 1000, 1000.01, 1500])("preserves two-decimal dimensions: %s", (value) => {
   const result = meshPanelSchema.parse(panel({ width_cm: value, height_cm: value }));
   expect(result.width_cm).toBe(Number(value));
   expect(result.height_cm).toBe(Number(value));
 });
-it.each([120.255, "120.255", 0, -1, 1000.01, "invalid"])("rejects invalid dimensions: %s", (value) => {
+it.each([120.255, "120.255", 0, -1, NaN, Infinity, "Infinity", "invalid"])("rejects invalid dimensions: %s", (value) => {
   expect(meshPanelSchema.safeParse(panel({ width_cm: value })).success).toBe(false);
   expect(meshPanelSchema.safeParse(panel({ height_cm: value })).success).toBe(false);
 });

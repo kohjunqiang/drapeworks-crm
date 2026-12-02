@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import { normalizeCommercialInvoice, commercialFingerprint } from "@/lib/quotations/commercial-invoice";
+import { analyticsMonthWindow } from "./analytics";
+import { calculateFinancialValues, calculatePipelineValues, verifiedInvoiceTotal, type FinancialClosure, type FinancialInvoice } from "./financial-values";
+
+const period = { ...analyticsMonthWindow("2026-12", "2026-12-02"), now: new Date("2026-12-02T12:00:00+08:00") };
+const closure = (lead_id = "a", to_stage = "Won", changed_at = "2026-12-01T00:00:00+08:00"): FinancialClosure => ({ lead_id, to_stage, from_stage: "Decision Pending", changed_at, latest_quote_cents: 12345 });
+function invoice(overrides: Partial<FinancialInvoice> = {}): FinancialInvoice {
+  const document = normalizeCommercialInvoice({ invoice_id: "inv-a", total: 456.78, line_items: [{ name: "Test", quantity: 1, rate: 456.78 }] });
+  return { lead_id: "a", order_id: "order-a", organization_id: "org", invoice_id: "inv-a", invoice_state: "linked", document, verified_fingerprint: commercialFingerprint(document), claim_token: null, claim_kind: null, legacy_unresolved: false, ...overrides };
+}
+
+describe("active pipeline values", () => {
+  it("partitions every requested stage and excludes closed/unresponsive", () => {
+    const pre = ["Qualify Lead", "Nurture Lead – Long Term", "Activate Lead – Short Term", "Book Appointment", "Attend Appointment"];
+    const post = ["Send Quotation", "Collect Deposit", "Decision Pending"];
+    const rows = [...pre, ...post, "Won", "Lost", "Not Qualified"].map(funnel_stage => ({ funnel_stage, lead_status: "Active", latest_quote_cents: 101 }));
+    rows.push({ funnel_stage: "Attend Appointment", lead_status: "Unresponsive", latest_quote_cents: 999999 });
+    rows.push({ funnel_stage: "Send Quotation", lead_status: "Closed – Won", latest_quote_cents: 999999 });
+    expect(calculatePipelineValues(rows)).toEqual({ preAppointmentCents: 505, postAppointmentCents: 303, totalCents: 808 });
+  });
+  it("retains zeros and treats null as zero", () => {
+    expect(calculatePipelineValues([{ funnel_stage: "Qualify Lead", lead_status: "Active", latest_quote_cents: null }])).toEqual({ totalCents: 0, preAppointmentCents: 0, postAppointmentCents: 0 });
+    expect(calculatePipelineValues([]).totalCents).toBe(0);
+  });
+});
+
+describe("verified invoice snapshots", () => {
+  it("uses invoice total rather than quote or deposit and permits payment-only claims", () => {
+    expect(verifiedInvoiceTotal(invoice())).toBe(45678);
+    expect(verifiedInvoiceTotal(invoice({ claim_token: "payment", claim_kind: "payment" }))).toBe(45678);
+  });
+  it.each([
+    { invoice_id: null }, { invoice_state: "pending" }, { invoice_state: "uncertain" },
+    { verified_fingerprint: null }, { verified_fingerprint: "stale" }, { document: null },
+    { document: { totalCents: 999 } }, { legacy_unresolved: true }, { claim_token: "update", claim_kind: "update" },
+  ])("excludes incomplete or unverified data: %j", overrides => {
+    expect(verifiedInvoiceTotal(invoice(overrides))).toBeNull();
+  });
+  it("rejects edited documents even if fingerprint remains from the original", () => {
+    const value = invoice();
+    expect(verifiedInvoiceTotal({ ...value, document: { ...(value.document as object), totalCents: 60000 } })).toBeNull();
+  });
+  it("accepts a known zero invoice", () => {
+    const document = normalizeCommercialInvoice({ invoice_id: "zero", total: 0, line_items: [{ name: "Zero", quantity: 1, rate: 0 }] });
+    expect(verifiedInvoiceTotal(invoice({ document, verified_fingerprint: commercialFingerprint(document) }))).toBe(0);
+  });
+});
+
+describe("monthly financial outcomes", () => {
+  it("uses Singapore month boundaries, not UTC dates, and excludes future/no-op events", () => {
+    const events = [closure("a", "Lost", "2026-11-30T16:00:00Z"), closure("b", "Lost", "2026-11-30T15:59:59.999Z"), closure("c", "Lost", "2026-12-31T16:00:00Z"), closure("d", "Lost", "2026-12-03T00:00:00+08:00"), { ...closure("e", "Lost"), from_stage: "Lost" }];
+    expect(calculateFinancialValues(events, [], period)).toMatchObject({ lostLeadCount: 1, lostCents: 12345 });
+  });
+  it("excludes the end instant of a historical Singapore month independently of now", () => {
+    const historicalPeriod = { ...analyticsMonthWindow("2026-11", "2026-12-02"), now: period.now };
+    const events = [closure("last", "Lost", "2026-11-30T15:59:59.999Z"), closure("next", "Lost", "2026-11-30T16:00:00Z")];
+    expect(calculateFinancialValues(events, [], historicalPeriod)).toMatchObject({ lostLeadCount: 1, lostCents: 12345 });
+  });
+  it("deduplicates leads per outcome and invoices across event/order fan-out", () => {
+    const result = calculateFinancialValues([closure(), closure(), closure("a", "Lost"), closure("a", "Lost"), closure("b")], [invoice(), invoice(), invoice({ order_id: "b", invoice_id: "inv-b" }), invoice({ lead_id: "b", invoice_id: "inv-a" })], period);
+    expect(result).toMatchObject({ wonLeadCount: 2, verifiedInvoiceCount: 2, wonCents: 91356, lostLeadCount: 1, lostCents: 12345, missingInvoiceLeadCount: 0 });
+  });
+  it("reports partial coverage including a won lead with an unverified second order", () => {
+    expect(calculateFinancialValues([closure(), closure("b"), closure("c", "Lost")], [invoice(), invoice({ order_id: "unverified", invoice_id: "inv-b", verified_fingerprint: null })], period)).toMatchObject({ wonCents: 45678, missingInvoiceLeadCount: 2, verifiedInvoiceCount: 1 });
+  });
+  it("reports missing quotes without dropping lost leads", () => {
+    expect(calculateFinancialValues([{ ...closure("a", "Lost"), latest_quote_cents: null }, { ...closure("b", "Lost"), latest_quote_cents: 0 }], [], period)).toMatchObject({ lostCents: 0, lostLeadCount: 2, missingQuoteLeadCount: 1 });
+  });
+  it("all-time deduplicates independently, includes old history, and ignores invoices without a win", () => {
+    expect(calculateFinancialValues([closure("a", "Won", "2026-08-01T00:00:00+08:00"), closure()], [invoice(), invoice({ lead_id: "not-won", invoice_id: "other" })], { now: period.now })).toMatchObject({ wonCents: 45678, wonLeadCount: 1 });
+  });
+  it("returns a complete zero for an empty period", () => {
+    expect(calculateFinancialValues([], [], period)).toEqual({ wonCents: 0, wonLeadCount: 0, verifiedInvoiceCount: 0, missingInvoiceLeadCount: 0, lostCents: 0, lostLeadCount: 0, missingQuoteLeadCount: 0 });
+  });
+});

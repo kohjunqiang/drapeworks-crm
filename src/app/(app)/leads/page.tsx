@@ -1,3 +1,5 @@
+import { calculatePipelineValues } from "@/lib/leads/financial-values";
+import { loadClosureMonths, loadFinancialValues } from "@/lib/leads/financial-values-query";
 import { PRIORITY_CLASSES } from "@/lib/leads/priority";
 import Link from "next/link";
 import { parseLeadSort, sortLeadRows } from "@/lib/leads/workspace-sort";
@@ -36,6 +38,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   if (view === "analytics") {
     const allTime = p.month === "all";
     const window = analyticsMonthWindow(allTime ? undefined : p.month, today);
+    const now = new Date();
     const availableMonthRows = await db.selectFrom("leads")
       .select(sql<string>`to_char(first_initiated_at at time zone 'Asia/Singapore', 'YYYY-MM')`.as("month"))
       .where("is_archived", "=", false)
@@ -43,7 +46,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       .distinct()
       .orderBy("month", "desc")
       .execute();
-    const availableMonths = [...new Set([today.slice(0, 7), ...availableMonthRows.map(row => row.month)])];
+    const [closureMonths, financialValues] = await Promise.all([loadClosureMonths(now), loadFinancialValues({ ...(allTime ? {} : { start: window.start, end: window.end }), now })]);
+    const availableMonths = [...new Set([today.slice(0, 7), ...availableMonthRows.map(row => row.month), ...closureMonths.map(row => row.month)])].sort().reverse();
     let cohortQuery = db.selectFrom("leads")
       .select(["id", "name", "lead_ref", "funnel_stage", "lead_status", "primary_product", "first_initiated_at"])
       .where("is_archived", "=", false)
@@ -92,7 +96,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     return <main className="mx-auto max-w-[1880px] px-4 py-6 sm:px-6 sm:py-8">
       <div className="mb-4"><h1 className="text-2xl font-bold">Leads</h1><p className="text-sm text-slate-500">Monthly lead conversion and sales performance</p></div>
       {toolbar}
-      <LeadAnalyticsView metrics={metrics} activity={activity} period={allTime ? "all" : window.month} availableMonths={availableMonths} elapsedDays={elapsedDays} daysInPeriod={allTime ? elapsedDays : window.daysInMonth} asOf={today}/>
+      <LeadAnalyticsView financialValues={financialValues} metrics={metrics} activity={activity} period={allTime ? "all" : window.month} availableMonths={availableMonths} elapsedDays={elapsedDays} daysInPeriod={allTime ? elapsedDays : window.daysInMonth} asOf={today}/>
     </main>;
   }
   let q = db.selectFrom("leads")
@@ -138,7 +142,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const activeCount = countStatus("Active");
   const unresponsiveCount = countStatus("Unresponsive");
   const closedCount = total - activeCount - unresponsiveCount;
-  const pipelineCents = derivedRows.filter(row => row.lead_status === "Active").reduce((sum, row) => sum + (row.latest_quote_cents ?? 0), 0);
+  const pipeline = calculatePipelineValues(derivedRows);
+  const money = (value: number) => new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", currencyDisplay: "code" }).format(value / 100);
   const requestedPageSize = Number.parseInt(p.pageSize ?? "25", 10);
   const pageSize = [10, 25, 50].includes(requestedPageSize) ? requestedPageSize : 25;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -161,7 +166,17 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   return <main className="max-w-[1880px] mx-auto px-4 sm:px-6 py-6 sm:py-8">
     <div className="mb-4"><h1 className="text-2xl font-bold">Leads</h1><p className="text-sm text-slate-500">{view === "work" ? "Open leads requiring follow-up" : "Search and manage every lead"}</p></div>
     {toolbar}
-    <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-5">{[{label:"Matching leads",value:String(total)},{label:"Active",value:String(activeCount)},{label:"Unresponsive",value:String(unresponsiveCount)},{label:"Closed",value:String(closedCount)},{label:"Active Pipeline Value",value:new Intl.NumberFormat("en-SG",{style:"currency",currency:"SGD",maximumFractionDigits:0}).format(pipelineCents / 100)}].map(stat=><div key={stat.label} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><div className="text-xs font-medium uppercase tracking-wide text-slate-500">{stat.label}</div><div className="mt-1 text-xl font-semibold text-slate-900">{stat.value}</div></div>)}</div>
+    <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-5">
+      {[{label:"Matching leads",value:String(total)},{label:"Active",value:String(activeCount)},{label:"Unresponsive",value:String(unresponsiveCount)},{label:"Closed",value:String(closedCount)}].map(stat=><div key={stat.label} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><div className="text-xs font-medium uppercase tracking-wide text-slate-500">{stat.label}</div><div className="mt-1 text-xl font-semibold text-slate-900">{stat.value}</div></div>)}
+      <section aria-label="Active Pipeline Value" className="col-span-2 min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-1">
+        <h2 className="text-xs font-medium uppercase tracking-wide text-slate-500">Active Pipeline Value</h2>
+        <dl className="mt-2 space-y-2">
+          <div><dt className="text-xs text-slate-600"><abbr title="Total" className="no-underline">TTL</abbr> · Total</dt><dd className="break-words text-xl font-semibold tabular-nums text-slate-900">{money(pipeline.totalCents)}</dd></div>
+          <div className="flex flex-wrap justify-between gap-x-2 text-sm"><dt className="text-slate-600">Pre-Appt</dt><dd className="break-words font-medium tabular-nums">{money(pipeline.preAppointmentCents)}</dd></div>
+          <div className="flex flex-wrap justify-between gap-x-2 text-sm"><dt className="text-slate-600">Post-Appt</dt><dd className="break-words font-medium tabular-nums">{money(pipeline.postAppointmentCents)}</dd></div>
+        </dl>
+      </section>
+    </div>
     <LeadBatchProvider currentPage={page} actorId={session.user.id}>
     <LeadFilterToolbar key={JSON.stringify(p)} params={p} view={view} pageSize={pageSize} owners={filterOwners}/>
     <LeadBatchToolbar/>

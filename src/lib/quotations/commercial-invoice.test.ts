@@ -51,6 +51,33 @@ describe("commercial invoice authority", () => {
   it("initial quote basis and zero-tax invoice compare equal", () => {
     expect(commercialEqual(commercialFromQuotation([{ zohoItemId: "a", name: "Curtain", description: "Room", quantity: 2, rateCents: 5000, discountPercent: 0 }], 10000), normalizeCommercialInvoice(invoice))).toBe(true);
   });
+  it("treats an empty Zoho tax_id as no tax in both orientations, including persisted snapshots", () => {
+    const untaxed = normalizeCommercialInvoice(invoice);
+    const remote = normalizeCommercialInvoice({ ...invoice, line_items: [{ ...line, tax_id: "" }] });
+    expect(remote.lines[0].taxId).toBeNull();
+    expect(commercialEqual(untaxed, remote)).toBe(true);
+    const persisted = { ...untaxed, lines: untaxed.lines.map(line => ({ ...line, taxId: "" })) };
+    expect(commercialEqual(persisted, untaxed)).toBe(true);
+    expect(commercialEqual(untaxed, persisted)).toBe(true);
+    expect(commercialEqual(persisted, remote)).toBe(true);
+    const omitted = JSON.parse(JSON.stringify(untaxed)) as typeof untaxed;
+    Reflect.deleteProperty(omitted.lines[0], "taxId");
+    expect(commercialEqual(omitted, untaxed)).toBe(true);
+  });
+  it("treats an empty persisted tax breakdown id as no-tax while keeping entries distinct", () => {
+    const emptyId = { ...normalizeCommercialInvoice(invoice), taxes: [{ id: "", name: "GST", percent: "0", amountCents: 0 }] };
+    const nullId = { ...emptyId, taxes: [{ id: null, name: "GST", percent: "0", amountCents: 0 }] };
+    expect(commercialEqual(emptyId, nullId)).toBe(true);
+    expect(commercialEqual(nullId, { ...nullId, taxes: [{ id: "T1", name: "GST", percent: "0", amountCents: 0 }] })).toBe(false);
+    expect(commercialEqual(nullId, { ...nullId, taxes: [{ id: null, name: "GST", percent: "0", amountCents: 1 }] })).toBe(false);
+  });
+  it("still distinguishes real tax IDs and rates from each other and from no-tax lines", () => {
+    const taxed = (id: string, percent = 9) => normalizeCommercialInvoice({ ...invoice, total: 109, tax_total: 9, taxes: [{ tax_id: id, tax_name: "GST", tax_percentage: percent, tax_amount: 9 }], line_items: [{ ...line, tax_id: id, tax_percentage: percent }] });
+    expect(commercialEqual(taxed("T1"), taxed("T2"))).toBe(false);
+    expect(commercialEqual(taxed("T1"), taxed("T1", 8))).toBe(false);
+    const untaxedLine = normalizeCommercialInvoice({ ...invoice, total: 109, tax_total: 9, taxes: [{ tax_id: "T1", tax_name: "GST", tax_percentage: 9, tax_amount: 9 }], line_items: [{ ...line, tax_id: "", tax_percentage: 9 }] });
+    expect(commercialEqual(taxed("T1"), untaxedLine)).toBe(false);
+  });
   it.each([undefined, null, NaN, "100.001", "1e2", "-2"])('rejects missing/malformed/sub-cent money %s', value => expect(() => exactCents(value)).toThrow());
   it.each([{ line_items: undefined }, { tax_total: 1 }, { total: 99 }, { is_inclusive_tax: true }, { line_items: [{ ...line, item_total: 99 }] }])("does not claim equality for unverifiable financials %j", patch => expect(() => normalizeCommercialInvoice({ ...invoice, ...patch })).toThrow());
   const unpaid = { ...invoice, status: "sent", balance: 100, payment_made: 0, credits_applied: 0, write_off_amount: 0, ach_payment_initiated: false };

@@ -33,7 +33,7 @@ export function normalizeCommercialInvoice(invoice: ZohoInvoice): CommercialInvo
   if (!invoice.line_items?.length || invoice.line_items.length > 100) throw new Error("Invoice items are missing or exceed 100 lines");
   const taxCents = exactCents(invoice.tax_total ?? 0), shippingCents = exactCents(invoice.shipping_charge ?? 0), adjustmentCents = exactSignedCents(invoice.adjustment ?? 0);
   if (invoice.is_inclusive_tax) throw new Error("Inclusive-tax allocation cannot be verified exactly; review the tax-inclusive breakdown in Zoho.");
-  const taxes = (invoice.taxes ?? []).map(tax => ({ id: tax.tax_id ?? null, name: tax.tax_name ?? "", percent: tax.tax_percentage == null ? null : decimal(tax.tax_percentage).text, amountCents: exactCents(tax.tax_amount) }));
+  const taxes = (invoice.taxes ?? []).map(tax => ({ id: tax.tax_id || null, name: tax.tax_name ?? "", percent: tax.tax_percentage == null ? null : decimal(tax.tax_percentage).text, amountCents: exactCents(tax.tax_amount) }));
   if (taxes.reduce((sum, tax) => sum + tax.amountCents, 0) !== taxCents) throw new Error("Invoice tax breakdown is missing or does not equal its tax total");
   const lines = invoice.line_items.map(line => {
     if (!line.name?.trim()) throw new Error("An invoice item name is missing");
@@ -56,7 +56,7 @@ export function normalizeCommercialInvoice(invoice: ZohoInvoice): CommercialInvo
     if ((rateCents >= 0 && totalCents < 0) || Math.abs(totalCents) > 100_000_000 || !Number.isSafeInteger(totalCents)) throw new Error("Invalid item total");
     if (line.discount_amount != null && exactSignedCents(line.discount_amount) !== discountCents) throw new Error("Item discount amount disagrees with its discount");
     if (line.item_total != null && exactSignedCents(line.item_total) !== totalCents) throw new Error("Item total disagrees with quantity, rate and discount");
-    return { itemId: line.item_id || null, name: line.name.trim(), description: line.description ?? "", quantity: quantity.text, rateCents, discountCents, discountInput: discountText, totalCents, taxId: line.tax_id ?? null, taxPercent: decimal(line.tax_percentage ?? 0).text };
+    return { itemId: line.item_id || null, name: line.name.trim(), description: line.description ?? "", quantity: quantity.text, rateCents, discountCents, discountInput: discountText, totalCents, taxId: line.tax_id || null, taxPercent: decimal(line.tax_percentage ?? 0).text };
   });
   const totalCents = exactCents(invoice.total);
   const net = lines.reduce((sum, line) => sum + line.totalCents, 0);
@@ -74,7 +74,9 @@ export function commercialFromQuotation(lines: QuotationLineInput[], totalCents:
   return normalizeCommercialInvoice({ invoice_id: "", total: totalCents / 100, line_items: lines.map(line => ({ item_id: line.zohoItemId ?? undefined, name: line.name, description: line.description, quantity: line.quantity, rate: line.rateCents / 100, discount: `${line.discountPercent}%` })) });
 }
 export function commercialFingerprint(document: CommercialInvoice): string {
-  return quotePayloadHash({ ...document, lines: document.lines.map(({ discountInput: _discountInput, ...line }) => { void _discountInput; return stableJson({ ...line, description: line.description.trim().replace(/\s+/g, " ") }); }).sort(), taxes: document.taxes.map(tax => stableJson(tax)).sort() });
+  // Zoho reports untaxed lines with tax_id:"" and persisted snapshots may carry
+  // that verbatim — canonicalize it to null so only real tax IDs stay distinct.
+  return quotePayloadHash({ ...document, lines: document.lines.map(({ discountInput: _discountInput, ...line }) => { void _discountInput; return stableJson({ ...line, taxId: line.taxId || null, description: line.description.trim().replace(/\s+/g, " ") }); }).sort(), taxes: document.taxes.map(tax => stableJson({ ...tax, id: tax.id || null })).sort() });
 }
 export function commercialEqual(a:CommercialInvoice,b:CommercialInvoice) {
   if(a.lines.length!==b.lines.length||commercialFingerprint({...a,lines:[]})!==commercialFingerprint({...b,lines:[]}))return false;

@@ -14,6 +14,28 @@ describe("canonicalizePhone", () => {
     expect(canonicalizePhone("81234567")).toBe("+6581234567");
   });
 
+  it("normalises pasted whitespace separators and invisible formatting marks", () => {
+    expect(canonicalizePhone("9123\u202F4567")).toBe("+6591234567");
+    expect(canonicalizePhone("9123\u20094567")).toBe("+6591234567");
+    expect(canonicalizePhone("9123\t4567")).toBe("+6591234567");
+    expect(canonicalizePhone("9123\r\n4567")).toBe("+6591234567");
+    expect(canonicalizePhone("91\u200B23\u202E4567")).toBe("+6591234567");
+  });
+
+  it("treats hidden marks around explicit prefixes as explicit", () => {
+    expect(canonicalizePhone("\u200B+65\u202F9123 4567")).toBe("+6591234567");
+    expect(canonicalizePhone("0\u200B0\u206660\u200912 345 6789", "SG")).toBe("+60123456789");
+  });
+
+  it("keeps an extension separated by hidden marks", () => {
+    expect(canonicalizePhone("+1 415 234 5678 ext.\u200B89")).toBe("+14152345678 ext. 89");
+  });
+
+  it("still rejects visible letters after removing hidden marks", () => {
+    expect(canonicalizePhone("whatsapp\u200B9123")).toBeNull();
+    expect(canonicalizePhone("9123\u200B")).toBeNull();
+  });
+
   it("normalises a Malaysian national number with its trunk 0 under MY", () => {
     expect(canonicalizePhone("012-345 6789", "MY")).toBe("+60123456789");
   });
@@ -29,6 +51,8 @@ describe("canonicalizePhone", () => {
 
   it("honours a 00 international prefix without a selected country", () => {
     expect(canonicalizePhone("0086 138 1234 5678")).toBe("+8613812345678");
+    expect(canonicalizePhone("00 86 138 1234 5678")).toBe("+8613812345678");
+    expect(canonicalizePhone("0 0 60 12 345 6789", "")).toBe("+60123456789");
     expect(canonicalizePhone("0060 12 345 6789", "")).toBe("+60123456789");
   });
 
@@ -106,6 +130,14 @@ describe("inferPhoneCountry", () => {
     expect(inferPhoneCountry("0086 138 1234 5678")).toBe("CN");
   });
 
+  it("normalises hidden characters before identifying an explicit prefix", () => {
+    expect(inferPhoneCountry("\u200B+60\u202F12 345 6789")).toBe("MY");
+    expect(inferPhoneCountry("0\u200B0\u206686\u2009138 1234 5678")).toBe("CN");
+    expect(inferPhoneCountry("00 86 138 1234 5678")).toBe("CN");
+    expect(inferPhoneCountry("0 0 60 12 345 6789")).toBe("MY");
+    expect(inferPhoneCountry("9123\u202F4567")).toBe("SG");
+  });
+
   it("infers the fallback country for a bare national number", () => {
     expect(inferPhoneCountry("91234567")).toBe("SG");
     expect(inferPhoneCountry("0123456789", "MY")).toBe("MY");
@@ -130,6 +162,11 @@ describe("resolvePhoneCountry", () => {
   it("lets an inferable value win over the persisted country", () => {
     expect(resolvePhoneCountry("+60 12 345 6789", "SG")).toBe("MY");
     expect(resolvePhoneCountry("9123 4567", "MY")).toBe("SG");
+  });
+
+  it("normalises hidden characters before deciding whether explicit input owns its country", () => {
+    expect(resolvePhoneCountry("\u200B+60\u202F12 345 6789", "SG")).toBe("MY");
+    expect(resolvePhoneCountry("0\u200B0\u2066800\u20091234 5678", "MY")).toBe("");
   });
 
   it("shows 'other' for a parsed explicit number with no attributable country", () => {
@@ -183,6 +220,13 @@ describe("typingPhoneCountry", () => {
 
   it("reports 'other' for an explicit prefix that cannot attribute a country", () => {
     expect(typingPhoneCountry("+800 1234 5678", "SG", "")).toBe("");
+  });
+
+  it("normalises hidden characters before the explicit-prefix decision", () => {
+    expect(typingPhoneCountry("\u200B+60\u202F12 345 6789", "SG", "MY")).toBe("MY");
+    expect(typingPhoneCountry("0\u200B0\u2066800\u20091234 5678", "SG", "MY")).toBe("");
+    expect(typingPhoneCountry("00 86 138 1234 5678", "SG", "")).toBe("CN");
+    expect(typingPhoneCountry("0 0 60 12 345 6789", "SG", "")).toBe("MY");
   });
 
   // The reload boundary: the effective typing country is persisted under the

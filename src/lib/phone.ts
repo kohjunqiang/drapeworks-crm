@@ -45,12 +45,30 @@ export type ParsedPhone = {
   nationalNumber: string;
 };
 
+const PHONE_WHITESPACE_SEPARATOR = /[\t\n\v\f\r\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]/g;
+const INVISIBLE_FORMAT_CHAR = /[\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
+
+function normalizePhoneText(text: string): string {
+  return text
+    .replace(PHONE_WHITESPACE_SEPARATOR, " ")
+    .replace(INVISIBLE_FORMAT_CHAR, "")
+    .trim();
+}
+
+const EXPLICIT_IDD_PREFIX = /^0\s*0\s*(?=\d)/;
+
+function hasExplicitInternationalPrefix(input: string): boolean {
+  return input.startsWith("+") || EXPLICIT_IDD_PREFIX.test(input);
+}
+
 // "00" is the international dialling prefix for most countries (Singapore
 // included). Rewrite it to "+" so an explicitly-prefixed foreign number parses
 // no matter which country the selector happens to show.
 function normalizeIdd(text: string): string {
-  const trimmed = text.trim();
-  return /^00\d/.test(trimmed) ? `+${trimmed.slice(2)}` : trimmed;
+  const trimmed = normalizePhoneText(text);
+  return EXPLICIT_IDD_PREFIX.test(trimmed)
+    ? `+${trimmed.replace(EXPLICIT_IDD_PREFIX, "")}`
+    : trimmed;
 }
 
 // Trailing "ext. 89" / "x89" / "extension 89" — detached before parsing so an
@@ -67,7 +85,7 @@ export function parsePhone(
   text: string,
   defaultCountry: PhoneCountryChoice = DEFAULT_PHONE_COUNTRY,
 ): ParsedPhone | null {
-  let input = text.trim();
+  let input = normalizePhoneText(text);
   if (!input) return null;
   const extMatch = input.match(EXT_SUFFIX);
   const ext = extMatch?.[1] ?? null;
@@ -111,9 +129,9 @@ export function inferPhoneCountry(
   text: string,
   fallback: PhoneCountryChoice = DEFAULT_PHONE_COUNTRY,
 ): PhoneCountryChoice {
-  const input = text.trim();
+  const input = normalizePhoneText(text);
   if (!input) return fallback;
-  if (input.startsWith("+") || /^00\d/.test(input)) {
+  if (hasExplicitInternationalPrefix(input)) {
     const explicit = parsePhone(input, "");
     // A parseable international number with an unattributable calling code
     // (+1, +800) shows "other" — never a guessed country.
@@ -134,8 +152,8 @@ export function resolvePhoneCountry(
   text: string,
   persisted: PhoneCountryChoice | null,
 ): PhoneCountryChoice {
-  const input = text.trim();
-  if (input.startsWith("+") || /^00\d/.test(input)) {
+  const input = normalizePhoneText(text);
+  if (hasExplicitInternationalPrefix(input)) {
     // A successfully parsed explicit international number owns its country —
     // including "none": shared and non-geographic codes (+1, +800) report
     // country undefined, which must surface as "other" rather than silently
@@ -159,8 +177,9 @@ export function typingPhoneCountry(
   current: PhoneCountryChoice,
   persisted: PhoneCountryChoice,
 ): PhoneCountryChoice {
-  return /^\s*(\+|00\d)/.test(nextText)
-    ? resolvePhoneCountry(nextText, persisted)
+  const input = normalizePhoneText(nextText);
+  return hasExplicitInternationalPrefix(input)
+    ? resolvePhoneCountry(input, persisted)
     : current;
 }
 

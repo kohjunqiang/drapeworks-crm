@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { appointmentCreateSchema } from "./appointment";
 import { leadBatchSaveSchema } from "./lead-batch";
-import { meshOrderDraftSchema } from "./mesh";
+import { meshOrderCreateSchema, meshOrderDraftSchema } from "./mesh";
 import { orderCreateSchema, orderDraftSchema, orderEditSchema } from "./order";
 
 // Cross-flow mobile canonicalisation: the same E.164 value must come out of
@@ -32,15 +32,19 @@ const withMobile = (mobile: string) => ({
 describe("order schemas — mobile canonicalisation", () => {
   it.each([
     ["9123 4567", "+6591234567"],
+    ["9123\u202F4567", "+6591234567"],
+    ["91\u200B23\u20094567", "+6591234567"],
     ["+65 9123 4567", "+6591234567"],
     ["+60 12 345 6789", "+60123456789"],
+    ["\u200B+60\u206612 345 6789", "+60123456789"],
     ["0086 138 1234 5678", "+8613812345678"],
+    ["0\u200B0\u202F86 138 1234 5678", "+8613812345678"],
   ])("stores %s as %s on create", (mobile, expected) => {
     expect(orderCreateSchema.parse(withMobile(mobile)).customer.mobile).toBe(expected);
   });
 
   it("stores the canonical value on edit too", () => {
-    expect(orderEditSchema.parse(withMobile("+60 12 345 6789")).customer.mobile).toBe("+60123456789");
+    expect(orderEditSchema.parse(withMobile("\u200B+60 12 345 6789")).customer.mobile).toBe("+60123456789");
   });
 
   it.each([
@@ -65,22 +69,41 @@ describe("order schemas — mobile canonicalisation", () => {
   });
 });
 
+describe("mesh order schema — mobile canonicalisation", () => {
+  it("applies the strict shared phone rule with pasted hidden characters", () => {
+    const parsed = meshOrderCreateSchema.parse({
+      customer: { name: "Tan Wei Ming", mobile: "91\u200B23\u202F4567" },
+      order: { site_address: "12 Lynwood Grove, Singapore 358172" },
+      rooms: [
+        {
+          type: "Living Room",
+          label: "Living Room",
+          position: 0,
+          panels: [{ position: 0 }],
+        },
+      ],
+    });
+    expect(parsed.customer.mobile).toBe("+6591234567");
+  });
+});
+
 describe("draft schemas — relaxed mobile", () => {
   it("canonicalises a readable draft mobile, keeps blank blank", () => {
     const draft = (mobile?: string) =>
       orderDraftSchema.parse({ customer: { name: "Tan" , mobile }, order: {}, rooms: [] });
     expect(draft("9123 4567").customer.mobile).toBe("+6591234567");
+    expect(draft("9123\u202F4567").customer.mobile).toBe("+6591234567");
     expect(draft("").customer.mobile).toBe("");
     expect(draft(undefined).customer.mobile).toBe("");
   });
 
   it("keeps an unparseable draft mobile verbatim", () => {
-    const draft = orderDraftSchema.parse({ customer: { name: "Tan", mobile: "call later" }, order: {}, rooms: [] });
-    expect(draft.customer.mobile).toBe("call later");
+    const draft = orderDraftSchema.parse({ customer: { name: "Tan", mobile: "call\u200Blater" }, order: {}, rooms: [] });
+    expect(draft.customer.mobile).toBe("call\u200Blater");
   });
 
   it("applies the same relaxed rules to mesh drafts", () => {
-    const draft = meshOrderDraftSchema.parse({ customer: { name: "Tan", mobile: "+60 12 345 6789" }, order: {}, rooms: [] });
+    const draft = meshOrderDraftSchema.parse({ customer: { name: "Tan", mobile: "\u200B+60 12 345 6789" }, order: {}, rooms: [] });
     expect(draft.customer.mobile).toBe("+60123456789");
   });
 });
@@ -93,13 +116,13 @@ describe("lead batch patch — mobile", () => {
   });
 
   it("canonicalises a readable number", () => {
-    const parsed = leadBatchSaveSchema.parse(patch({ mobile: "9123 4567" }));
+    const parsed = leadBatchSaveSchema.parse(patch({ mobile: "91\u200B23\u202F4567" }));
     expect(parsed.leads[0].patch.mobile).toBe("+6591234567");
   });
 
   it("keeps an unparseable value verbatim", () => {
-    const parsed = leadBatchSaveSchema.parse(patch({ mobile: "office line" }));
-    expect(parsed.leads[0].patch.mobile).toBe("office line");
+    const parsed = leadBatchSaveSchema.parse(patch({ mobile: "office\u200Bline" }));
+    expect(parsed.leads[0].patch.mobile).toBe("office\u200Bline");
   });
 
   it("clears to null on empty and omits an untouched field", () => {
@@ -122,6 +145,8 @@ describe("appointment new customer — mobile", () => {
     expect(appointmentCreateSchema.safeParse(booking("")).success).toBe(false);
     const parsed = appointmentCreateSchema.parse(booking("+60 12 345 6789"));
     expect(parsed.customer.mode === "new" && parsed.customer.mobile).toBe("+60123456789");
+    const hidden = appointmentCreateSchema.parse(booking("\u200B+60\u202F12 345 6789"));
+    expect(hidden.customer.mode === "new" && hidden.customer.mobile).toBe("+60123456789");
     const national = appointmentCreateSchema.parse(booking("9123 4567"));
     expect(national.customer.mode === "new" && national.customer.mobile).toBe("+6591234567");
   });

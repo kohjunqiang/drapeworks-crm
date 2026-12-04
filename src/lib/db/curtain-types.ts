@@ -2,6 +2,10 @@ import "server-only";
 
 import { cache } from "react";
 
+import {
+  catalogueOrdinal,
+  compareCatalogueRows,
+} from "@/lib/curtain-types/manifest";
 import { formatCurtainOptionLabel } from "@/lib/curtain-types/series";
 import type { CurtainCategory, CurtainProductLine } from "@/lib/db/schema";
 import { db } from "@/lib/db/kysely";
@@ -78,14 +82,25 @@ export type CurtainTypeOptionRow = {
   // breakdown can name what the goods are. `label` above has it baked into a
   // longer display string and can't be split back out reliably.
   seriesName: string | null;
+  // Series identity — the consultation form's series-first picker groups on
+  // this; the name alone can't be trusted (Day and Night both have an
+  // "Essential"-rendering series).
+  seriesId: string | null;
+  // False when the row was included via includeIds despite being Archived —
+  // the pickers show it as Discontinued on the window that already holds it.
+  isActive: boolean;
 };
 
 // Active curtain types for the consultation form's pickers, with signed hero
 // photo URLs and the series/index/page baked into the display label. Shared by
 // the new + edit order pages.
-export async function loadActiveCurtainTypeOptions(): Promise<
-  CurtainTypeOptionRow[]
-> {
+//
+// `includeIds` pulls in specific ARCHIVED rows alongside the active ones — the
+// edit page passes the order's own persisted selections so a since-discontinued
+// curtain still renders on the window that holds it (flagged via isActive).
+export async function loadActiveCurtainTypeOptions(
+  includeIds: string[] = [],
+): Promise<CurtainTypeOptionRow[]> {
   const rows = await db
     .selectFrom("curtain_types")
     .leftJoin("curtain_series", "curtain_series.id", "curtain_types.series_id")
@@ -93,7 +108,9 @@ export async function loadActiveCurtainTypeOptions(): Promise<
       "curtain_types.id as id",
       "curtain_types.label as label",
       "curtain_types.category as category",
+      "curtain_types.status as status",
       "curtain_types.photo_path as photo_path",
+      "curtain_types.series_id as series_id",
       "curtain_types.series_index as series_index",
       "curtain_types.page as page",
       "curtain_series.name as series_name",
@@ -101,11 +118,37 @@ export async function loadActiveCurtainTypeOptions(): Promise<
       "curtain_series.sale_sgd_cents as sale_sgd_cents",
       "curtain_series.product_line as product_line",
     ])
-    .where("curtain_types.status", "=", "Active")
+    .where((eb) =>
+      includeIds.length > 0
+        ? eb.or([
+            eb("curtain_types.status", "=", "Active"),
+            eb("curtain_types.id", "in", includeIds),
+          ])
+        : eb("curtain_types.status", "=", "Active"),
+    )
     .orderBy("curtain_series.name", "asc")
     .orderBy("curtain_types.series_index", "asc")
     .orderBy("curtain_types.label", "asc")
     .execute();
+
+  // Supplied catalogue sequence wins over the legacy name/index ordering;
+  // products not in the manifest append in that same deterministic order.
+  rows.sort((a, b) =>
+    compareCatalogueRows(
+      {
+        category: a.category,
+        seriesName: a.series_name,
+        seriesIndex: a.series_index,
+        label: a.label,
+      },
+      {
+        category: b.category,
+        seriesName: b.series_name,
+        seriesIndex: b.series_index,
+        label: b.label,
+      },
+    ),
+  );
 
   const urls = await signCurtainTypePhotoUrls(
     rows.map((r) => r.photo_path).filter((p): p is string => !!p),
@@ -115,7 +158,10 @@ export async function loadActiveCurtainTypeOptions(): Promise<
     id: r.id,
     label: formatCurtainOptionLabel({
       series: r.series_name,
-      index: r.series_index,
+      // Visible numbering follows the supplied sequence (per-series 1..N);
+      // the stable DB series_index stays the fallback for unlisted rows.
+      index:
+        catalogueOrdinal(r.category, r.series_name, r.label) ?? r.series_index,
       page: r.page,
       label: r.label,
     }),
@@ -125,6 +171,8 @@ export async function loadActiveCurtainTypeOptions(): Promise<
     costRmbCents: r.cost_rmb_cents,
     saleSgdCents: r.sale_sgd_cents,
     seriesName: r.series_name,
+    seriesId: r.series_id,
+    isActive: r.status === "Active",
   }));
 }
 

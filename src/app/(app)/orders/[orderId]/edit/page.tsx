@@ -335,13 +335,31 @@ export default async function EditOrderPage({
     );
   }
 
+  // Pass the order's own persisted selections so a since-archived curtain or
+  // blind still renders (as Discontinued) on the window holding it instead of
+  // dropping to a blank select that silently loses the value on save.
+  const persistedTypeIds = [
+    ...new Set(
+      windows.flatMap((w) =>
+        [w.day_curtain_type_id, w.night_curtain_type_id, w.blind_type_id].filter(
+          (id): id is string => !!id,
+        ),
+      ),
+    ),
+  ];
   const [curtainTypes, calcConfig, promotions, combos, curtainPackages] = await Promise.all([
-    loadActiveCurtainTypeOptions(),
+    loadActiveCurtainTypeOptions(persistedTypeIds),
     loadCalcConfig(),
     loadActivePromotions(),
     loadActiveCombos(),
     loadCurtainPackages(),
   ]);
+  // The series pickers are form state, not a windows column — seed each
+  // layer's series from the persisted product so a loaded window shows the
+  // series its fabric belongs to.
+  const seriesByTypeId = new Map(
+    curtainTypes.map((item) => [item.id, item.seriesId]),
+  );
 
   const defaultValues: OrderEditInput = {
     customer: {
@@ -430,6 +448,9 @@ export default async function EditOrderPage({
             label: w.label ?? "",
             day_curtain_type_id: w.day_curtain_type_id ?? "",
             night_curtain_type_id: w.night_curtain_type_id ?? "",
+            day_series_id: seriesByTypeId.get(w.day_curtain_type_id ?? "") ?? "",
+            night_series_id:
+              seriesByTypeId.get(w.night_curtain_type_id ?? "") ?? "",
             draw: w.draw ?? "Double",
             split_left_cm: w.split_left_cm ?? null,
             split_right_cm: w.split_right_cm ?? null,

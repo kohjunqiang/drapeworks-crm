@@ -19,7 +19,13 @@ async function main() {
       pool: new Pool({
         connectionString: process.env.DATABASE_URL,
         max: 1,
-        ssl: { rejectUnauthorized: false },
+        // Same rule as src/lib/db/kysely.ts: loopback dev databases have no
+        // SSL, the remote always does.
+        ssl: /^postgres(?:ql)?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/)/.test(
+          process.env.DATABASE_URL ?? "",
+        )
+          ? false
+          : { rejectUnauthorized: false },
       }),
     }),
   });

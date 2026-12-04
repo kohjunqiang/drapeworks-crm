@@ -171,6 +171,8 @@ export function RoomCard({
             position: fields.length,
             day_curtain_type_id: "",
             night_curtain_type_id: "",
+            day_series_id: "",
+            night_series_id: "",
             draw: "Double",
             split_left_cm: null,
             split_right_cm: null,

@@ -30,7 +30,11 @@ export type CurtainTypeRow = {
   photoUrl: string | null;
   series_id: string | null;
   series_name: string | null;
+  // Stable DB position — never renumbered, it's part of the row's identity.
   series_index: number | null;
+  // What the # column shows: supplied-catalogue 1..N ordinal when the row is
+  // in the manifest, series_index otherwise.
+  display_index: number | null;
   page: string | null;
   // Pricing inherited from the series (read-only here).
   vendor_name: string | null;
@@ -288,7 +292,7 @@ export function CurtainTypesTable({
                   {c.series_name ?? "—"}
                 </td>
                 <td className="px-4 py-3 text-slate-600">
-                  {c.series_index ?? "—"}
+                  {c.display_index ?? "—"}
                 </td>
                 <td className="px-4 py-3 text-slate-600">{c.page ?? "—"}</td>
                 <td className="px-4 py-3">
@@ -359,7 +363,7 @@ export function CurtainTypesTable({
                   </div>
                   <div className="text-xs text-slate-500">
                     {c.series_name ?? "No series"}
-                    {c.series_index != null ? ` · #${c.series_index}` : ""}
+                    {c.display_index != null ? ` · #${c.display_index}` : ""}
                     {c.page ? ` · ${c.page}` : ""}
                   </div>
                   <div className="text-xs text-slate-400 mt-0.5">
@@ -403,7 +407,7 @@ export function CurtainTypesTable({
         series={activeSeries}
         defaultValues={editValues}
         photoUrl={editing?.photoUrl}
-        seriesIndex={editing?.series_index}
+        seriesIndex={editing?.display_index}
         productLine={productLine}
       />
       <CurtainSeriesDialog

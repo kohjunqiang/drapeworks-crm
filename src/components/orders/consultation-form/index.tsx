@@ -22,6 +22,7 @@ import {
   isToiletRoom,
   orderCreateSchema,
   orderEditSchema,
+  seriesIncompleteMessage,
   type OrderEditInput,
 } from "@/lib/validation/order";
 
@@ -121,6 +122,8 @@ function makeWindow(roomType: RoomType, position: number) {
     position,
     day_curtain_type_id: "",
     night_curtain_type_id: "",
+    day_series_id: "",
+    night_series_id: "",
     draw: "Double" as const,
     split_left_cm: null,
     split_right_cm: null,
@@ -434,6 +437,34 @@ export function ConsultationForm({
     // Use the raw current values (skip the strict Zod resolver so partial
     // input is allowed). The draft action does its own relaxed validation.
     const values = getValues();
+    // One rule drafts do NOT relax: a chosen series requires its fabric —
+    // a half-picked layer lives only in the browser recovery draft, never in
+    // a persisted one. Flag it inline on the layer (same message the schema
+    // emits) instead of round-tripping a server rejection.
+    let incomplete = false;
+    (values.rooms ?? []).forEach((room, rIdx) => {
+      (room.windows ?? []).forEach((w, wIdx) => {
+        if (w.variant !== "regular") return;
+        if (w.day_series_id && !w.day_curtain_type_id) {
+          form.setError(
+            `rooms.${rIdx}.windows.${wIdx}.day_curtain_type_id`,
+            { type: "manual", message: seriesIncompleteMessage("Day") },
+          );
+          incomplete = true;
+        }
+        if (w.night_series_id && !w.night_curtain_type_id) {
+          form.setError(
+            `rooms.${rIdx}.windows.${wIdx}.night_curtain_type_id`,
+            { type: "manual", message: seriesIncompleteMessage("Night") },
+          );
+          incomplete = true;
+        }
+      });
+    });
+    if (incomplete) {
+      toast.error("Finish the flagged curtains — pick a fabric or set the series back to None");
+      return;
+    }
     const payload = {
       ...values,
       // A half-finished consultation is still this appointment's consultation:

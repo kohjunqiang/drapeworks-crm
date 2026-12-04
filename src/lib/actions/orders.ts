@@ -28,6 +28,15 @@ import {
   selectedAddonIds,
   type AddonRule,
 } from "@/lib/orders/window-addons";
+import {
+  findSelectionViolations,
+  selectionViolationMessage,
+  type CurtainTypeFacts,
+  type PersistedSelections,
+  type SelectionField,
+  type SeriesFacts,
+  type WindowSelectionInput,
+} from "@/lib/orders/curtain-selection";
 import { TRACK_OPTION_ADDON_KEYS } from "@/lib/po/track-options";
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { windowValues } from "@/lib/orders/window-values";
@@ -146,6 +155,148 @@ type AddonWindowLike = {
   addon_ids?: string[];
 };
 
+const SELECTION_FIELDS: SelectionField[] = [
+  "day_curtain_type_id",
+  "night_curtain_type_id",
+  "blind_type_id",
+];
+const SERIES_FIELDS = ["day_series_id", "night_series_id"] as const;
+
+// Reject catalogue selections a picker could never produce. An archived
+// curtain type is allowed ONLY where it was already persisted (unchanged on
+// its own window); a declared series must be a live one that owns the chosen
+// product. The pickers are the UX, this is the guarantee.
+//
+// Everything here runs INSIDE the write transaction on `trx`: the catalogue
+// SHARE lock freezes curtain_types/curtain_series for the whole validate +
+// write window, so a mid-flight reconcile or admin edit can never flip a
+// status between our read and the row write (the READ COMMITTED race the
+// reviewer caught). SHARE is compatible with other readers and other order
+// saves, but blocks writers — including the reconcile's SHARE ROW EXCLUSIVE.
+// Lock order is fixed: the caller takes the orders row lock FIRST, then this
+// catalogue lock; creates take the catalogue lock alone.
+async function assertCurtainSelectionsAllowed(
+  trx: Transaction<DB>,
+  rooms: { windows: WindowSelectionInput[] }[],
+  persistedOrderId?: string,
+): Promise<void> {
+  // Track-only windows are skipped outright: their form state can carry
+  // latent curtain/series ids that windowValues() strips — they touch no
+  // catalogue rows and need no locks.
+  const selectable = (win: WindowSelectionInput) => win.variant !== "track";
+  const typeIds = [
+    ...new Set(
+      rooms.flatMap((room) =>
+        room.windows.filter(selectable).flatMap((win) =>
+          SELECTION_FIELDS.map((f) => win[f]).filter(
+            (id): id is string => !!id,
+          ),
+        ),
+      ),
+    ),
+  ];
+  const seriesIds = [
+    ...new Set(
+      rooms.flatMap((room) =>
+        room.windows.filter(selectable).flatMap((win) =>
+          SERIES_FIELDS.map((f) => win[f]).filter(
+            (id): id is string => !!id,
+          ),
+        ),
+      ),
+    ),
+  ];
+  const persistedByWindow = new Map<string, PersistedSelections>();
+
+  // No locks on tables this payload never touches — only the declared ids
+  // decide which catalogue locks are needed.
+  if (typeIds.length > 0 || seriesIds.length > 0) {
+    await sql`lock table public.curtain_types, public.curtain_series in share mode`.execute(
+      trx,
+    );
+
+    // The allowed-archived exception is decided by the DATABASE, not the
+    // payload — and it is read here, under the order's row lock, so another
+    // save of this order can't interleave between snapshot and write.
+    if (persistedOrderId) {
+      const persisted = await trx
+        .selectFrom("windows")
+        .innerJoin("rooms", "rooms.id", "windows.room_id")
+        .select([
+          "windows.id as id",
+          "windows.day_curtain_type_id as day_curtain_type_id",
+          "windows.night_curtain_type_id as night_curtain_type_id",
+          "windows.blind_type_id as blind_type_id",
+        ])
+        .where("rooms.order_id", "=", persistedOrderId)
+        .execute();
+      for (const r of persisted) {
+        persistedByWindow.set(r.id, {
+          day_curtain_type_id: r.day_curtain_type_id,
+          night_curtain_type_id: r.night_curtain_type_id,
+          blind_type_id: r.blind_type_id,
+        });
+      }
+    }
+  } else if (!persistedOrderId) {
+    return;
+  }
+
+  const [typeRows, seriesRows] = await Promise.all([
+    typeIds.length
+      ? trx
+          .selectFrom("curtain_types")
+          .leftJoin(
+            "curtain_series",
+            "curtain_series.id",
+            "curtain_types.series_id",
+          )
+          .select([
+            "curtain_types.id as id",
+            "curtain_types.status as status",
+            "curtain_types.series_id as series_id",
+            "curtain_types.category as category",
+            "curtain_series.product_line as product_line",
+          ])
+          .where("curtain_types.id", "in", typeIds)
+          .execute()
+      : Promise.resolve([]),
+    seriesIds.length
+      ? trx
+          .selectFrom("curtain_series")
+          .select(["id", "is_active", "product_line"])
+          .where("id", "in", seriesIds)
+          .execute()
+      : Promise.resolve([]),
+  ]);
+  const typeById = new Map<string, CurtainTypeFacts>(
+    typeRows.map((r) => [
+      r.id,
+      {
+        status: r.status,
+        seriesId: r.series_id,
+        category: r.category,
+        productLine: r.product_line,
+      },
+    ]),
+  );
+  const seriesById = new Map<string, SeriesFacts>(
+    seriesRows.map((r) => [
+      r.id,
+      { isActive: r.is_active, productLine: r.product_line },
+    ]),
+  );
+  const violations = findSelectionViolations(
+    rooms,
+    typeById,
+    seriesById,
+    persistedByWindow,
+  );
+  if (violations.length > 0) {
+    throw new Error(selectionViolationMessage(violations));
+  }
+}
+
 /**
  * Re-resolve a window's add-ons server-side and write them.
  *
@@ -205,6 +356,10 @@ export async function createOrder(input: unknown, returnRoomIds = false): Promis
   const windowIds: string[][] = [];
   try {
     orderId = await db.transaction().execute(async (trx) => {
+    // A create has no persisted windows — every archived selection is new.
+    // Under the catalogue SHARE lock the statuses this validates against stay
+    // true until the windows are written and committed.
+    await assertCurtainSelectionsAllowed(trx, parsed.rooms);
     const customer = await resolveOrderCustomer(
       trx,
       parsed.appointment_id,
@@ -428,6 +583,12 @@ export async function updateOrder(
         "This order is locked — it has been sent to the vendor. Ask an admin to amend the manufacturing measurements instead.",
       );
     }
+
+    // After the order's row lock: the catalogue SHARE lock plus the persisted
+    // window snapshot are read inside this transaction, so a reconcile or a
+    // concurrent save cannot change what "archived" or "already on this
+    // window" mean between validation and write.
+    await assertCurtainSelectionsAllowed(trx, parsed.rooms, orderId);
 
     await trx
       .updateTable("customers")
@@ -1000,6 +1161,11 @@ export async function createOrderDraft(input: unknown, returnRoomIds = false): P
   const windowIds: string[][] = [];
   try {
     orderId = await db.transaction().execute(async (trx) => {
+    // Drafts relax completeness, never catalogue correctness — a new draft
+    // window cannot introduce a discontinued curtain, and a declared series
+    // must own its product. Under the same catalogue SHARE lock as the other
+    // write paths.
+    await assertCurtainSelectionsAllowed(trx, parsed.rooms);
     const customer = await resolveOrderCustomer(
       trx,
       parsed.appointment_id,

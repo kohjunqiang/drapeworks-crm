@@ -1,9 +1,16 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { useFormContext, useWatch } from "react-hook-form";
+import { Controller, useFormContext, useWatch } from "react-hook-form";
 
-import { FormSelect } from "@/components/ui/app-select";
+import { AppSelect, FormSelect } from "@/components/ui/app-select";
+import {
+  effectiveSeriesId,
+  productsForSeries,
+  selectionCompatibleWithSeries,
+  seriesFieldNeedsHeal,
+  seriesOptionsForLayer,
+} from "@/lib/curtain-types/selection";
 import {
   CURTAIN_HEIGHT_PREFERENCES,
   curtainHeightOptionLabel,
@@ -33,6 +40,11 @@ export type CurtainTypeOption = {
   saleSgdCents: number | null;
   // Series name alone, for the live quote's cost breakdown.
   seriesName: string | null;
+  // Series identity — the series-first pickers group on this.
+  seriesId: string | null;
+  // False on an archived row included because a saved window still selects
+  // it: rendered as Discontinued on that window, pickable nowhere.
+  isActive: boolean;
 };
 
 const INPUT_CLS =
@@ -65,6 +77,11 @@ function Preview({
   if (!opt) return null;
   return (
     <div className="mt-1.5 flex items-center gap-2 rounded border border-slate-100 bg-slate-50 p-1.5">
+      {!opt.isActive && (
+        <span className="inline-block flex-shrink-0 rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+          Discontinued
+        </span>
+      )}
       <div className="w-10 h-10 flex-shrink-0 rounded border border-slate-200 bg-slate-100 overflow-hidden flex items-center justify-center text-slate-300">
         {opt.photoUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -203,8 +220,15 @@ export function WindowFields({
   addonCatalogue,
   persistedAddonIds,
 }: Props) {
-  const { register, control, setValue, getValues, getFieldState, formState } =
-    useFormContext<OrderEditInput>();
+  const {
+    register,
+    control,
+    setValue,
+    getValues,
+    getFieldState,
+    clearErrors,
+    formState,
+  } = useFormContext<OrderEditInput>();
   const base = `rooms.${roomIndex}.windows.${windowIndex}` as const;
   const variant = useWatch({ control, name: `${base}.variant` });
   const isBlind = variant === "blind";
@@ -226,6 +250,17 @@ export function WindowFields({
   ).error?.message;
   const splitRightError = getFieldState(
     `${base}.split_right_cm`,
+    formState,
+  ).error?.message;
+  // "Series chosen, no fabric yet" lands on the product field from the
+  // shared schema refinement (or the draft-save pre-check) — inline, on the
+  // layer that needs it.
+  const dayProductError = getFieldState(
+    `${base}.day_curtain_type_id`,
+    formState,
+  ).error?.message;
+  const nightProductError = getFieldState(
+    `${base}.night_curtain_type_id`,
     formState,
   ).error?.message;
 
@@ -305,20 +340,113 @@ export function WindowFields({
   const curtainOptions = curtainTypes.filter(
     (c) => c.productLine === "curtain",
   );
+  const dayTypes = curtainOptions.filter((c) => c.category === "Day");
+  const nightTypes = curtainOptions.filter((c) => c.category === "Night");
+
+  // Series-first pickers. The series IS a form field (transient — validated
+  // in the payload, never persisted to a windows column), so browser draft
+  // recovery restores a half-picked "series, no fabric yet" state and the
+  // shared validation can enforce "a chosen series requires a fabric". The
+  // page seeds the field from a saved product's own series on load; for any
+  // payload that arrived without it, the product's series is implied below.
+  const daySeriesField =
+    useWatch({ control, name: `${base}.day_series_id` }) ?? "";
+  const nightSeriesField =
+    useWatch({ control, name: `${base}.night_series_id` }) ?? "";
+
+  const dayId = useWatch({ control, name: `${base}.day_curtain_type_id` });
+  const nightId = useWatch({ control, name: `${base}.night_curtain_type_id` });
+  const blindId = useWatch({ control, name: `${base}.blind_type_id` });
+
   // PRICED blinds only. An unpriced blind would quote at S$0 sale while still
   // charging the blinds install rate — a silently negative margin — so it is
   // never offered. This is also what gates the Curtains/Blinds toggle: with no
   // priced blind in the catalogue there is nothing to switch to, and the toggle
   // stays hidden. Same "don't offer what can't be quoted" rule as the Mesh card.
+  // An archived blind survives only while it is this window's own selection.
   const blindOptions = curtainTypes.filter(
-    (c) => c.productLine === "blind" && c.saleSgdCents != null,
+    (c) =>
+      c.productLine === "blind" &&
+      c.saleSgdCents != null &&
+      (c.isActive || c.id === blindId),
   );
-  const dayTypes = curtainOptions.filter((c) => c.category === "Day");
-  const nightTypes = curtainOptions.filter((c) => c.category === "Night");
 
-  const dayId = useWatch({ control, name: `${base}.day_curtain_type_id` });
-  const nightId = useWatch({ control, name: `${base}.night_curtain_type_id` });
-  const blindId = useWatch({ control, name: `${base}.blind_type_id` });
+  const daySelected = dayId ? dayTypes.find((o) => o.id === dayId) : undefined;
+  const nightSelected = nightId
+    ? nightTypes.find((o) => o.id === nightId)
+    : undefined;
+  // The field is authoritative; a selected product's own series fills in only
+  // for payloads that predate the field (legacy drafts, template copies).
+  const daySeriesId = effectiveSeriesId(daySeriesField, daySelected?.seriesId);
+  const nightSeriesId = effectiveSeriesId(
+    nightSeriesField,
+    nightSelected?.seriesId,
+  );
+
+  // Heal legacy recovered drafts: "" + product is always "field missing",
+  // never a choice (None clears the product; a product can't be picked
+  // without a series), so write the implied series back — displayed and
+  // submitted state stay aligned.
+  const dayImpliedSeries = daySelected?.seriesId;
+  const nightImpliedSeries = nightSelected?.seriesId;
+  useEffect(() => {
+    if (dayImpliedSeries && seriesFieldNeedsHeal(daySeriesField, dayImpliedSeries)) {
+      setValue(`${base}.day_series_id`, dayImpliedSeries, {
+        shouldDirty: true,
+      });
+    }
+  }, [base, daySeriesField, dayImpliedSeries, setValue]);
+  useEffect(() => {
+    if (nightImpliedSeries && seriesFieldNeedsHeal(nightSeriesField, nightImpliedSeries)) {
+      setValue(`${base}.night_series_id`, nightImpliedSeries, {
+        shouldDirty: true,
+      });
+    }
+  }, [base, nightSeriesField, nightImpliedSeries, setValue]);
+
+  const daySeriesOptions = seriesOptionsForLayer(dayTypes, dayId);
+  const nightSeriesOptions = seriesOptionsForLayer(nightTypes, nightId);
+  const dayProducts = daySeriesId
+    ? productsForSeries(dayTypes, daySeriesId, dayId)
+    : [];
+  const nightProducts = nightSeriesId
+    ? productsForSeries(nightTypes, nightSeriesId, nightId)
+    : [];
+
+  // Changing a series clears an incompatible product on THIS layer only —
+  // the other layer's selection, preview and quote are untouched. Choosing
+  // None always clears the product (None is "no series", and the product
+  // select is disabled without one).
+  function onDaySeriesChange(next: string) {
+    if (!selectionCompatibleWithSeries(daySelected, next)) {
+      setValue(`${base}.day_curtain_type_id`, "", { shouldDirty: true });
+    }
+    // A new series (or None) resets the layer's completeness error.
+    clearErrors(`${base}.day_curtain_type_id`);
+  }
+  function onNightSeriesChange(next: string) {
+    if (!selectionCompatibleWithSeries(nightSelected, next)) {
+      setValue(`${base}.night_curtain_type_id`, "", { shouldDirty: true });
+    }
+    clearErrors(`${base}.night_curtain_type_id`);
+  }
+  // Picking a fabric pins the series field to the fabric's own series —
+  // self-heals a payload that arrived without the field — and clears the
+  // "select a curtain" error now that the layer is complete.
+  function onDayProductPicked(next: string) {
+    const series = dayTypes.find((o) => o.id === next)?.seriesId;
+    if (next && series && series !== daySeriesField) {
+      setValue(`${base}.day_series_id`, series, { shouldDirty: true });
+    }
+    clearErrors(`${base}.day_curtain_type_id`);
+  }
+  function onNightProductPicked(next: string) {
+    const series = nightTypes.find((o) => o.id === next)?.seriesId;
+    if (next && series && series !== nightSeriesField) {
+      setValue(`${base}.night_series_id`, series, { shouldDirty: true });
+    }
+    clearErrors(`${base}.night_curtain_type_id`);
+  }
   const comboId = useWatch({ control, name: `${base}.combo_id` });
   const draw = useWatch({ control, name: `${base}.draw` });
   const heightPreference = useWatch({
@@ -511,29 +639,156 @@ export function WindowFields({
         blindsAvailable={blindOptions.length > 0}
       />
       {!isToilet && <TrackOnlyToggle checked={false} onChange={setTrackOnly} />}
+      {/* Each half carries its own series above the product + preview. On
+          mobile both halves are full-width, so Day then Night stack. */}
       <div className="col-span-2 sm:col-span-3">
-        <label className="block text-xs font-medium text-slate-600 mb-1">
+        <label
+          htmlFor={`room-${roomIndex}-window-${windowIndex}-day-series`}
+          className="block text-xs font-medium text-slate-600 mb-1"
+        >
+          Day Series
+        </label>
+        <Controller
+          control={control}
+          name={`${base}.day_series_id`}
+          render={({ field }) => (
+            <AppSelect
+              id={`room-${roomIndex}-window-${windowIndex}-day-series`}
+              // "" from a legacy recovered draft is not an explicit None —
+              // the derived series shows until the heal effect writes it back.
+              value={field.value || daySeriesId}
+              onChange={(v) => {
+                field.onChange(v);
+                onDaySeriesChange(v);
+              }}
+              // None is a real choice: "no day series" — it clears the layer.
+              noneLabel="— None —"
+              triggerClassName="w-full min-h-11"
+              options={daySeriesOptions}
+            />
+          )}
+        />
+        <label
+          htmlFor={`room-${roomIndex}-window-${windowIndex}-day-product`}
+          className="mt-2 block text-xs font-medium text-slate-600 mb-1"
+        >
           Day Curtain
         </label>
-        <FormSelect
+        {/* Controller (not FormSelect) so picking a fabric pins the series
+            field and clears the layer's completeness error. Once a series is
+            chosen the fabric can NOT be None — no None item; an unchosen
+            layer shows "Select a curtain" until a real fabric is picked (or
+            the series goes back to None). */}
+        <Controller
           control={control}
           name={`${base}.day_curtain_type_id`}
-          noneLabel="— None —"
-          options={dayTypes.map((c) => ({ value: c.id, label: c.label }))}
+          render={({ field }) => (
+            <AppSelect
+              id={`room-${roomIndex}-window-${windowIndex}-day-product`}
+              value={field.value ?? ""}
+              onChange={(v) => {
+                field.onChange(v);
+                onDayProductPicked(v);
+              }}
+              // No series → disabled and showing "— None —": the layer IS
+              // None. A chosen series removes the None item entirely — the
+              // fabric must be an explicit "Select a curtain" choice.
+              noneLabel={daySeriesId ? undefined : "— None —"}
+              placeholder="Select a curtain"
+              disabled={!daySeriesId}
+              ariaInvalid={Boolean(dayProductError)}
+              ariaDescribedBy={
+                dayProductError
+                  ? `room-${roomIndex}-window-${windowIndex}-day-product-error`
+                  : undefined
+              }
+              triggerClassName="w-full min-h-11"
+              options={dayProducts.map((c) => ({
+                value: c.id,
+                label: c.isActive ? c.label : `${c.label} — Discontinued`,
+              }))}
+            />
+          )}
         />
-        <Preview options={dayTypes} selectedId={dayId} />
+        {dayProductError && (
+          <p
+            id={`room-${roomIndex}-window-${windowIndex}-day-product-error`}
+            role="alert"
+            className="mt-1 text-xs text-red-600"
+          >
+            {dayProductError}
+          </p>
+        )}
+        <Preview options={dayProducts} selectedId={dayId} />
       </div>
       <div className="col-span-2 sm:col-span-3">
-        <label className="block text-xs font-medium text-slate-600 mb-1">
+        <label
+          htmlFor={`room-${roomIndex}-window-${windowIndex}-night-series`}
+          className="block text-xs font-medium text-slate-600 mb-1"
+        >
+          Night Series
+        </label>
+        <Controller
+          control={control}
+          name={`${base}.night_series_id`}
+          render={({ field }) => (
+            <AppSelect
+              id={`room-${roomIndex}-window-${windowIndex}-night-series`}
+              value={field.value || nightSeriesId}
+              onChange={(v) => {
+                field.onChange(v);
+                onNightSeriesChange(v);
+              }}
+              noneLabel="— None —"
+              triggerClassName="w-full min-h-11"
+              options={nightSeriesOptions}
+            />
+          )}
+        />
+        <label
+          htmlFor={`room-${roomIndex}-window-${windowIndex}-night-product`}
+          className="mt-2 block text-xs font-medium text-slate-600 mb-1"
+        >
           Night Curtain
         </label>
-        <FormSelect
+        <Controller
           control={control}
           name={`${base}.night_curtain_type_id`}
-          noneLabel="— None —"
-          options={nightTypes.map((c) => ({ value: c.id, label: c.label }))}
+          render={({ field }) => (
+            <AppSelect
+              id={`room-${roomIndex}-window-${windowIndex}-night-product`}
+              value={field.value ?? ""}
+              onChange={(v) => {
+                field.onChange(v);
+                onNightProductPicked(v);
+              }}
+              noneLabel={nightSeriesId ? undefined : "— None —"}
+              placeholder="Select a curtain"
+              disabled={!nightSeriesId}
+              ariaInvalid={Boolean(nightProductError)}
+              ariaDescribedBy={
+                nightProductError
+                  ? `room-${roomIndex}-window-${windowIndex}-night-product-error`
+                  : undefined
+              }
+              triggerClassName="w-full min-h-11"
+              options={nightProducts.map((c) => ({
+                value: c.id,
+                label: c.isActive ? c.label : `${c.label} — Discontinued`,
+              }))}
+            />
+          )}
         />
-        <Preview options={nightTypes} selectedId={nightId} />
+        {nightProductError && (
+          <p
+            id={`room-${roomIndex}-window-${windowIndex}-night-product-error`}
+            role="alert"
+            className="mt-1 text-xs text-red-600"
+          >
+            {nightProductError}
+          </p>
+        )}
+        <Preview options={nightProducts} selectedId={nightId} />
       </div>
       <div className="sm:col-span-2">
         <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -554,14 +809,18 @@ export function WindowFields({
           className={INPUT_CLS}
           {...register(`${base}.height_cm`)}
         />
-        {/* One drop per window, shared by its day and night curtains. It
-            REPLACES the configured curtain height allowance at manufacturing.
-            "Standard allowance" is shown only while the window is still the
-            legacy-null state — once a drop is picked the five approved
-            choices are the whole list, never a sixth "back to null". */}
+      </div>
+      {/* Desktop row 1 continues: Width | Height | this drop, three equal
+          columns. On mobile it's its own full-width row between Height and
+          Draw. One drop per window, shared by its day and night curtains. It
+          REPLACES the configured curtain height allowance at manufacturing.
+          "Standard allowance" is shown only while the window is still the
+          legacy-null state — once a drop is picked the five approved
+          choices are the whole list, never a sixth "back to null". */}
+      <div className="col-span-2 sm:col-span-2">
         <label
           htmlFor={`window-${roomIndex}-${windowIndex}-height-preference`}
-          className="mt-1.5 block text-xs font-medium text-slate-600 mb-1"
+          className="block text-xs font-medium text-slate-600 mb-1"
         >
           Curtain height preference
         </label>
@@ -577,7 +836,10 @@ export function WindowFields({
           }))}
         />
       </div>
-      <div className="col-span-2 sm:col-span-2">
+      {/* Second desktop row, third mobile row: Draw sits alone, 1/3 width
+          on desktop, full width on mobile. The optional unequal-split block
+          still renders beneath it. */}
+      <div className="col-span-2 sm:col-span-2 sm:col-start-1">
         <label className="block text-xs font-medium text-slate-600 mb-1">
           Draw
         </label>

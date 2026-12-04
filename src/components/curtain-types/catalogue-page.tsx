@@ -6,6 +6,10 @@ import Link from "next/link";
 
 import type { CurtainProductLine } from "@/lib/db/schema";
 import {
+  catalogueOrdinal,
+  compareCatalogueRows,
+} from "@/lib/curtain-types/manifest";
+import {
   loadSeriesForCatalogue,
   signCurtainTypePhotoUrls,
 } from "@/lib/db/curtain-types";
@@ -71,6 +75,28 @@ export async function CataloguePage({
     loadActiveVendorOptions(),
   ]);
 
+  // The curtain tab lists products in the supplied catalogue sequence; rows
+  // not in the manifest (and the whole blinds tab) keep the existing
+  // name/index/label ordering.
+  if (productLine === "curtain") {
+    rows.sort((a, b) =>
+      compareCatalogueRows(
+        {
+          category: a.category,
+          seriesName: a.series_name,
+          seriesIndex: a.series_index,
+          label: a.label,
+        },
+        {
+          category: b.category,
+          seriesName: b.series_name,
+          seriesIndex: b.series_index,
+          label: b.label,
+        },
+      ),
+    );
+  }
+
   const paths = rows.map((r) => r.photo_path).filter((p): p is string => !!p);
   const urls = await signCurtainTypePhotoUrls(paths);
 
@@ -84,6 +110,8 @@ export async function CataloguePage({
     series_id: r.series_id,
     series_name: r.series_name,
     series_index: r.series_index,
+    display_index:
+      catalogueOrdinal(r.category, r.series_name, r.label) ?? r.series_index,
     page: r.page,
     // Inherited from the series (read-only here).
     vendor_name: r.vendor_name,

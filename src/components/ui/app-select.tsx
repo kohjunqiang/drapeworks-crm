@@ -33,6 +33,10 @@ type AppSelectProps = {
   placeholder?: string;
   triggerClassName?: string;
   disabled?: boolean;
+  /** Marks the trigger invalid — pairs with ariaDescribedBy on the message. */
+  ariaInvalid?: boolean;
+  /** Id of the element describing the error for assistive technology. */
+  ariaDescribedBy?: string;
 };
 
 export function AppSelect({
@@ -44,6 +48,8 @@ export function AppSelect({
   placeholder,
   triggerClassName = "w-full",
   disabled,
+  ariaInvalid,
+  ariaDescribedBy,
 }: AppSelectProps) {
   const items = noneLabel ? [{ value: NONE, label: noneLabel }, ...options] : options;
   const current = value === "" ? (noneLabel ? NONE : undefined) : value;
@@ -55,7 +61,12 @@ export function AppSelect({
       onValueChange={(v) => onChange(v === NONE || v == null ? "" : v)}
       disabled={disabled}
     >
-      <SelectTrigger id={id} className={triggerClassName}>
+      <SelectTrigger
+        id={id}
+        className={triggerClassName}
+        aria-invalid={ariaInvalid || undefined}
+        aria-describedby={ariaDescribedBy}
+      >
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent>

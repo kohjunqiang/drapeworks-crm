@@ -345,6 +345,15 @@ async function CurtainConsultation({
             night_curtain_type_id: activeTypeIds.has(window.night_curtain_type_id ?? "")
               ? window.night_curtain_type_id
               : "",
+            // The series follows its product: a dropped product must take its
+            // series with it, or the copied window opens as an incomplete
+            // "series chosen, no fabric" layer.
+            day_series_id: activeTypeIds.has(window.day_curtain_type_id ?? "")
+              ? window.day_series_id
+              : "",
+            night_series_id: activeTypeIds.has(window.night_curtain_type_id ?? "")
+              ? window.night_series_id
+              : "",
             combo_id: activeComboIds.has(window.combo_id ?? "")
               ? window.combo_id
               : "",

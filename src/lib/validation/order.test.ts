@@ -543,3 +543,105 @@ it.each([1000, 1001, 1500])("accepts whole-centimetre order dimensions above 10 
 it.each([0, -1, 1.5, NaN, Infinity])("rejects invalid numeric order measurements: %s", (dimension) => {
   expect(windowSchema.safeParse({ variant: "regular", position: 0, width_cm: dimension }).success).toBe(false);
 });
+
+const SERIES_ID = "550e8400-e29b-41d4-a716-4466554400aa";
+
+describe("series-first pickers — a chosen series requires its curtain", () => {
+  it("rejects a series with no fabric, on the product field", () => {
+    const r = windowSchema.safeParse({
+      variant: "regular",
+      position: 0,
+      day_series_id: SERIES_ID,
+    });
+    expect(r.success).toBe(false);
+    if (!r.success) {
+      const issue = r.error.issues.find((i) =>
+        i.message.includes("Day Series"),
+      );
+      expect(issue?.path).toEqual(["day_curtain_type_id"]);
+    }
+  });
+
+  it("accepts a series once its fabric is picked", () => {
+    const parsed = windowSchema.parse({
+      variant: "regular",
+      position: 0,
+      day_series_id: SERIES_ID,
+      day_curtain_type_id: UUID,
+      night_series_id: SERIES_ID,
+      night_curtain_type_id: UUID,
+    });
+    expect(parsed).toMatchObject({
+      day_series_id: SERIES_ID,
+      night_series_id: SERIES_ID,
+    });
+  });
+
+  it("normalises an empty-string series to no selection — the None option", () => {
+    const parsed = windowSchema.parse({
+      variant: "regular",
+      position: 0,
+      day_series_id: "",
+      night_series_id: "",
+    });
+    expect(parsed).toMatchObject({
+      day_series_id: undefined,
+      night_series_id: undefined,
+    });
+  });
+
+  it("blocks the relaxed draft save too — incomplete layers stay browser-only", () => {
+    const r = orderDraftSchema.safeParse({
+      customer: { name: "Tan Wei Ming" },
+      order: {},
+      rooms: [
+        {
+          type: "Living Room",
+          label: "Living",
+          position: 0,
+          windows: [
+            { variant: "regular", position: 0, night_series_id: SERIES_ID },
+          ],
+        },
+      ],
+    });
+    expect(r.success).toBe(false);
+    if (!r.success) {
+      const issue = r.error.issues.find((i) =>
+        i.message.includes("Night Series"),
+      );
+      expect(issue?.path).toEqual([
+        "rooms",
+        0,
+        "windows",
+        0,
+        "night_curtain_type_id",
+      ]);
+    }
+  });
+
+  it("blocks the edit schema identically", () => {
+    const r = orderEditSchema.safeParse({
+      ...MINIMAL_ORDER,
+      order: { ...MINIMAL_ORDER.order, is_draft: true, site_address: "" },
+      rooms: [
+        {
+          ...MINIMAL_ORDER.rooms[0],
+          windows: [
+            { variant: "regular", position: 0, day_series_id: SERIES_ID },
+          ],
+        },
+      ],
+    });
+    expect(r.success).toBe(false);
+  });
+
+  it("ignores series fields on a blind window — they are stripped by the union", () => {
+    const parsed = windowSchema.parse({
+      variant: "blind",
+      position: 0,
+      day_series_id: SERIES_ID,
+    });
+    expect(parsed).not.toHaveProperty("day_series_id");
+  });
+});

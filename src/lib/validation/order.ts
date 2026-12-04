@@ -95,6 +95,13 @@ const regularWindow = baseWindow.extend({
   // The form selects photo-backed curtain *types* (Phase 8, "Option A").
   day_curtain_type_id: optionalTypeId,
   night_curtain_type_id: optionalTypeId,
+  // Transient picker state — never persisted to a windows column: the chosen
+  // series narrows the fabric list and survives browser draft recovery in
+  // form state. A chosen series REQUIRES a fabric (see
+  // validateSeriesSelection); legacy payloads that omit these fields simply
+  // derive the series from the product.
+  day_series_id: optionalTypeId,
+  night_series_id: optionalTypeId,
   draw: z.enum(DRAW_DIRECTIONS).optional(),
   // Optional because an ordinary double draw still defaults to an equal split.
   // Supplying either side opts into an off-centre meeting point.
@@ -178,9 +185,47 @@ function validateCurtainSplit(
   }
 }
 
+// "Series chosen but no curtain" is an incomplete layer: the picker shows
+// "Select a curtain" until one is picked, and every save path is blocked
+// here. The issue lands on the PRODUCT field so it renders inline on the
+// layer that needs it. Consistency between a named series and the chosen
+// product can't be checked without the catalogue — the server action's
+// selection guard re-verifies it inside the write transaction.
+export function seriesIncompleteMessage(layer: "Day" | "Night"): string {
+  return `Select a curtain or set the ${layer} Series back to None`;
+}
+
+export function validateSeriesSelection(
+  win: {
+    variant: "regular" | "blind" | "track";
+    day_series_id?: string;
+    night_series_id?: string;
+    day_curtain_type_id?: string;
+    night_curtain_type_id?: string;
+  },
+  ctx: z.RefinementCtx,
+) {
+  if (win.variant !== "regular") return;
+  if (win.day_series_id && !win.day_curtain_type_id) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["day_curtain_type_id"],
+      message: seriesIncompleteMessage("Day"),
+    });
+  }
+  if (win.night_series_id && !win.night_curtain_type_id) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["night_curtain_type_id"],
+      message: seriesIncompleteMessage("Night"),
+    });
+  }
+}
+
 export const windowSchema = z
   .discriminatedUnion("variant", [regularWindow, blindWindow, trackOnlyWindow])
-  .superRefine(validateCurtainSplit);
+  .superRefine(validateCurtainSplit)
+  .superRefine(validateSeriesSelection);
 
 export const roomSchema = z.object({
   template_room_id: z.string().uuid().optional(),
@@ -364,6 +409,11 @@ const draftWindow = baseWindow.extend({
   variant: z.enum(["regular", "blind", "track"]),
   day_curtain_type_id: optionalTypeId,
   night_curtain_type_id: optionalTypeId,
+  // Drafts relax completeness of everything EXCEPT the catalogue pair: a
+  // half-picked series survives only in the browser recovery draft, never in
+  // a persisted backend draft.
+  day_series_id: optionalTypeId,
+  night_series_id: optionalTypeId,
   blind_type_id: optionalTypeId,
   track_kind: z.enum(["single", "double"]).optional(),
   draw: z.enum(DRAW_DIRECTIONS).optional(),
@@ -374,7 +424,7 @@ const draftWindow = baseWindow.extend({
   day_track_required: z.boolean().optional(),
   night_track_required: z.boolean().optional(),
   curtain_height_preference: curtainHeightPreference,
-});
+}).superRefine(validateSeriesSelection);
 
 const draftRoom = z.object({
   template_room_id: z.string().uuid().optional(),
@@ -416,7 +466,8 @@ export const windowEditSchema = z
     blindWindowEdit,
     trackOnlyWindowEdit,
   ])
-  .superRefine(validateCurtainSplit);
+  .superRefine(validateCurtainSplit)
+  .superRefine(validateSeriesSelection);
 
 export const roomEditSchema = z.object({
   id: optionalUuid,

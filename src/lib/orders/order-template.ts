@@ -151,28 +151,42 @@ export async function loadCurtainOrderTemplate(
     ? []
     : await db
         .selectFrom("windows")
+        // The copied window's series picker state derives from the persisted
+        // products — the series ids are joined, not stored on the window.
+        .leftJoin(
+          "curtain_types as day_type",
+          "day_type.id",
+          "windows.day_curtain_type_id",
+        )
+        .leftJoin(
+          "curtain_types as night_type",
+          "night_type.id",
+          "windows.night_curtain_type_id",
+        )
         .select([
-          "id",
-          "room_id",
-          "label",
-          "track_only",
-          "track_kind",
-          "width_cm",
-          "height_cm",
-          "notes",
-          "side_installation",
-          "no_installation",
-          "overlap_tracks_attachment",
-          "day_track_required",
-          "night_track_required",
-          "day_curtain_type_id",
-          "night_curtain_type_id",
-          "blind_type_id",
-          "curtain_height_preference",
-          "draw",
-          "split_left_cm",
-          "split_right_cm",
-          "combo_id",
+          "windows.id",
+          "windows.room_id",
+          "windows.label",
+          "windows.track_only",
+          "windows.track_kind",
+          "windows.width_cm",
+          "windows.height_cm",
+          "windows.notes",
+          "windows.side_installation",
+          "windows.no_installation",
+          "windows.overlap_tracks_attachment",
+          "windows.day_track_required",
+          "windows.night_track_required",
+          "windows.day_curtain_type_id",
+          "windows.night_curtain_type_id",
+          "windows.blind_type_id",
+          "windows.curtain_height_preference",
+          "windows.draw",
+          "windows.split_left_cm",
+          "windows.split_right_cm",
+          "windows.combo_id",
+          "day_type.series_id as day_series_id",
+          "night_type.series_id as night_series_id",
         ])
         .where("room_id", "in", roomIds)
         .orderBy("position", "asc")
@@ -255,6 +269,8 @@ export async function loadCurtainOrderTemplate(
             label: window.label ?? "",
             day_curtain_type_id: window.day_curtain_type_id ?? "",
             night_curtain_type_id: window.night_curtain_type_id ?? "",
+            day_series_id: window.day_series_id ?? "",
+            night_series_id: window.night_series_id ?? "",
             draw: window.draw ?? "Double",
             split_left_cm: window.split_left_cm ?? null,
             split_right_cm: window.split_right_cm ?? null,

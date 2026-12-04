@@ -939,3 +939,35 @@ describe("financial authentication recovery", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+
+describe("numbered invoices and payment PDFs", () => {
+  it.each(["INV-000123", undefined])("creates once with the requested numbering mode %s", async invoiceNumber => {
+    const fetchMock=vi.fn().mockResolvedValue(envelope({code:0,invoice:{invoice_id:"new",invoice_number:invoiceNumber??"INV-900"}}));
+    vi.stubGlobal("fetch",fetchMock);
+    const {createZohoOrderInvoice}=await import("./books");
+    await createZohoOrderInvoice({customerId:"c",orderId:"o",lines:[],date:"2026-12-05",invoiceNumber});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url,options]=fetchMock.mock.calls[0];
+    expect(new URL(String(url)).searchParams.get("ignore_auto_number_generation")).toBe(invoiceNumber?"true":null);
+    expect(JSON.parse(options.body).invoice_number).toBe(invoiceNumber);
+  });
+  it("does not retry a duplicate number with automatic numbering",async()=>{
+    const fetchMock=vi.fn().mockResolvedValue(envelope({code:1001,message:"Invoice number already exists"},400));vi.stubGlobal("fetch",fetchMock);
+    const {createZohoOrderInvoice}=await import("./books");
+    await expect(createZohoOrderInvoice({customerId:"c",orderId:"o",lines:[],date:"2026-12-05",invoiceNumber:"INV-000123"})).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it("downloads the official payment PDF using the read endpoint",async()=>{
+    const pdf=`%PDF-${"x".repeat(120)}`;const fetchMock=vi.fn().mockResolvedValue(new Response(pdf,{headers:{"content-type":"application/pdf"}}));vi.stubGlobal("fetch",fetchMock);
+    const {getZohoCustomerPaymentPdf}=await import("./books");
+    expect(await getZohoCustomerPaymentPdf("pay/1")).toEqual(new TextEncoder().encode(pdf));
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/customerpayments/pay%2F1?");
+    expect(String(fetchMock.mock.calls[0][0])).toContain("accept=pdf");
+    expect(fetchMock.mock.calls[0][1].method).toBeUndefined();
+  });
+  it.each([new Response("<html>login</html>",{headers:{"content-type":"application/pdf"}}),new Response("%PDF-short",{headers:{"content-type":"application/pdf"}}),new Response("unavailable",{status:503})])("fails closed on invalid/unavailable payment PDF %#",async response=>{
+    vi.stubGlobal("fetch",vi.fn().mockResolvedValue(response));const {getZohoCustomerPaymentPdf}=await import("./books");
+    await expect(getZohoCustomerPaymentPdf("pay-1")).rejects.toThrow();
+  });
+});

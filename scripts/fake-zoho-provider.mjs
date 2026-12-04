@@ -58,8 +58,9 @@ const bump = (record) => (record.last_modified_time = `t${Date.now()}`);
 
 // A complete one-page PDF, including accurate object offsets/xref. The fixture
 // is visibly synthetic, but can be parsed and rendered by a real PDF viewer.
-function fixturePdf() {
-  const stream = "BT /F1 16 Tf 40 150 Td (Isolated Zoho QA document) Tj ET";
+function fixturePdf(lines = ["Isolated Zoho QA document"]) {
+  const escaped = lines.map(line => String(line).replace(/[\\()]/g, "\\$&"));
+  const stream = `BT /F1 12 Tf 30 190 Td ${escaped.map((line, index) => `${index ? "0 -20 Td " : ""}(${line}) Tj`).join(" ")} ET`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -79,7 +80,7 @@ function fixturePdf() {
   pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(pdf);
 }
-const PDF_BYTES = fixturePdf();
+
 
 function envelope(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -256,14 +257,14 @@ function routeBooks(url, method, body) {
   if (path === "/books/v3/estimates/pdf" && method === "GET") {
     const ids = (q.get("estimate_ids") ?? "").split(",").filter(Boolean);
     if (!ids.length || ids.some(id => !estimates.has(id))) return zohoErr("Estimate does not exist", 404);
-    return new Response(PDF_BYTES, { headers: { "content-type": "application/pdf" } });
+    return new Response(fixturePdf(ids.map(id=>`Quotation ${estimates.get(id).estimate_number} Total SGD ${estimates.get(id).total}`)), { headers: { "content-type": "application/pdf" } });
   }
   const estimateMatch = path.match(/^\/books\/v3\/estimates\/([^/]+)$/);
   if (estimateMatch) {
     const estimate = estimates.get(decodeURIComponent(estimateMatch[1]));
     if (!estimate) return zohoErr("Estimate does not exist", 404);
     if (q.get("accept") === "pdf") {
-      return new Response(PDF_BYTES, { status: 200, headers: { "content-type": "application/pdf" } });
+      return new Response(fixturePdf([`Quotation ${estimate.estimate_number}`, `Total SGD ${estimate.total}`]), { status: 200, headers: { "content-type": "application/pdf" } });
     }
     if (method === "GET") return envelope({ code: 0, estimate });
     if (method === "PUT") {
@@ -323,6 +324,8 @@ function routeBooks(url, method, body) {
       return envelope({ code: 0, invoices: list, page_context: { has_more_page: false } });
     }
     if (method === "POST") {
+      if(body.invoice_number && q.get("ignore_auto_number_generation")!=="true") return zohoErr("Custom invoice number requires ignore_auto_number_generation",400);
+      if(body.invoice_number && [...invoices.values()].some(invoice=>invoice.invoice_number===body.invoice_number)) return zohoErr("Invoice number already exists",400);
       const id = nextId("invoice", "inv");
       const total = (body.line_items || []).reduce(
         (sum, l) => sum + (Number(l.rate) || 0) * (Number(l.quantity) || 0) * (1 - (Number(String(l.discount).replace("%", "")) || 0) / 100),
@@ -351,7 +354,7 @@ function routeBooks(url, method, body) {
     const invoice = invoices.get(decodeURIComponent(invoiceMatch[1]));
     if (!invoice) return zohoErr("Invoice does not exist", 404);
     if (q.get("accept") === "pdf") {
-      return new Response(PDF_BYTES, { status: 200, headers: { "content-type": "application/pdf" } });
+      return new Response(fixturePdf([`Invoice ${invoice.invoice_number}`, `Total SGD ${invoice.total}`, `Paid SGD ${invoice.payment_made}`]), { status: 200, headers: { "content-type": "application/pdf" } });
     }
     if (method === "GET") return envelope({ code: 0, invoice });
     if (method === "PUT") {
@@ -397,6 +400,7 @@ function routeBooks(url, method, body) {
   const paymentMatch = path.match(/^\/books\/v3\/customerpayments\/([^/]+)$/);
   if (paymentMatch && method === "GET") {
     const payment = payments.get(decodeURIComponent(paymentMatch[1]));
+    if(payment && q.get("accept")==="pdf") return new Response(fixturePdf([`Payment receipt ${payment.payment_number}`, ...payment.invoices.map(allocation=>`Invoice ${invoices.get(allocation.invoice_id)?.invoice_number??allocation.invoice_id}`), `Amount SGD ${payment.amount}`]),{headers:{"content-type":"application/pdf"}});
     return payment
       ? envelope({ code: 0, payment })
       : zohoErr("Payment does not exist", 404);
@@ -494,7 +498,7 @@ const server = createServer(async (req, res) => {
     if (!/\.(zohoapis|zoho)\.[a-z.]+$/i.test(url.hostname)) throw new Error("Not a Zoho fixture target");
     const method = request.method;
     const path = url.pathname;
-    const entry = { seq: ++seq, method, path, status: null };
+    const entry = { seq: ++seq, method, path, query: path.startsWith("/books/") ? Object.fromEntries(url.searchParams) : {}, body: path.startsWith("/books/") && request.body ? JSON.parse(request.body) : null, status: null };
     requestLog.push(entry);
     const index = injections.findIndex(rule => (!rule.match.method || rule.match.method === method) && path.includes(rule.match.path ?? ""));
     const rule = index >= 0 ? injections[index] : null;

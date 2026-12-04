@@ -4,7 +4,7 @@ import { sql } from "kysely";
 
 const mocks = vi.hoisted(() => ({
   session: vi.fn(), role: vi.fn(), redirect: vi.fn(),
-  contact: vi.fn(), createContact: vi.fn(), invoicePdf: vi.fn(), syncEstimate: vi.fn(),
+  contact: vi.fn(), createContact: vi.fn(), invoicePdf: vi.fn(), receiptPdf: vi.fn(), syncEstimate: vi.fn(),
   listInvoices: vi.fn(), createInvoice: vi.fn(), getInvoice: vi.fn(),
   listPayments: vi.fn(), getPayment: vi.fn(), createPayment: vi.fn(), depositConfig: vi.fn(),
   calendarConfigured: vi.fn(), deleteEvent: vi.fn(), syncArrangement: vi.fn(), adminClient: vi.fn(),
@@ -20,6 +20,7 @@ vi.mock("@/lib/zoho/books", async (original) => ({
   ...(await original<typeof import("@/lib/zoho/books")>()),
   getZohoInvoiceBinding: async () => ({ organizationId: "org-test" }),
   getZohoInvoicePdf: mocks.invoicePdf,
+  getZohoCustomerPaymentPdf: mocks.receiptPdf,
   getZohoContact: mocks.contact,
   createZohoContact: mocks.createContact,
   syncZohoEstimate: mocks.syncEstimate,
@@ -42,6 +43,7 @@ import { assertZohoConnectionWritable, disconnectZohoConnection, getZohoAccessCo
 import { commercialFromQuotation } from "@/lib/quotations/commercial-invoice";
 import { ZohoRequestRejectedError, ZohoRequestUncertainError } from "@/lib/zoho/books";
 import { confirmOrderInvoiceCustomer, confirmOrderInvoiceDeposit, createOrderInvoice, invoiceContext, reconcileOrderInvoice, saveInvoiceDocument } from "@/lib/invoices/service";
+import { GET as receiptPdfGet } from "@/app/api/orders/[orderId]/receipt/pdf/route";
 import { GET as invoicePdfGet } from "@/app/api/orders/[orderId]/invoice/pdf/route";
 
 const url = process.env.INVOICE_FLOW_TEST_DATABASE_URL;
@@ -605,8 +607,8 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
       await sql`insert into public.customer_zoho_links(customer_id,zoho_contact_id,confirmed_by) values(${customerId}::uuid,'contact-financial',${actor}::uuid)`.execute(db);
       mocks.listInvoices.mockImplementation(async()=>structuredClone(invoices));
       mocks.getInvoice.mockImplementation(async(id:string)=>{const found=invoices.find(i=>i.invoice_id===id);if(!found)throw new Error("Missing invoice");return structuredClone(found);});
-      mocks.createInvoice.mockImplementation(async(input:{customerId:string;orderId:string;lines:Invoice["line_items"]})=>{
-        const invoice:Invoice={invoice_id:`inv-${orderId}`,invoice_number:"INV-TEST",reference_number:`CRM-ORDER-${input.orderId}`,customer_id:input.customerId,currency_code:"SGD",status:"sent",total:4730,payment_made:0,balance:4730,credits_applied:0,write_off_amount:0,ach_payment_initiated:false,line_items:input.lines};
+      mocks.createInvoice.mockImplementation(async(input:{customerId:string;orderId:string;lines:Invoice["line_items"];invoiceNumber?:string})=>{
+        const invoice:Invoice={invoice_id:`inv-${orderId}`,invoice_number:input.invoiceNumber??"INV-TEST",reference_number:`CRM-ORDER-${input.orderId}`,customer_id:input.customerId,currency_code:"SGD",status:"sent",total:4730,payment_made:0,balance:4730,credits_applied:0,write_off_amount:0,ach_payment_initiated:false,line_items:input.lines};
         invoices.push(invoice);return structuredClone(invoice);
       });
       mocks.listPayments.mockImplementation(async()=>payments.map(p=>({payment_id:p.payment_id})));
@@ -618,6 +620,69 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
       });
       const c=await invoiceContext(orderId);
       await saveInvoiceDocument(orderId,c.fingerprint,commercialFromQuotation([{zohoItemId:null,name:"Curtains",description:"Agreed curtains",quantity:1,rateCents:473000,discountPercent:0}],473000));
+    });
+    const sentQuote=async(number="QT-000123")=>seedQuotation(orderId,{status:"sent",sent_at:new Date(),sent_by:actor,sent_channel:"WhatsApp",zoho_contact_id:"contact-financial",zoho_estimate_id:"est-number",zoho_estimate_number:number,pdf_storage_path:"fixture.pdf",pdf_sha256:"fixture"});
+    const receiptRoute=()=>receiptPdfGet(new Request(`http://localhost/api/orders/${orderId}/receipt/pdf`),{params:Promise.resolve({orderId})});
+    it.each([["QT-000123","INV-000123"],["000123","INV-000123"],["QT-000123-A","INV-000123-A"]])("preserves supported quotation number %s in the first invoice create",async(quoteNumber,expected)=>{
+      await sentQuote(quoteNumber);await create();expect(mocks.createInvoice).toHaveBeenCalledWith(expect.objectContaining({invoiceNumber:expected}));
+      expect(invoices[0].invoice_number).toBe(expected);
+    });
+    it("keeps automatic numbering when no quotation exists",async()=>{
+      await create();expect(mocks.createInvoice.mock.calls[0][0].invoiceNumber).toBeUndefined();
+    });
+    it.each(["local_draft","conflict"])("keeps independent invoice numbering with a nonsent %s quotation",async status=>{
+      await seedQuotation(orderId,{status,quoted_total_cents:123,zoho_estimate_number:"QT-UNSENT"});
+      await create();expect(mocks.createInvoice.mock.calls[0][0].invoiceNumber).toBeUndefined();expect((await ledger()).invoice_state).toBe("linked");
+    });
+    it("rejects a current quote change after invoice preview without a write",async()=>{
+      await sentQuote();const before=await invoiceContext(orderId);await sql`update public.order_quotations set zoho_estimate_number='QT-000124' where order_id=${orderId}::uuid`.execute(db);
+      await expect(createOrderInvoice(orderId,before.fingerprint)).rejects.toThrow();expect(mocks.createInvoice).not.toHaveBeenCalled();
+    });
+    it("retains the intended number through lost acknowledgement and rejects a wrong-number recovery",async()=>{
+      await sentQuote();const original=mocks.createInvoice.getMockImplementation()!;
+      mocks.createInvoice.mockImplementationOnce(async(...args:unknown[])=>{await original(...args);invoices[0].invoice_number="INV-WRONG";throw new ZohoRequestUncertainError("lost");});
+      await expect(create()).rejects.toThrow();await expect(reconcile()).rejects.toThrow("does not match");
+      expect((await ledger()).claim_token).toBeTruthy();expect(mocks.createInvoice).toHaveBeenCalledTimes(1);
+      invoices[0].invoice_number="INV-000123";await reconcile();expect((await ledger()).invoice_state).toBe("linked");expect(mocks.createInvoice).toHaveBeenCalledTimes(1);
+    });
+    it("blocks a successful create acknowledgement with the wrong invoice number",async()=>{
+      await sentQuote();const original=mocks.createInvoice.getMockImplementation()!;
+      mocks.createInvoice.mockImplementationOnce(async(...args:unknown[])=>{const result=await original(...args);invoices[0].invoice_number="INV-900";return {...result,invoice_number:"INV-900"};});
+      await expect(create()).rejects.toThrow("reconciliation");expect((await ledger()).invoice_state).toBe("uncertain");expect(mocks.createInvoice).toHaveBeenCalledTimes(1);
+    });
+    it("releases a duplicate-number refusal but keeps the intended number for an explicit retry",async()=>{
+      await sentQuote();mocks.createInvoice.mockRejectedValueOnce(new ZohoRequestRejectedError("Invoice number already exists"));await expect(create()).rejects.toThrow();expect((await ledger()).invoice_state).toBe("idle");
+      await create();expect(mocks.createInvoice.mock.calls.map(call=>call[0].invoiceNumber)).toEqual(["INV-000123","INV-000123"]);
+    });
+    it("serves historical paid invoice and receipt filenames from the actual invoice at later stages",async()=>{
+      await create();await deposit();await sentQuote("QT-999");invoices[0].invoice_number="INV-000007";
+      await sql`update public.order_invoice_ledger set invoice_number='INV-000007' where order_id=${orderId}::uuid`.execute(db);
+      await sql`update public.orders set current_status='po_ready' where id=${orderId}::uuid`.execute(db);
+      mocks.receiptPdf.mockResolvedValue(new TextEncoder().encode("%PDF-fixture"));
+      const writes=mocks.createPayment.mock.calls.length;const response=await receiptRoute();expect(response.status).toBe(200);expect(response.headers.get("content-disposition")).toBe('attachment; filename="REC-000007.pdf"');
+      const invoiceResponse=await invoicePdfGet(new Request(`http://localhost/api/orders/${orderId}/invoice/pdf?download=1`),{params:Promise.resolve({orderId})});expect(invoiceResponse.headers.get("content-disposition")).toBe('attachment; filename="INV-000007.pdf"');
+      expect(mocks.createPayment).toHaveBeenCalledTimes(writes);expect(mocks.createInvoice).toHaveBeenCalledTimes(1);
+    });
+    it.each(["wrong-customer","wrong-invoice","wrong-payment","wrong-amount","multiple-allocations","wrong-org","unresolved","missing"])("blocks invalid receipt %s",async variant=>{
+      await create();await deposit();mocks.receiptPdf.mockClear();
+      if(variant==="wrong-customer")payments[0].customer_id="other";
+      if(variant==="wrong-invoice")payments[0].invoices![0].invoice_id="other";
+      if(variant==="wrong-payment")mocks.getPayment.mockResolvedValue({...payments[0],payment_id:"other"});
+      if(variant==="wrong-amount")payments[0].amount=1;
+      if(variant==="multiple-allocations")payments[0].invoices!.push({invoice_id:"other",amount_applied:1});
+      if(variant==="wrong-org")await sql`update public.order_invoice_ledger set organization_id='other' where order_id=${orderId}::uuid`.execute(db);
+      if(variant==="unresolved")await sql`update public.order_invoice_ledger set payment_state='uncertain',claim_token=${randomUUID()}::uuid,claim_kind='payment' where order_id=${orderId}::uuid`.execute(db);
+      if(variant==="missing")await sql`update public.order_invoice_ledger set payment_id=null where order_id=${orderId}::uuid`.execute(db);
+      expect((await receiptRoute()).status).toBeGreaterThanOrEqual(400);expect(mocks.receiptPdf).not.toHaveBeenCalled();
+    });
+    it.each(["admin","ops","owner","other-owner"])("authorizes receipt downloads for %s",async role=>{
+      await create();await deposit();mocks.receiptPdf.mockResolvedValue(new TextEncoder().encode("%PDF-fixture"));
+      mocks.session.mockResolvedValue({user:{id:role==="other-owner"?randomUUID():actor},profile:{role:role.includes("owner")?"consultant":role}});
+      expect((await receiptRoute()).status).toBe(role==="other-owner"?403:200);
+    });
+    it("a failed PDF download does not mutate the completed deposit and can be retried",async()=>{
+      await create();await deposit();const before=await ledger();mocks.receiptPdf.mockRejectedValueOnce(new Error("provider unavailable")).mockResolvedValueOnce(new TextEncoder().encode("%PDF-fixture"));
+      expect((await receiptRoute()).status).toBe(502);expect(await ledger()).toEqual(before);expect((await receiptRoute()).status).toBe(200);expect(mocks.createPayment).toHaveBeenCalledTimes(1);
     });
     it("releases a definitively rejected invoice claim and permits one explicit retry",async()=>{
       mocks.createInvoice.mockRejectedValueOnce(new ZohoRequestRejectedError("Invalid invoice field"));

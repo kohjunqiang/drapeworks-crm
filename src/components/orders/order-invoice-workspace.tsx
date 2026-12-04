@@ -15,7 +15,7 @@ type Line={itemId?:string|null;name:string;description:string;quantity:number;ra
 const money=(n:number)=>new Intl.NumberFormat("en-SG",{style:"currency",currency:"SGD"}).format(n/100);
 function Items({document,title}:{document:CommercialInvoice|null;title:string}){return <section className="min-w-0 rounded-lg border p-3"><h3 className="font-semibold">{title}</h3>{document?<><ul className="mt-3 space-y-3">{document.lines.map((line,i)=><li key={i} className="border-b pb-2 text-sm"><p className="font-medium">{i+1}. {line.name}</p><p className="whitespace-pre-wrap text-slate-600">{line.description}</p><p>{line.quantity} × {money(line.rateCents)} · discount {money(line.discountCents)}</p><p>Line total {money(line.totalCents)}{line.taxId?` · tax ${line.taxPercent}%`:""}</p></li>)}</ul><p className="mt-3 text-sm">Tax {money(document.taxCents)} · Shipping {money(document.shippingCents)} · Adjustment {money(document.adjustmentCents)} · Document discount {money(document.documentDiscountCents)}</p><p className="mt-2 font-semibold">Total {money(document.totalCents)}</p></>:<p className="mt-2 text-sm">No saved CRM invoice items.</p>}</section>}
 export function OrderInvoiceWorkspace({orderId}:{orderId:string}) {
-  const router=useRouter();const sequence=useRef(0);const syncedRef=useRef<HTMLParagraphElement>(null);const completedRef=useRef<HTMLParagraphElement>(null);const adoptedRef=useRef(false);const focusComplete=useRef(false);
+  const router=useRouter();const sequence=useRef(0);const syncedRef=useRef<HTMLParagraphElement>(null);const completedRef=useRef<HTMLParagraphElement>(null);const depositRef=useRef<HTMLParagraphElement>(null);const focusDeposit=useRef(false);const adoptedRef=useRef(false);const focusComplete=useRef(false);
   const [review,setReview]=useState<Review|null>(null),[error,setError]=useState<string|null>(null),[loading,setLoading]=useState(true),[pending,start]=useTransition();
   const [dialog,setDialog]=useState<"differences"|"items"|"receipt"|null>(null),[consent,setConsent]=useState(false),[choice,setChoice]=useState<"zoho"|"crm"|null>(null),[noCandidate,setNoCandidate]=useState(false);
   const receiptButton=useRef<HTMLButtonElement>(null);
@@ -26,11 +26,12 @@ export function OrderInvoiceWorkspace({orderId}:{orderId:string}) {
   useEffect(()=>{const timer=setTimeout(()=>void load(),0);const seq=sequence;return()=>{clearTimeout(timer);seq.current++;};},[load]);
   useEffect(()=>{if(adoptedRef.current){adoptedRef.current=false;syncedRef.current?.focus();}},[review]);
   useEffect(()=>{if(focusComplete.current&&!loading){focusComplete.current=false;if(!error&&review?.syncComplete)completedRef.current?.focus();}},[review,loading,error]);
+  useEffect(()=>{if(focusDeposit.current&&!loading&&review?.depositRecorded){focusDeposit.current=false;depositRef.current?.focus();}},[review,loading]);
   function show(kind:typeof dialog){setReceiptError(null);setError(null);setConsent(false);setChoice(null);setDialog(kind);if(kind==="items"&&review?.crm)setLines(review.crm.lines.map(l=>({itemId:l.itemId,name:l.name,description:l.description,quantity:Number(l.quantity),rateCents:l.rateCents,discountPercent:l.discountInput.endsWith("%")?Number(l.discountInput.slice(0,-1)):0})));}
   function run(task:()=>Promise<{ok:true}|{ok:false;error:string}>,onSaved?:()=>void){start(async()=>{try{const result=await task();if(!result.ok){setError(result.error);return;}setDialog(null);setNoCandidate(false);toast.success("Invoice details verified and saved.");router.refresh();await load();onSaved?.();}catch{setError("The operation could not be confirmed. Retry verification before continuing.");}});}
   function continueInvoice(){start(async()=>{try{const result=await continueOrderInvoiceUi(input);if(!result.ok){setError(result.error);return;}toast.success("Invoice synced.");focusComplete.current=true;router.refresh();await load();}catch{focusComplete.current=false;setError("The invoice sync could not be confirmed. Retry the invoice check before continuing.");}});}
   function recordDeposit() {
-    if (pending || loading || !review?.receipt.canConfirm || review.uncertain || review.paymentUnresolved || !consent || (!review.invoiceId && review.candidates.length > 0 && !noCandidate)) return;
+    if (pending || loading || review?.depositRecorded || !review?.receipt.canConfirm || review.uncertain || review.paymentUnresolved || !consent || (!review.invoiceId && review.candidates.length > 0 && !noCandidate)) return;
     const fingerprint = review.receipt.fingerprint;
     start(async () => {
       setReceiptError(null);
@@ -40,7 +41,7 @@ export function OrderInvoiceWorkspace({orderId}:{orderId:string}) {
           await load(); setConsent(false); setReceiptError(result.error); router.refresh(); return;
         }
         setDialog(null); toast.success("Invoice and deposit verified and saved.");
-        router.refresh(); router.push(`/orders/${orderId}/manufacture`);
+        focusDeposit.current=true;router.refresh();await load();
       } catch {
         await load(); setConsent(false); setReceiptError("The result could not be confirmed. Check the saved invoice and deposit before retrying.");
       }
@@ -48,15 +49,21 @@ export function OrderInvoiceWorkspace({orderId}:{orderId:string}) {
   }
   const input={orderId,fingerprint:review?.fingerprint??""};
   const hasReceiptSource=Boolean(review?.receipt.hasAgreedItems&&review.editable);
-  const canConfirmReceipt=Boolean(review?.receipt.canConfirm&&!review.uncertain&&!review.paymentUnresolved);
+  const canConfirmReceipt=Boolean(!review?.depositRecorded&&review?.receipt.canConfirm&&!review.uncertain&&!review.paymentUnresolved);
   const canContinue=review?.equal&&!review.syncComplete&&!review.canReconcile&&!review.canReconcilePayment&&review.operator&&review.editable;
-  return <section id="order-invoice-workspace" className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6"><header className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-semibold">Customer invoice</h2><span className="flex items-center gap-3">{review?.invoiceNumber&&<span className="rounded-full bg-teal-50 px-3 py-1 text-xs text-teal-800">{review.invoiceNumber}</span>}{review?.invoicePdfAvailable&&<a className="inline-flex min-h-11 items-center text-sm font-medium text-teal-700 underline underline-offset-2" href={`/api/orders/${orderId}/invoice/pdf`} target="_blank" rel="noreferrer">Invoice PDF</a>}</span></header>
+  return <section id="order-invoice-workspace" className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6"><header className="flex flex-wrap items-center justify-between gap-2"><h2 className="text-base font-semibold">Customer invoice</h2><span className="flex items-center gap-3">{review?.invoiceNumber&&<span className="rounded-full bg-teal-50 px-3 py-1 text-xs text-teal-800">{review.invoiceNumber}</span>}</span></header>
     {loading?<p role="status" className="mt-4 text-sm text-slate-600">Checking the current order invoice…</p>:error?<div className="mt-4"><p role="alert" className="text-sm text-red-800">{error}</p><Button variant="outline" className="mt-3 h-11" disabled={pending} onClick={()=>void load()}>Retry invoice check</Button></div>:review&&<div className="mt-4 space-y-4">
+      {review.depositRecorded&&<p ref={depositRef} tabIndex={-1} role="status" className="rounded font-semibold text-teal-800 focus-visible:outline-2 focus-visible:outline-teal-600">Deposit recorded</p>}
+      {(review.invoicePdfAvailable||review.receiptPdfAvailable)&&<div className="flex flex-wrap gap-x-5 gap-y-2">
+        {review.invoicePdfAvailable&&<a className="inline-flex min-h-11 items-center text-sm font-medium text-teal-700 underline" target="_blank" rel="noreferrer" href={`/api/orders/${orderId}/invoice/pdf?download=1`}>Download invoice PDF</a>}
+        {review.receiptPdfAvailable&&<a className="inline-flex min-h-11 items-center text-sm font-medium text-teal-700 underline" target="_blank" rel="noreferrer" href={`/api/orders/${orderId}/receipt/pdf`}>Download payment receipt PDF</a>}
+      </div>}
+      {review.depositRecorded&&review.stage==="deposit_received"&&<a className="inline-flex min-h-11 items-center text-sm font-medium text-teal-700 underline" href={`/orders/${orderId}/manufacture`}>Continue to manufacturing</a>}
       <p className="text-sm text-slate-600">CRM order total {money(review.totalCents)}</p>
       {!review.customerLinked&&<div><p className="text-sm">Confirm this customer’s Zoho contact link before creating or linking an invoice.</p>{review.operator&&<><div className="mt-3 flex gap-2"><Input aria-label="Search Zoho customers" value={customerQuery} onChange={e=>setCustomerQuery(e.target.value)} placeholder="Customer name, mobile or email"/><Button disabled={pending||customerQuery.trim().length<2} onClick={()=>start(async()=>{const result=await searchInvoiceCustomersUi({orderId,query:customerQuery});if(result.ok)setCustomers(result.data);else setError(result.error);})}>Search</Button></div>{customers.map(customer=><div key={customer.id} className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm"><span>{customer.name} · {customer.phone||customer.email||customer.id}</span><Button variant="outline" disabled={pending} onClick={()=>run(()=>confirmInvoiceCustomerUi({...input,contactId:customer.id}))}>Confirm customer</Button></div>)}</>}</div>}
       {(review.uncertain||review.paymentUnresolved)&&<div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3"><p className="text-sm text-amber-900">A previous Zoho {review.pendingClaim==="payment"||review.paymentUnresolved?"deposit payment":"invoice"} operation could not be confirmed. To prevent duplicates nothing new is created while it stays unresolved — use the check buttons to verify the existing record in Zoho Books; an empty or ambiguous result keeps it blocked.</p></div>}
       {review.canReconcile&&review.operator&&<Button className="h-11" disabled={pending} onClick={()=>run(()=>reconcileOrderInvoiceUi(input))}>Check Zoho for invoice</Button>}
-      {review.canReconcilePayment&&review.operator&&<Button className="h-11" disabled={pending} onClick={()=>run(()=>reconcileOrderInvoiceUi(input))}>Check Zoho for payment</Button>}
+      {review.canReconcilePayment&&review.operator&&<Button className="h-11" disabled={pending} onClick={()=>{focusDeposit.current=true;run(()=>reconcileOrderInvoiceUi(input));}}>Check Zoho for payment</Button>}
       {/* Dead-end fix: an unresolved operation with an empty or ambiguous
           result renders no reconcile button — the operator still needs a
           read-only recheck so a late-appearing invoice/payment can be found

@@ -752,6 +752,31 @@ export async function getZohoInvoicePdf(id: string): Promise<Uint8Array> {
   return bytes;
 }
 
+export async function getZohoCustomerPaymentPdf(id: string): Promise<Uint8Array> {
+  // Allow a partially-verified connection — a pdf fetch is a read, and a
+  // connection whose estimate fields are still unverified can still fetch the
+  // invoice it already owns.
+  const context = await getZohoAccessContext(false, true);
+  requireScope(context,"ZohoBooks.customerpayments.READ","Reconnect Zoho Books with customer payment read permission.");
+  const url = new URL(`${context.apiBaseUrl}/customerpayments/${encodeURIComponent(id)}`);
+  url.searchParams.set("organization_id", context.organizationId);
+  url.searchParams.set("accept", "pdf");
+  const response = await fetch(url, {
+    headers: {
+      Authorization: `Zoho-oauthtoken ${context.accessToken}`,
+      Accept: "application/pdf",
+    },
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error(`Could not download the Zoho payment receipt PDF (${response.status})`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const type = response.headers.get("content-type")?.toLowerCase() ?? "";
+  const magic = new TextDecoder().decode(bytes.slice(0, 5));
+  if (!type.includes("application/pdf") || bytes.length < 100 || magic !== "%PDF-") throw new Error("Zoho returned an invalid payment receipt PDF");
+  return bytes;
+}
+
 // Invoice configuration deliberately does not depend on estimate templates/fields.
 export async function getZohoInvoiceBinding() {
   const context = await getZohoAccessContext(false, true);
@@ -774,10 +799,10 @@ export async function listZohoCustomerInvoices(customerId: string): Promise<Zoho
   }
   throw new Error("Invoice search exceeded the safe page limit");
 }
-export async function createZohoOrderInvoice(input: { customerId: string; orderId: string; lines: Parameters<typeof updateZohoInvoiceCommercial>[1]; date: string }): Promise<ZohoInvoice> {
+export async function createZohoOrderInvoice(input: { customerId: string; orderId: string; lines: Parameters<typeof updateZohoInvoiceCommercial>[1]; date: string; invoiceNumber?: string }): Promise<ZohoInvoice> {
   const context = await financialWriteContext();
   requireScope(context,"ZohoBooks.invoices.CREATE","Reconnect Zoho Books with invoice create permission.");
-  const operation=requestTail.then(()=>requestRaw<ZohoEnvelope & {invoice?:ZohoInvoice}>("/invoices",{method:"POST",body:JSON.stringify({customer_id:input.customerId,reference_number:`CRM-ORDER-${input.orderId}`,date:input.date,line_items:input.lines,discount_type:"item_level",is_inclusive_tax:false})},0,false,true));
+  const operation=requestTail.then(()=>requestRaw<ZohoEnvelope & {invoice?:ZohoInvoice}>(input.invoiceNumber?"/invoices?ignore_auto_number_generation=true":"/invoices",{method:"POST",body:JSON.stringify({...(input.invoiceNumber?{invoice_number:input.invoiceNumber}:{}),customer_id:input.customerId,reference_number:`CRM-ORDER-${input.orderId}`,date:input.date,line_items:input.lines,discount_type:"item_level",is_inclusive_tax:false})},0,false,true));
   requestTail=operation.catch(()=>undefined);
   const response=await operation;
   if(!response.invoice?.invoice_id) throw new ZohoRequestUncertainError("Invoice creation acknowledgement did not contain an ID. Reconcile before retrying.");

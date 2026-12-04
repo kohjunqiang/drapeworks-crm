@@ -3,10 +3,26 @@ import "server-only";
 import { UserFacingError } from "@/lib/user-facing-error";
 import { parseZohoSalutation, zohoDisplayName } from "@/lib/salutation";
 
-import { getZohoAccessContext, getZohoConnectionSummary } from "./connection";
+import { getZohoAccessContext, getZohoConnectionSummary, getZohoVerifiedCapabilities } from "./connection";
 import { ZohoEstimateConversionRejectedError } from "./conversion-error";
 
 type ZohoEnvelope = { code?: number; message?: string; [key: string]: unknown };
+
+// Transport outcome for non-idempotent writes. A caller holding a financial
+// claim must know whether the write provably never reached Zoho — release the
+// claim and let the operator retry — or is UNKNOWN, in which case "uncertain"
+// is persisted and recovery is read-only reconciliation, never a resend.
+//
+// Rejected = a parsed Zoho refusal (HTTP 4xx or a nonzero envelope code below
+// 500), or a scope/configuration failure raised before dispatch. Uncertain =
+// a lost or unreadable response, timeout/reset, unparsed error body, or any
+// 5xx — the write may already be committed.
+export class ZohoRequestRejectedError extends UserFacingError {
+  constructor(message: string) { super(message); this.name = "ZohoRequestRejectedError"; }
+}
+export class ZohoRequestUncertainError extends Error {
+  constructor(message: string) { super(message); this.name = "ZohoRequestUncertainError"; }
+}
 
 export type ZohoContactPerson = {
   contact_person_id?: string;
@@ -110,17 +126,18 @@ export type ZohoCustomerPayment = {
 const PAYMENTS_SCOPE_MESSAGE = "Zoho Books needs permission to record customer payments. Nothing was sent to Zoho. To fix: an admin opens Integrations in the top menu, clicks Reconnect Zoho Books, signs in to Zoho and clicks Accept. Then try again.";
 const INVOICE_NUMBERING_SCOPE_MESSAGE = "Zoho Books needs permission to number invoices. Nothing was sent to Zoho. To fix: an admin opens Integrations in the top menu, clicks Reconnect Zoho Books, signs in to Zoho and clicks Accept. Then try again.";
 
-// Missing-scope failures are UserFacingError so the reconnect instruction
-// survives the Server Action boundary instead of being genericised.
+// Missing-scope failures are raised before dispatch, so they are typed as
+// rejections (proven not sent) while staying user-facing: the reconnect
+// instruction survives the Server Action boundary instead of being genericised.
 function requireScope(context: Awaited<ReturnType<typeof getZohoAccessContext>>, scope: string, message: string) {
   if (!context.requestedScopes.includes(scope)) {
-    throw new UserFacingError(message);
+    throw new ZohoRequestRejectedError(message);
   }
 }
 
 export function getZohoDepositPaymentConfig() {
   const accountId = process.env.ZOHO_PAYMENT_ACCOUNT_ID?.trim();
-  if (!accountId || !/^\d+$/.test(accountId)) throw new Error("ZOHO_PAYMENT_ACCOUNT_ID is not configured");
+  if (!accountId || !/^\d+$/.test(accountId)) throw new ZohoRequestRejectedError("ZOHO_PAYMENT_ACCOUNT_ID is not configured");
   return { accountId, paymentMode: "PayNow" };
 }
 
@@ -160,36 +177,97 @@ const RETRYABLE_CODES = new Set([1070]);
 
 let requestTail: Promise<unknown> = Promise.resolve();
 
+// Honour Zoho's Retry-After on 429 within a bounded budget; otherwise a small
+// exponential backoff. Retries stay cheap — three attempts at most.
+function retryDelayMs(response: Response, attempt: number): number {
+  if (response.status === 429) {
+    const seconds = Number(response.headers.get("retry-after"));
+    if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds * 1000, 5_000);
+  }
+  return Math.min(300 * 2 ** attempt, 2_000);
+}
+
 async function requestRaw<T extends ZohoEnvelope>(path: string, init: RequestInit = {}, attempt = 0, forceRefresh = false, noRetry = false): Promise<T> {
-  const context = await getZohoAccessContext(forceRefresh, path.startsWith("/invoices") || path.startsWith("/customerpayments") || path.startsWith("/contacts"));
+  const method = (init.method ?? "GET").toUpperCase();
+  // A non-GET failure below is classified before the caller sees it; make sure
+  // failures before dispatch (auth context, organisation settings) read as
+  // proven-not-sent rejections rather than ambiguous outcomes.
+  let context: Awaited<ReturnType<typeof getZohoAccessContext>>;
+  try {
+    context = await getZohoAccessContext(forceRefresh, path.startsWith("/invoices") || path.startsWith("/customerpayments") || path.startsWith("/contacts"));
+  } catch (error) {
+    if (method === "GET" || error instanceof UserFacingError) throw error;
+    throw new ZohoRequestRejectedError(error instanceof Error ? error.message : "Zoho Books is not connected");
+  }
   const url = new URL(`${context.apiBaseUrl}${path}`);
   url.searchParams.set("organization_id", context.organizationId);
-  const response = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Zoho-oauthtoken ${context.accessToken}`,
-      ...(init.body ? { "content-type": "application/json" } : {}),
-      ...init.headers,
-    },
-    cache: "no-store",
-    signal: init.signal ?? AbortSignal.timeout(15_000),
-  });
-  if (!noRetry && (init.method ?? "GET").toUpperCase() !== "POST" && response.status === 401 && attempt === 0) {
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...init,
+      headers: {
+        Authorization: `Zoho-oauthtoken ${context.accessToken}`,
+        ...(init.body ? { "content-type": "application/json" } : {}),
+        ...init.headers,
+      },
+      cache: "no-store",
+      signal: init.signal ?? AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    // POST may have succeeded even when its response was lost. Retrying contact
+    // or invoice creation would duplicate financial/customer records, so a
+    // network failure on a write is UNKNOWN; the caller reconciles explicitly.
+    if (method !== "GET") {
+      throw new ZohoRequestUncertainError(`Zoho Books did not answer (${error instanceof Error ? error.message : "network failure"})`);
+    }
+    if (!noRetry && attempt < 3) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs(new Response(null, { status: 500 }), attempt)));
+      return requestRaw<T>(path, init, attempt + 1, false);
+    }
+    throw error;
+  }
+  if (!noRetry && method !== "POST" && response.status === 401 && attempt === 0) {
     return requestRaw<T>(path, init, 1, true);
   }
-  const json = await response.json() as T;
-  const method = (init.method ?? "GET").toUpperCase();
-  // POST may have succeeded even when its response was lost. Retrying contact
-  // or invoice creation would duplicate financial/customer records. Those
-  // workflows reconcile explicitly instead.
+  // Parse before deciding anything: an unreadable body cannot prove a refusal,
+  // and a transient HTTP status must retry before the error is surfaced.
+  const text = await response.text().catch(() => "");
+  let json: (T & ZohoEnvelope) | null = null;
+  try { json = text ? JSON.parse(text) as T : null; } catch { json = null; }
+  const code = json && typeof json.code === "number" ? json.code : undefined;
   const retryableMethod = method === "GET" || method === "PUT";
-  const retryable = retryableMethod && (response.status === 429 || response.status >= 500 || RETRYABLE_CODES.has(json.code ?? 0));
+  const retryable = retryableMethod && (response.status === 429 || response.status >= 500 || RETRYABLE_CODES.has(code ?? 0));
   if (!noRetry && retryable && attempt < 3) {
-    await new Promise((resolve) => setTimeout(resolve, 300 * 2 ** attempt));
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs(response, attempt)));
     return requestRaw<T>(path, init, attempt + 1, false);
   }
-  if (!response.ok || (typeof json.code === "number" && json.code !== 0)) {
-    throw new Error(json.message || `Zoho Books request failed (${response.status})`);
+  const message = json?.message || `Zoho Books request failed (${response.status})`;
+  if (method !== "GET" && response.status === 401 && json && attempt === 0) {
+    // A parsed 401 is a definitive auth refusal — the write was rejected —
+    // but it also proves the stored access token is dead. Refresh credentials
+    // once so the user's explicit retry lands on a live token; the write
+    // itself is never re-sent automatically.
+    try {
+      await getZohoAccessContext(true, path.startsWith("/invoices") || path.startsWith("/customerpayments") || path.startsWith("/contacts"));
+    } catch { /* the original refusal below is still the answer */ }
+  }
+  if (!response.ok) {
+    if (method !== "GET") {
+      // Only a parsed sub-500 refusal proves the write was rejected; a 5xx or
+      // unreadable error body leaves the outcome unknown.
+      if (json && response.status < 500) throw new ZohoRequestRejectedError(`Zoho Books refused the write: ${message}`);
+      throw new ZohoRequestUncertainError(message);
+    }
+    throw new Error(message);
+  }
+  if (code !== undefined && code !== 0) {
+    if (method !== "GET") throw new ZohoRequestRejectedError(`Zoho Books refused the write: ${message}`);
+    throw new Error(message);
+  }
+  if (!json) {
+    // A successful-looking but unreadable body proves nothing either way.
+    if (method !== "GET") throw new ZohoRequestUncertainError(`Zoho Books returned an unreadable response (${response.status})`);
+    throw new Error(`Zoho Books returned an unreadable response (${response.status})`);
   }
   return json;
 }
@@ -262,7 +340,7 @@ export async function createZohoContact(input: { name: string; salutation?: stri
       ...(address ? { billing_address: { address }, shipping_address: { address } } : {}),
     }),
   });
-  if (!json.contact) throw new Error("Zoho Books did not return the new customer");
+  if (!json.contact) throw new ZohoRequestUncertainError("Zoho Books did not return the new customer");
   return json.contact;
 }
 
@@ -284,6 +362,16 @@ const CONTACTS_UPDATE_SCOPE_MESSAGE = "Zoho Books needs permission to update cus
  * caller keeps the retry marker; the contact write is skipped only when the
  * stored Display Name already matches.
  */
+// Documented writable Contact Person keys for PUT /contacts/contactpersons/{id}
+// — limited to the fields the title/name update and the existing person's own
+// writable data need. Zoho's docs do list is_primary_contact, but this
+// organization rejects it (production: "Invalid Element is_primary_contact"),
+// so it is omitted alongside contact_person_id, photo and computed timestamps.
+const CONTACT_PERSON_WRITABLE = [
+  "salutation", "first_name", "last_name", "email", "phone", "mobile",
+  "department", "designation", "skype", "communication_preference",
+] as const;
+
 export async function updateZohoPrimaryContactSalutation(input: { contactId: string; salutation: string | null; name: string }): Promise<void> {
   // Validate before the token context and the contact read — an over-cap
   // title must fail before ANY network call, with the same message create
@@ -310,18 +398,23 @@ export async function updateZohoPrimaryContactSalutation(input: { contactId: str
     );
   }
   // Documented endpoint: PUT /contacts/contactpersons/{contact_person_id}.
-  // contact_id and first_name are required; every stored field rides through
+  // contact_id and first_name are required. Only the writable contact-person
+  // fields are sent — the stored record is never spread verbatim because this
+  // organization rejects is_primary_contact and the read-model's computed
+  // fields with "Invalid Element"; the remaining writable values ride through
   // so the partial update cannot blank what the CRM does not own.
+  const body: Record<string, unknown> = { contact_id: input.contactId };
+  for (const key of CONTACT_PERSON_WRITABLE) {
+    const value = (primary as Record<string, unknown>)[key];
+    if (value !== undefined) body[key] = value;
+  }
+  body.first_name = primary.first_name ?? contact.contact_name;
+  body.salutation = salutation ?? "";
   const json = await request<ZohoEnvelope & { contact_person?: ZohoContactPerson }>(
     `/contacts/contactpersons/${encodeURIComponent(primary.contact_person_id)}`,
     {
       method: "PUT",
-      body: JSON.stringify({
-        ...primary,
-        contact_id: input.contactId,
-        first_name: primary.first_name ?? contact.contact_name,
-        salutation: salutation ?? "",
-      }),
+      body: JSON.stringify(body),
     },
   );
   if (!json.contact_person) {
@@ -348,33 +441,72 @@ export async function updateZohoPrimaryContactSalutation(input: { contactId: str
   }
 }
 
+// Full reads of summaries that cannot prove the negative are a fallback, not
+// the scan strategy — bounded so a broken field configuration fails closed
+// instead of degrading into an N+1 read of the entire organization.
+const UNKNOWN_SUMMARY_FULL_READ_BUDGET = 50;
+
 export async function findZohoEstimatesByCrmQuoteKey(crmQuoteKey: string): Promise<ZohoEstimate[]> {
   const binding = await getZohoBooksBinding();
   const matches: ZohoEstimate[] = [];
-  let page = 1;
-  let hasMore = true;
-  while (hasMore && page <= 20) {
+  let unknownFullReads = 0;
+  for (let page = 1; page <= 20; page += 1) {
     // Zoho documents `custom_field` as an Estimate list filter, but this Books
     // organization returns code 101007 ("Invalid value passed for Status")
     // whenever that parameter is supplied. List each bounded page and inspect
-    // the full records instead. This is slower, but it preserves the duplicate
-    // prevention guarantee for a non-unique CRM Quote Key field.
+    // the CRM Quote Key on the records themselves.
+    //
+    // Estimate list summaries already carry the configured custom field as a
+    // dynamic key (e.g. `cf_crm_quote_key`) plus _formatted/_unformatted
+    // companions, while the `custom_fields` array only exists on the full
+    // record. When a summary carries our api_name as a string (or null/empty)
+    // it is authoritative for the negative — a full GET is needed only for a
+    // candidate match (verified against custom_fields) or for a summary where
+    // absence cannot be proven: missing key or a malformed non-string value.
+    // Unknown summaries get a small bounded full-read budget; exceeding it or
+    // hitting an unverifiable record fails closed rather than scanning the
+    // whole organization N+1. Calls stay proportional to pages + matches.
     const query = new URLSearchParams({ page: String(page), per_page: "200" });
     const json = await request<ZohoEnvelope & {
-      estimates?: ZohoEstimate[];
+      estimates?: Array<ZohoEstimate & Record<string, unknown>>;
       page_context?: { has_more_page?: boolean };
     }>(`/estimates?${query}`);
-    for (const summary of json.estimates ?? []) {
+    // Fail closed: an unverifiable page cannot prove a duplicate is absent.
+    if (!Array.isArray(json.estimates) || typeof json.page_context?.has_more_page !== "boolean") {
+      throw new Error("Zoho quotation lookup returned an incomplete page. Retry before creating a quotation.");
+    }
+    for (const summary of json.estimates) {
+      const summaryHasKey = Object.prototype.hasOwnProperty.call(summary, binding.crmKeyApiName);
+      const summaryValue = summaryHasKey ? summary[binding.crmKeyApiName] : undefined;
+      // A present key with a string/null/empty value proves the negative;
+      // anything else (missing key, object/array/number) cannot.
+      const summaryKnown = summaryHasKey && (summaryValue == null || typeof summaryValue === "string");
+      if (summaryKnown && summaryValue !== crmQuoteKey) continue;
+      if (!summaryKnown) {
+        unknownFullReads += 1;
+        if (unknownFullReads > UNKNOWN_SUMMARY_FULL_READ_BUDGET) {
+          throw new Error(`Zoho quotation lookup could not verify ${unknownFullReads} estimate summaries (CRM Quote Key missing from list data). Retry; if it persists, verify the field under Integrations.`);
+        }
+      }
       const estimate = await getZohoEstimate(summary.estimate_id);
-      const value = estimate.custom_fields?.find((field) =>
+      // A record we needed to check but whose full read carries no
+      // custom_fields array cannot be verified — not with a summary guess.
+      if (!Array.isArray(estimate.custom_fields)) {
+        if (!summaryKnown) {
+          throw new Error("Zoho quotation lookup could not verify a quotation's custom fields. Retry; if it persists, reconcile the quotation manually before creating another.");
+        }
+        if (summaryValue === crmQuoteKey) {
+          throw new Error("Zoho quotation lookup could not confirm a matching quotation's CRM Quote Key. Reconcile the quotation manually before continuing.");
+        }
+        continue;
+      }
+      const value = estimate.custom_fields.find((field) =>
         field.customfield_id === binding.crmKeyFieldId || field.api_name === binding.crmKeyApiName || field.label === "CRM Quote Key")?.value;
       if (value === crmQuoteKey) matches.push(estimate);
     }
-    hasMore = Boolean(json.page_context?.has_more_page);
-    page += 1;
+    if (!json.page_context.has_more_page) return matches;
   }
-  if (hasMore) throw new Error("Zoho quotation lookup exceeded the safe page limit");
-  return matches;
+  throw new Error("Zoho quotation lookup exceeded the safe page limit");
 }
 
 async function reconcileCreatedEstimate(crmQuoteKey: string): Promise<ZohoEstimate | null> {
@@ -412,8 +544,10 @@ export async function syncZohoEstimate(input: { crmQuoteKey: string; payload: Re
     return json.estimate;
   }
 
-  const capabilities = (await getZohoConnectionSummary()).connection?.verified_capabilities;
-  const unique = Boolean(capabilities && typeof capabilities === "object" && !Array.isArray(capabilities) && capabilities.crmKeyUnique === true);
+  // Read-only capability lookup — getZohoConnectionSummary cleans up expired
+  // pending connections and can revoke tokens, which must not run inside a
+  // financial write path.
+  const unique = (await getZohoVerifiedCapabilities())?.crmKeyUnique === true;
   if (unique) {
     const json = await request<ZohoEnvelope & { estimate?: ZohoEstimate }>("/estimates", {
       method: "PUT",
@@ -430,9 +564,12 @@ export async function syncZohoEstimate(input: { crmQuoteKey: string; payload: Re
 
   try {
     const json = await request<ZohoEnvelope & { estimate?: ZohoEstimate }>("/estimates", { method: "POST", body });
-    if (!json.estimate) throw new Error("Zoho Books did not return the new quotation");
+    if (!json.estimate) throw new ZohoRequestUncertainError("Zoho Books did not return the new quotation");
     return json.estimate;
   } catch (error) {
+    // A parsed refusal is proven-not-sent: reconciling cannot find a record
+    // that was never created, and the real reason must reach the operator.
+    if (error instanceof ZohoRequestRejectedError) throw error;
     const reconciled = await reconcileCreatedEstimate(input.crmQuoteKey);
     if (reconciled) return reconciled;
     const reason = error instanceof Error ? error.message : "unknown Zoho error";
@@ -495,10 +632,27 @@ export async function getZohoInvoice(id: string): Promise<ZohoInvoice> {
   return json.invoice;
 }
 
+// Financial-write helpers check the connection and scopes before dispatching.
+// Any failure at that stage proves nothing was sent — it must surface as a
+// rejection (the caller releases its claim and may retry), never as an
+// ambiguous outcome. Known connection problems keep their operator guidance;
+// unexpected failures get a generic message so internals never reach the UI.
+async function financialWriteContext(): Promise<Awaited<ReturnType<typeof getZohoAccessContext>>> {
+  try {
+    return await getZohoAccessContext(false, true);
+  } catch (error) {
+    if (error instanceof ZohoRequestRejectedError) throw error;
+    const message = error instanceof Error && /^(Zoho|ZOHO_)/.test(error.message)
+      ? error.message
+      : "Zoho Books could not be reached before the write; nothing was sent. Try again.";
+    throw new ZohoRequestRejectedError(message);
+  }
+}
+
 // A commercial PUT must never retry blindly: payment activity can change
 // between attempts. The caller re-reads and reconciles any uncertain response.
 export async function updateZohoInvoiceCommercial(id: string, lines: Array<{ item_id?: string; name: string; description: string; quantity: number; rate: number; discount: string }>, customerId: string): Promise<void> {
-  const context = await getZohoAccessContext(false, true);
+  const context = await financialWriteContext();
   requireScope(context, "ZohoBooks.invoices.UPDATE", "Reconnect Zoho Books with invoice update permission.");
   const operation = requestTail.then(() => requestRaw<ZohoEnvelope>(`/invoices/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ customer_id: customerId, line_items: lines, discount_type: "item_level", is_inclusive_tax: false }) }, 0, false, true));
   requestTail = operation.catch(() => undefined);
@@ -554,7 +708,7 @@ export async function createZohoCustomerPayment(input: {
   accountId: string;
   paymentMode: string;
 }): Promise<ZohoCustomerPayment> {
-  const context = await getZohoAccessContext(false, true);
+  const context = await financialWriteContext();
   requireScope(context, "ZohoBooks.customerpayments.CREATE", PAYMENTS_SCOPE_MESSAGE);
   const amount = input.amountCents / 100;
   const json = await request<ZohoEnvelope & { payment?: ZohoCustomerPayment }>("/customerpayments", {
@@ -570,12 +724,15 @@ export async function createZohoCustomerPayment(input: {
       invoices: [{ invoice_id: input.invoiceId, amount_applied: amount }],
     }),
   });
-  if (!json.payment?.payment_id) throw new Error("Zoho Books did not return the customer payment it created");
+  if (!json.payment?.payment_id) throw new ZohoRequestUncertainError("Zoho Books did not return the customer payment it created");
   return json.payment;
 }
 
 export async function getZohoInvoicePdf(id: string): Promise<Uint8Array> {
-  const context = await getZohoAccessContext();
+  // Allow a partially-verified connection — a pdf fetch is a read, and a
+  // connection whose estimate fields are still unverified can still fetch the
+  // invoice it already owns.
+  const context = await getZohoAccessContext(false, true);
   const url = new URL(`${context.apiBaseUrl}/invoices/${encodeURIComponent(id)}`);
   url.searchParams.set("organization_id", context.organizationId);
   url.searchParams.set("accept", "pdf");
@@ -618,11 +775,11 @@ export async function listZohoCustomerInvoices(customerId: string): Promise<Zoho
   throw new Error("Invoice search exceeded the safe page limit");
 }
 export async function createZohoOrderInvoice(input: { customerId: string; orderId: string; lines: Parameters<typeof updateZohoInvoiceCommercial>[1]; date: string }): Promise<ZohoInvoice> {
-  const context = await getZohoAccessContext(false, true);
+  const context = await financialWriteContext();
   requireScope(context,"ZohoBooks.invoices.CREATE","Reconnect Zoho Books with invoice create permission.");
   const operation=requestTail.then(()=>requestRaw<ZohoEnvelope & {invoice?:ZohoInvoice}>("/invoices",{method:"POST",body:JSON.stringify({customer_id:input.customerId,reference_number:`CRM-ORDER-${input.orderId}`,date:input.date,line_items:input.lines,discount_type:"item_level",is_inclusive_tax:false})},0,false,true));
   requestTail=operation.catch(()=>undefined);
   const response=await operation;
-  if(!response.invoice?.invoice_id) throw new Error("Invoice creation acknowledgement did not contain an ID. Reconcile before retrying.");
+  if(!response.invoice?.invoice_id) throw new ZohoRequestUncertainError("Invoice creation acknowledgement did not contain an ID. Reconcile before retrying.");
   return response.invoice;
 }

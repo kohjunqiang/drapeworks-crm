@@ -1,9 +1,9 @@
 import "server-only";
 
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { sql, type Selectable } from "kysely";
+import { sql, type Selectable, type Transaction } from "kysely";
 
-import type { Json, ZohoPendingConnections } from "@/lib/db/schema";
+import type { DB, Json, ZohoPendingConnections } from "@/lib/db/schema";
 import { db } from "@/lib/db/kysely";
 
 import { decryptZohoToken, encryptZohoToken } from "./crypto";
@@ -107,15 +107,39 @@ async function safeAudit(eventType: string, actorId: string | null, details: Rec
   catch { console.error("Zoho connection audit write failed"); }
 }
 
+// A probe failure is either a definite refusal/absence (safe to persist as a
+// capability gap) or transient evidence (network, 429, 5xx, unreadable body)
+// that must never downgrade a verified connection.
+class ZohoProbeError extends Error {
+  transient: boolean;
+  constructor(message: string, transient: boolean) {
+    super(message);
+    this.transient = transient;
+  }
+}
+
 async function zohoJson<T>(url: URL, accessToken: string): Promise<T> {
-  const response = await fetch(url, {
-    headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
-    cache: "no-store",
-    signal: AbortSignal.timeout(15_000),
-  });
-  const json = await response.json() as T & { code?: number; message?: string };
-  if (!response.ok || (typeof json.code === "number" && json.code !== 0)) {
-    throw new Error(json.message || `Zoho request failed (${response.status})`);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw new ZohoProbeError(`Zoho Books could not be reached (${error instanceof Error ? error.message : "network failure"})`, true);
+  }
+  const json = await response.json().catch(() => null) as (T & { code?: number; message?: string }) | null;
+  if (!response.ok) {
+    // A parsed sub-500 non-429 refusal is definite; anything else is transient.
+    if (json && response.status !== 429 && response.status < 500) {
+      throw new Error(json.message || `Zoho request failed (${response.status})`);
+    }
+    throw new ZohoProbeError(json?.message || `Zoho request failed (${response.status})`, true);
+  }
+  if (!json) throw new ZohoProbeError("Zoho Books returned an unreadable response", true);
+  if (typeof json.code === "number" && json.code !== 0) {
+    throw new Error(json.message || "Zoho request failed");
   }
   return json;
 }
@@ -130,7 +154,13 @@ async function probeCapabilities(apiDomain: string, accessToken: string, organiz
     const url = new URL(`${apiDomain}/books/v3${path}`);
     url.searchParams.set("organization_id", organizationId);
     url.searchParams.set("per_page", "1");
-    try { await zohoJson(url, accessToken); return true; } catch { return false; }
+    try { await zohoJson(url, accessToken); return true; }
+    catch (error) {
+      // Transient failures cannot prove the capability is absent — propagate
+      // so the caller leaves the persisted binding untouched.
+      if (error instanceof ZohoProbeError && error.transient) throw error;
+      return false;
+    }
   };
   const [contactsRead, estimatesRead, invoicesRead, customerPaymentsRead] = await Promise.all([
     probe("/contacts"), probe("/estimates"), probe("/invoices"), probe("/customerpayments"),
@@ -157,9 +187,12 @@ async function probeCapabilities(apiDomain: string, accessToken: string, organiz
     templatesUrl.searchParams.set("organization_id", organizationId);
     const templates = await zohoJson<{ templates?: Array<{ template_id?: string | number }> }>(templatesUrl, accessToken);
     templateVerified = Boolean(templates.templates?.some((template) => String(template.template_id) === templateId));
-  } catch {
-    // Missing or inaccessible organization-specific configuration keeps the
-    // connection partial and financial actions disabled.
+  } catch (error) {
+    // A transient probe failure cannot prove the configuration is absent —
+    // propagate so nothing is downgraded. Missing or definitely refused
+    // org-specific configuration keeps the connection partial and financial
+    // actions disabled.
+    if (error instanceof ZohoProbeError && error.transient) throw error;
   }
   return { organizationsRead: true, contactsRead, estimatesRead, invoicesRead, customerPaymentsRead, crmKeyFieldVerified, crmKeyUnique, templateVerified };
 }
@@ -232,13 +265,14 @@ async function activateConnection(input: {
     const changesBoundOrganization = (previous?.organization_id && previous.organization_id !== input.organization.organization_id)
       || (historicalOtherEnvironment?.organization_id && historicalOtherEnvironment.organization_id !== input.organization.organization_id);
     if (changesBoundOrganization) {
-      await sql`lock table public.customer_zoho_links, public.order_quotations in share mode`.execute(trx);
-      const [links, estimates, invoices] = await Promise.all([
+      await sql`lock table public.customer_zoho_links, public.order_quotations, public.order_invoice_ledger in share mode`.execute(trx);
+      const [links, estimates, invoices, ledger] = await Promise.all([
         trx.selectFrom("customer_zoho_links").select(({ fn }) => fn.countAll<string>().as("count")).executeTakeFirstOrThrow(),
         trx.selectFrom("order_quotations").select(({ fn }) => fn.count<string>("zoho_estimate_id").as("count")).executeTakeFirstOrThrow(),
         trx.selectFrom("order_quotations").select(({ fn }) => fn.count<string>("zoho_invoice_id").as("count")).executeTakeFirstOrThrow(),
+        sql<{ count: string }>`select count(*) as count from public.order_invoice_ledger where invoice_id is not null or payment_id is not null or claim_token is not null or document is not null or invoice_state <> 'idle' or payment_state <> 'idle' or legacy_unresolved or legacy_operations <> '[]'::jsonb`.execute(trx).then((result) => result.rows[0] ?? { count: "0" }),
       ]);
-      if ([links, estimates, invoices].some((result) => Number(result.count) > 0)) {
+      if ([links, estimates, invoices, ledger].some((result) => Number(result.count) > 0)) {
         throw new Error("Switching Zoho organizations is blocked while linked records exist");
       }
     }
@@ -326,15 +360,31 @@ export async function completeZohoAuthorization(input: {
     grant_type: "authorization_code", client_id: required("ZOHO_OAUTH_CLIENT_ID"),
     client_secret: required("ZOHO_OAUTH_CLIENT_SECRET"), redirect_uri: resolveZohoRedirectUri(input.origin), code: input.code,
   });
-  const tokenResponse = await fetch(`${accountsServer}/oauth/v2/token`, {
-    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: params,
-    cache: "no-store", signal: AbortSignal.timeout(15_000),
-  });
-  const token = await tokenResponse.json() as {
+  // The anti-replay state is already consumed and an authorization code is
+  // single-use: when the exchange outcome cannot be confirmed, retrying the
+  // code is unsafe AND impossible — the operator must start a new
+  // authorization. Every failure below says exactly that.
+  let tokenResponse: Response;
+  try {
+    tokenResponse = await fetch(`${accountsServer}/oauth/v2/token`, {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: params,
+      cache: "no-store", signal: AbortSignal.timeout(15_000),
+    });
+  } catch (error) {
+    throw new Error(
+      `The Zoho authorization result is unconfirmed (${error instanceof Error ? error.message : "network failure"}). ` +
+      "This authorization request cannot be retried — start a new one from Integrations.",
+    );
+  }
+  const token = await tokenResponse.json().catch(() => null) as {
     access_token?: string; refresh_token?: string; api_domain?: string; expires_in?: number; error?: string;
-  };
-  if (!tokenResponse.ok || !token.access_token || !token.refresh_token || !token.api_domain) {
-    throw new Error(token.error ? `Zoho authorization failed: ${token.error}` : "Zoho did not return offline access");
+  } | null;
+  if (!tokenResponse.ok || !token?.access_token || !token?.refresh_token || !token?.api_domain) {
+    throw new Error(
+      token?.error
+        ? `Zoho authorization failed: ${token.error}. Start a new authorization from Integrations.`
+        : "The Zoho authorization result is unconfirmed. Start a new authorization from Integrations.",
+    );
   }
   let apiDomain: string;
   try { apiDomain = allowedApiDomain(token.api_domain); }
@@ -397,6 +447,17 @@ export async function completeZohoAuthorization(input: {
   }
 }
 
+// Read-only capability lookup for code paths that must not trigger the
+// summary's pending-connection cleanup or token revoke side effects.
+export async function getZohoVerifiedCapabilities(): Promise<Record<string, unknown> | null> {
+  const row = await db.selectFrom("zoho_connections").select("verified_capabilities")
+    .where("environment", "=", environment()).executeTakeFirst();
+  const capabilities = row?.verified_capabilities;
+  return capabilities && typeof capabilities === "object" && !Array.isArray(capabilities)
+    ? capabilities as Record<string, unknown>
+    : null;
+}
+
 export async function getZohoConnectionSummary() {
   const expired = await db.deleteFrom("zoho_pending_connections").where("environment", "=", environment())
     .where("expires_at", "<=", new Date()).returningAll().execute();
@@ -419,13 +480,30 @@ export async function getZohoConnectionSummary() {
       .orderBy("created_at", "desc").executeTakeFirst(),
     db.selectFrom("customer_zoho_links").select(({ fn }) => fn.countAll<string>().as("count")).executeTakeFirstOrThrow(),
     db.selectFrom("order_quotations").select(({ fn }) => fn.count<string>("zoho_estimate_id").as("count")).executeTakeFirstOrThrow(),
-    db.selectFrom("order_quotations").select(({ fn }) => fn.count<string>("zoho_invoice_id").as("count")).executeTakeFirstOrThrow(),
-    db.selectFrom("order_quotations").select(({ fn }) => fn.countAll<string>().as("count"))
-      .where((eb) => eb.or([eb("status", "in", ["syncing", "sending"]), eb("invoice_sync_state", "in", ["pending", "uncertain"]), eb("payment_sync_state", "in", ["pending", "uncertain"])]))
-      .executeTakeFirstOrThrow(),
-    db.selectFrom("order_quotations").select(({ fn }) => fn.countAll<string>().as("count"))
-      .where((eb) => eb.or([eb("status", "in", ["sync_failed", "conflict"]), eb("invoice_sync_state", "in", ["failed", "uncertain"]), eb("payment_sync_state", "in", ["failed", "uncertain"])]))
-      .executeTakeFirstOrThrow(),
+    // Invoice counts dedupe every place an id can live: the legacy quotation
+    // columns, the ledger link, and migrated per-quotation legacy operations.
+    sql<{ count: string }>`
+      select count(distinct id) as count from (
+        select zoho_invoice_id as id from public.order_quotations where zoho_invoice_id is not null
+        union select invoice_id from public.order_invoice_ledger where invoice_id is not null
+        union select op->>'invoice_id' from public.order_invoice_ledger l cross join lateral jsonb_array_elements(l.legacy_operations) op where op->>'invoice_id' is not null
+      ) ids`.execute(db).then((result) => result.rows[0] ?? { count: "0" }),
+    // Interrupted/failed operations count distinct ORDERS across both the
+    // legacy quotation flags and the authoritative ledger.
+    sql<{ count: string }>`
+      select count(distinct order_id) as count from (
+        select order_id from public.order_quotations
+          where status in ('syncing','sending') or invoice_sync_state in ('pending','uncertain') or payment_sync_state in ('pending','uncertain')
+        union select order_id from public.order_invoice_ledger
+          where claim_token is not null or invoice_state in ('pending','uncertain') or payment_state in ('pending','uncertain') or legacy_unresolved
+      ) orders`.execute(db).then((result) => result.rows[0] ?? { count: "0" }),
+    sql<{ count: string }>`
+      select count(distinct order_id) as count from (
+        select order_id from public.order_quotations
+          where status in ('sync_failed','conflict') or invoice_sync_state in ('failed','uncertain') or payment_sync_state in ('failed','uncertain')
+        union select order_id from public.order_invoice_ledger
+          where invoice_state in ('uncertain') or payment_state in ('uncertain') or legacy_unresolved
+      ) orders`.execute(db).then((result) => result.rows[0] ?? { count: "0" }),
   ]);
   return {
     appConfigured: isZohoOAuthAppConfigured(), connection: row ?? null, pending: pending ?? null,
@@ -434,6 +512,20 @@ export async function getZohoConnectionSummary() {
       interrupted: Number(interrupted.count), failures: Number(failures.count),
     },
   };
+}
+
+// Financial claims take the same lifecycle advisory lock as connect/
+// disconnect, then verify the connection is usable. This serializes "start a
+// new claim" against "mark disconnecting": whichever holds the lock first
+// either lets the claim commit (disconnect then sees it and refuses) or stops
+// it before a token exists.
+export async function assertZohoConnectionWritable(trx: Transaction<DB>): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtext(${LIFECYCLE_LOCK}))`.execute(trx);
+  const row = await trx.selectFrom("zoho_connections").select("status")
+    .where("environment", "=", environment()).executeTakeFirst();
+  if (!row || !["connected", "partial"].includes(row.status)) {
+    throw new Error("Zoho Books is not connected. Ask an admin to connect it under Integrations.");
+  }
 }
 
 export type ZohoAccessContext = {
@@ -470,20 +562,38 @@ export async function getZohoAccessContext(forceRefresh = false, allowPartial = 
 
     const refreshToken = decryptZohoToken({ ciphertext: row.refresh_token_ciphertext, nonce: row.refresh_token_nonce, tag: row.refresh_token_tag }, aad(env));
     const params = new URLSearchParams({ refresh_token: refreshToken, client_id: required("ZOHO_OAUTH_CLIENT_ID"), client_secret: required("ZOHO_OAUTH_CLIENT_SECRET"), grant_type: "refresh_token" });
-    const response = await fetch(`${row.accounts_server}/oauth/v2/token`, {
-      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: params,
-      cache: "no-store", signal: AbortSignal.timeout(15_000),
-    });
-    const json = await response.json() as { access_token?: string; expires_in?: number; error?: string };
-    if (!response.ok || !json.access_token) {
-      await trx.updateTable("zoho_connections").set({ status: "reconnect_required", last_error: "Zoho authorization must be renewed" }).where("id", "=", row.id).execute();
-      return { context: null, error: json.error ? `Zoho authorization must be renewed (${json.error})` : "Zoho authorization must be renewed" };
+    let refresh: { access_token?: string; expires_in?: number; error?: string } | null = null;
+    try {
+      const response = await fetch(`${row.accounts_server}/oauth/v2/token`, {
+        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: params,
+        cache: "no-store", signal: AbortSignal.timeout(15_000),
+      });
+      // Only a parsed OAuth error identifies a definitive grant revocation.
+      // The body is parsed for its error field alone and never logged.
+      const body = await response.json().catch(() => null) as { access_token?: string; expires_in?: number; error?: string } | null;
+      if (!response.ok) refresh = { error: body?.error ?? `http_${response.status}` };
+      else refresh = body;
+    } catch {
+      refresh = null;
     }
-    accessToken = json.access_token;
+    // Only a definitive grant revocation persists reconnect_required. On the
+    // refresh_token grant Zoho returns invalid_grant, and invalid_code when the
+    // refresh token was revoked/deleted (Zoho OAuth docs) — both mean the stored
+    // grant is dead. Any other error, rate limit, 5xx, malformed or missing
+    // body, and network failure keep the connection intact and simply fail this
+    // call so it can be retried.
+    if (refresh?.error === "invalid_grant" || refresh?.error === "invalid_code") {
+      await trx.updateTable("zoho_connections").set({ status: "reconnect_required", last_error: "Zoho authorization must be renewed" }).where("id", "=", row.id).execute();
+      return { context: null, error: `Zoho authorization must be renewed (${refresh.error})` };
+    }
+    if (!refresh?.access_token) {
+      return { context: null, error: "Zoho authorization could not be refreshed. Check the connection and try again." };
+    }
+    accessToken = refresh.access_token;
     const encrypted = encryptZohoToken(accessToken, aad(env));
     await trx.updateTable("zoho_connections").set({
       access_token_ciphertext: encrypted.ciphertext, access_token_nonce: encrypted.nonce, access_token_tag: encrypted.tag,
-      access_token_expires_at: new Date(Date.now() + (json.expires_in ?? 3600) * 1000), token_version: row.token_version + 1,
+      access_token_expires_at: new Date(Date.now() + (refresh.expires_in ?? 3600) * 1000), token_version: row.token_version + 1,
       last_error: null,
     }).where("id", "=", row.id).execute();
     return { context: context(accessToken, row.token_version + 1), error: null };
@@ -584,10 +694,21 @@ export async function disconnectZohoConnection(actorId: string): Promise<void> {
     await sql`select pg_advisory_xact_lock(hashtext(${LIFECYCLE_LOCK}))`.execute(trx);
     const connection = await trx.selectFrom("zoho_connections").selectAll().where("environment", "=", env).forUpdate().executeTakeFirst();
     await trx.selectFrom("zoho_pending_connections").select("id").where("environment", "=", env).forUpdate().execute();
-    const active = await trx.selectFrom("order_quotations").select(({ fn }) => fn.countAll<string>().as("count"))
-      .where((eb) => eb.or([eb("status", "in", ["syncing", "sending"]), eb("invoice_sync_state", "in", ["pending", "uncertain"]), eb("payment_sync_state", "in", ["pending", "uncertain"])]))
-      .executeTakeFirstOrThrow();
-    if (Number(active.count) > 0) throw new Error("Wait for active Zoho quotation, invoice, or payment operations to finish before disconnecting");
+    // In-flight operations live in both places: quotation sync/send flags and
+    // invoice/payment claims on the ledger. The advisory lock above serializes
+    // this check against claim(), which takes the same lock and verifies the
+    // connection state before reserving a claim — so no new financial
+    // operation can start between this check and the disconnect.
+    const active = (await sql<{ count: string }>`
+      select count(*) as count from (
+        select order_id from public.order_quotations
+          where status in ('syncing','sending') or invoice_sync_state in ('pending','uncertain') or payment_sync_state in ('pending','uncertain')
+        union
+        select order_id from public.order_invoice_ledger
+          where claim_token is not null or invoice_state in ('pending','uncertain') or payment_state in ('pending','uncertain')
+      ) active
+    `.execute(trx)).rows[0];
+    if (Number(active?.count ?? 0) > 0) throw new Error("Wait for active Zoho quotation, invoice, or payment operations to finish before disconnecting");
     const pending = await trx.deleteFrom("zoho_pending_connections").where("environment", "=", env).returningAll().execute();
     await trx.deleteFrom("zoho_oauth_states").where("environment", "=", env).execute();
     if (connection && connection.status !== "disconnected") {

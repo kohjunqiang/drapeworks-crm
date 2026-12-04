@@ -5,7 +5,7 @@ import "server-only";
 import { redirect } from "next/navigation";
 
 import { revalidatePath } from "next/cache";
-import { sql, type Transaction } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 
 import { requireRole } from "@/lib/auth/require-role";
 import {
@@ -972,6 +972,50 @@ export async function amendOrderPayment(input: {
   revalidatePath("/orders");
 }
 
+// Checks every authoritative financial surface for an order: quotation rows
+// carrying a Zoho estimate/invoice/payment or an in-flight claim, the invoice
+// ledger (linked ids, claims, non-idle states, legacy markers) and the audit /
+// commercial trail tables. With `lock`, the order_quotations and ledger rows
+// are locked FOR UPDATE — Postgres forbids FOR UPDATE on a UNION, so each
+// source is queried separately.
+async function orderFinancialTrailExists(orderId: string, executor: Kysely<DB> | Transaction<DB>, lock: boolean) {
+  let quotations = executor
+    .selectFrom("order_quotations")
+    .select(["status", "sync_claim_token", "zoho_estimate_id", "zoho_invoice_id", "invoice_sync_state", "zoho_payment_id", "payment_sync_state"])
+    .where("order_id", "=", orderId);
+  if (lock) quotations = quotations.forUpdate();
+  if ((await quotations.execute()).some((quote) =>
+    // An in-flight sync/send claim is durable financial evidence too: the
+    // first estimate POST can be in flight while zoho_estimate_id is still
+    // null, so a sync claim or syncing/sending status must block deletion.
+    quote.zoho_estimate_id || quote.zoho_invoice_id || quote.zoho_payment_id
+    || quote.sync_claim_token
+    || ["syncing", "sending"].includes(quote.status)
+    || ["pending", "uncertain"].includes(quote.invoice_sync_state)
+    || ["pending", "uncertain"].includes(quote.payment_sync_state))) {
+    return true;
+  }
+  // The invoice ledger, its audit trail and the historical commercial tables
+  // are authoritative for linked/pending/uncertain/legacy financial state —
+  // they cascade with the order, so any of them existing also blocks deletion.
+  const ledger = (await sql<{ order_id: string }>`
+    select order_id from public.order_invoice_ledger l
+      where l.order_id = ${orderId}::uuid
+        and (l.invoice_id is not null or l.payment_id is not null or l.claim_token is not null
+          or l.invoice_state <> 'idle' or l.payment_state <> 'idle' or l.legacy_unresolved
+          or l.document is not null or l.legacy_operations <> '[]'::jsonb)
+      ${lock ? sql`for update` : sql``}
+    `.execute(executor)).rows[0];
+  if (ledger) return true;
+  for (const table of ["order_invoice_audit", "order_invoice_commercial", "order_invoice_commercial_events"] as const) {
+    const found = (await sql<{ found: number }>`
+      select 1 as found from ${sql.raw(`public.${table}`)} where order_id = ${orderId}::uuid limit 1
+      `.execute(executor)).rows[0];
+    if (found) return true;
+  }
+  return false;
+}
+
 export async function deleteOrder(input: {
   orderId: string;
   confirmIdentifier: string;
@@ -1030,7 +1074,9 @@ export async function deleteOrder(input: {
     .select(["pdf_storage_path", "zoho_estimate_id", "zoho_invoice_id", "invoice_sync_state", "zoho_payment_id", "payment_sync_state"])
     .where("order_id", "=", order.id)
     .execute();
-  if (customerQuotations.some((quote) => quote.zoho_estimate_id || quote.zoho_invoice_id || quote.zoho_payment_id || ["pending", "uncertain"].includes(quote.invoice_sync_state) || ["pending", "uncertain"].includes(quote.payment_sync_state))) {
+  // Cheap preflight BEFORE Calendar side effects — the authoritative recheck
+  // under the order lock inside the transaction below stays the real guard.
+  if (await orderFinancialTrailExists(order.id, db, false)) {
     throw new Error("This order is linked to a Zoho quotation, invoice, or payment and cannot be deleted from the CRM. Preserve the financial audit trail.");
   }
   const arrangement = await db
@@ -1070,6 +1116,15 @@ export async function deleteOrder(input: {
           .where("id", "=", arrangement.id)
           .execute();
       }
+      // Re-verify under the order row lock inside the deletion transaction:
+      // an invoice claim, link or legacy operation committed between the
+      // typed confirmation and this point must still stop the delete, and a
+      // claim starting now waits on this lock then sees the order gone.
+      await trx.selectFrom("orders").select("id").where("id", "=", order.id).forUpdate().executeTakeFirstOrThrow();
+      if (await orderFinancialTrailExists(order.id, trx, true)) {
+        throw new Error("This order is linked to a Zoho quotation, invoice, or payment and cannot be deleted from the CRM. Preserve the financial audit trail.");
+      }
+
       // The database lock still rejects ad-hoc deletion of sent orders. This
       // transaction-local opt-in is reached only after the admin role check,
       // typed order-number confirmation and external Calendar cleanup above.

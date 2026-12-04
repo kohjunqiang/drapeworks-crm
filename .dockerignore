@@ -29,3 +29,15 @@ scripts/start-deposit-picker-local.mjs
 scripts/seed-day-labels-local.ts
 scripts/start-reminders-local.mjs
 scripts/qa-reminders-local.ts
+
+# Isolated Zoho QA tools and output never enter the production image.
+scripts/fake-zoho-provider.mjs
+scripts/fake-zoho-fetch.mjs
+scripts/start-zoho-fullflow-local.mjs
+scripts/seed-zoho-fullflow-local.ts
+scripts/fixtures
+.next-fullflow
+
+scripts/snapshot-zoho-fullflow-local.mjs
+
+scripts/fake-zoho-provider.smoke.mjs

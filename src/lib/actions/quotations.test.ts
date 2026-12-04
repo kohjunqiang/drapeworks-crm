@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   createZohoCustomerPayment: vi.fn(),
   getZohoCustomerPayment: vi.fn(),
   getZohoDepositPaymentConfig: vi.fn(),
+  assertZohoConnectionWritable: vi.fn(),
 }));
 
 vi.mock("@/lib/quotations/commercial-store", () => ({ verifyCommercialForDeposit: mocks.verifyCommercialForDeposit, loadCommercialSnapshot: mocks.loadCommercialSnapshot }));
@@ -47,6 +48,16 @@ vi.mock("@/lib/db/kysely", () => ({
   },
 }));
 vi.mock("@/lib/supabase/admin", () => ({ adminClient: mocks.adminClient }));
+// Only the lifecycle lock assertion is stubbed — the real advisory-lock +
+// state check is exercised by the real-DB integration suite; every other
+// export stays real for transitive importers.
+vi.mock("@/lib/zoho/connection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/zoho/connection")>()),
+  assertZohoConnectionWritable: mocks.assertZohoConnectionWritable,
+  // The real accessor queries zoho_connections — there is no seeded row in
+  // this suite, and non-unique is the non-test-dependent default.
+  getZohoVerifiedCapabilities: vi.fn(async () => null),
+}));
 vi.mock("@/lib/zoho/books", () => ({
   getZohoEstimate: mocks.getZohoEstimate,
   getZohoContact: mocks.getZohoContact,
@@ -189,6 +200,7 @@ function builder(result: unknown) {
     innerJoin: () => chain,
     leftJoin: () => chain,
     where: () => chain,
+    orderBy: () => chain,
     forUpdate: () => chain,
     set: (values: Record<string, unknown>) => { setCalls.push(values); return chain; },
     values: (values: Record<string, unknown>) => { insertCalls.push(values); return chain; },
@@ -205,6 +217,16 @@ function builder(result: unknown) {
   return chain;
 }
 
+// Minimal kysely executor so raw sql``...``.execute(trx) calls in the actions
+// resolve to an empty result — the same default a real empty ledger scan
+// produces. Query-builder fragments (`.where(sql``...``)`) never reach this.
+const noRowsExecutor = {
+  transformQuery: (node: unknown) => node,
+  compileQuery: (node: unknown) => ({ query: node, sql: "", parameters: [], queryId: {} }),
+  executeQuery: async () => ({ rows: [] }),
+};
+const getExecutor = () => noRowsExecutor;
+
 function setup({ quote, remote }: { quote: ReturnType<typeof makeQuote>; remote: ReturnType<typeof makeRemote> }) {
   const order = {
     current_status: "quotation_sent",
@@ -219,6 +241,7 @@ function setup({ quote, remote }: { quote: ReturnType<typeof makeQuote>; remote:
       builder(table === "orders" ? { ...order } : table === "order_quotations" ? { ...quote } : undefined),
     updateTable: () => persistentUpdate(),
     insertInto: () => builder({}),
+    getExecutor,
   };
   function persistentUpdate() {
     const chain = builder({ id: QUOTE_ID });
@@ -252,6 +275,7 @@ beforeEach(() => {
   mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "admin" } });
   mocks.requireSession.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "admin" } });
   mocks.findZohoInvoicesByNumber.mockResolvedValue([]);
+  mocks.assertZohoConnectionWritable.mockResolvedValue(undefined);
 });
 
 describe("retired invoice entry point", () => {
@@ -319,17 +343,18 @@ function setupQuoteFlow({ quotationReads, remote }: { quotationReads: unknown[];
   const dbResults: Record<string, unknown[]> = {
     order_quotations: [...quotationReads],
     orders: [QUOTE_FLOW_ORDER, QUOTE_FLOW_ORDER],
-    customer_zoho_links: [{ zoho_contact_id: "contact-1" }],
   };
-  mocks.selectFrom.mockImplementation((table: string) => builder(dbResults[table]?.shift()));
+  mocks.selectFrom.mockImplementation((table: string) =>
+    builder(table === "customer_zoho_links" ? { zoho_contact_id: "contact-1" } : dbResults[table]?.shift()));
   const trxResults: Record<string, unknown[]> = {
     orders: [QUOTE_FLOW_LOCKED_ORDER, QUOTE_FLOW_LOCKED_ORDER],
     leads: [QUOTE_FLOW_LEAD],
   };
   const trx = {
     selectFrom: (table: string) => builder(trxResults[table]?.shift()),
-    updateTable: () => builder({ id: QUOTE_ID }),
+    updateTable: (table: string) => mocks.updateTable(table),
     insertInto: () => builder({}),
+    getExecutor,
   };
   mocks.transaction.mockReturnValue({ execute: async (cb: (tx: typeof trx) => unknown) => cb(trx) });
   mocks.updateTable.mockImplementation(() => builder({ id: QUOTE_ID }));
@@ -422,8 +447,9 @@ describe("createQuotationRevision", () => {
     const trx = {
       selectFrom: (table: string) =>
         builder(table === "orders" ? { current_status: "quotation_sent" } : table === "order_quotations" ? source : undefined),
-      updateTable: () => builder({ id: QUOTE_ID }),
+      updateTable: (table: string) => mocks.updateTable(table),
       insertInto: () => builder({}),
+      getExecutor,
     };
     mocks.transaction.mockReturnValue({ execute: async (cb: (tx: typeof trx) => unknown) => cb(trx) });
   }
@@ -493,9 +519,10 @@ describe("saveQuotation on a sent quotation", () => {
     const order = { id: ORDER_ID, display_id: "DW-1", order_reference: "DW-1", current_status: orderStatus, consultant_id: "consult-1", customer_id: "cust-1", customer_name: "Jamie Tan", customer_email: null, customer_mobile: null, consultant_name: "Kenny" };
     mocks.selectFrom.mockImplementation((table: string) => builder(table === "orders" ? order : undefined));
     const trx = {
-      selectFrom: (table: string) => builder(table === "order_quotations" ? current : undefined),
-      updateTable: () => builder({ id: QUOTE_ID }),
+      selectFrom: (table: string) => builder(table === "orders" ? order : table === "order_quotations" ? current : undefined),
+      updateTable: (table: string) => mocks.updateTable(table),
       insertInto: () => builder({}),
+      getExecutor,
     };
     mocks.transaction.mockReturnValue({ execute: async (cb: (tx: typeof trx) => unknown) => cb(trx) });
   }
@@ -557,9 +584,11 @@ describe("syncQuotation for a previously-sent quotation", () => {
     const tables: Record<string, unknown[]> = {
       order_quotations: [row],
       orders: [order],
-      customer_zoho_links: [{ zoho_contact_id: "contact-1" }],
     };
-    mocks.selectFrom.mockImplementation((table: string) => builder(tables[table]?.shift()));
+    // The customer link is read before the claim and re-read after it — a
+    // stable row, not a consumed queue entry.
+    mocks.selectFrom.mockImplementation((table: string) =>
+      builder(table === "customer_zoho_links" ? { zoho_contact_id: "contact-1" } : tables[table]?.shift()));
     mocks.updateTable.mockImplementation(() => builder({ ...row, status: "syncing" }));
     const trx = {
       selectFrom: (table: string) => builder(
@@ -567,8 +596,9 @@ describe("syncQuotation for a previously-sent quotation", () => {
           : table === "order_quotation_versions" ? { max_version: 1 }
           : table === "leads" ? { id: "lead-1" }
           : undefined),
-      updateTable: () => builder({ id: QUOTE_ID }),
+      updateTable: (table: string) => mocks.updateTable(table),
       insertInto: () => builder({}),
+      getExecutor,
     };
     mocks.transaction.mockReturnValue({ execute: async (cb: (tx: typeof trx) => unknown) => cb(trx) });
     mocks.getZohoEstimate.mockResolvedValueOnce(remoteBefore);
@@ -815,18 +845,20 @@ function setupReview(row: Record<string, unknown>, remote: Record<string, unknow
   const dbResults: Record<string, unknown[]> = {
     order_quotations: [row],
     orders: [REVIEW_ORDER],
-    customer_zoho_links: [{ zoho_contact_id: "contact-1" }],
   };
-  mocks.selectFrom.mockImplementation((table: string) => builder(dbResults[table]?.shift()));
+  mocks.selectFrom.mockImplementation((table: string) =>
+    builder(table === "customer_zoho_links" ? { zoho_contact_id: "contact-1" } : dbResults[table]?.shift()));
   const trxResults: Record<string, unknown[]> = {
-    orders: [REVIEW_LOCKED_ORDER, REVIEW_LOCKED_ORDER, REVIEW_LOCKED_ORDER],
     order_quotation_versions: [{ max_version: 1 }],
     leads: [{ id: "lead-1", funnel_stage: "Decision Pending" }],
   };
   const trx = {
-    selectFrom: (table: string) => builder(trxResults[table]?.shift()),
-    updateTable: () => builder({ id: QUOTE_ID }),
+    // Orders is locked/read several times inside the transaction — sticky row,
+    // not a queue that a new lock call would exhaust.
+    selectFrom: (table: string) => builder(table === "orders" ? REVIEW_LOCKED_ORDER : trxResults[table]?.shift()),
+    updateTable: (table: string) => mocks.updateTable(table),
     insertInto: () => builder({}),
+    getExecutor,
   };
   mocks.transaction.mockReturnValue({ execute: async (cb: (tx: typeof trx) => unknown) => cb(trx) });
   mocks.updateTable.mockImplementation(() => builder({ id: QUOTE_ID }));
@@ -1099,9 +1131,8 @@ describe("overwriteZohoWithCrmQuotation", () => {
       const results: Record<string, unknown[]> = {
         order_quotations: [row, row],
         orders: [REVIEW_ORDER, REVIEW_ORDER],
-        customer_zoho_links: [{ zoho_contact_id: "contact-1" }, { zoho_contact_id: "contact-1" }],
       };
-      return builder(results[table]?.shift());
+      return builder(table === "customer_zoho_links" ? { zoho_contact_id: "contact-1" } : results[table]?.shift());
     });
     mocks.getZohoEstimate.mockReset();
     mocks.getZohoEstimate
@@ -1233,6 +1264,18 @@ describe("Zoho customer link identity", () => {
     mocks.selectFrom.mockImplementation((table: string) =>
       builder(table === "orders" ? { ...linkOrder } : undefined));
     mocks.insertInto.mockImplementation(() => builder({}));
+    // The link write runs inside a transaction: no orders under the fake
+    // customer, so the relink guard's orders scan returns empty and the link
+    // row reads come back absent — the same default the real guard would
+    // produce for a customer with no financial state.
+    mocks.transaction.mockReturnValue({
+      execute: async (cb: (tx: unknown) => unknown) => cb({
+        selectFrom: () => builder(undefined),
+        updateTable: (table: string) => mocks.updateTable(table),
+        insertInto: () => builder({}),
+        getExecutor,
+      }),
+    });
   });
 
   it("confirmZohoCustomer returns the confirmed contact and parks the title push", async () => {

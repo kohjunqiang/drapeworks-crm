@@ -447,10 +447,27 @@ export async function revertOrderStatus(input: unknown) {
       if (quotation && (["pending", "uncertain"].includes(quotation.invoice_sync_state) || quotation.zoho_invoice_id)) {
         throw new Error("This order has a pending or created Zoho invoice and cannot be reverted from Quotation Sent");
       }
+      // The invoice ledger is authoritative for linked/pending/uncertain and
+      // legacy-migrated invoice state — a claim in flight or an unresolved
+      // legacy operation must also block the revert.
+      const ledger = (await sql<{ invoice_id: string | null; invoice_state: string; claim_token: string | null; legacy_unresolved: boolean }>`
+        select invoice_id, invoice_state, claim_token, legacy_unresolved
+        from public.order_invoice_ledger where order_id = ${parsed.orderId}::uuid for update
+      `.execute(trx)).rows[0];
+      if (ledger && (ledger.invoice_id || ledger.invoice_state === "pending" || ledger.invoice_state === "uncertain" || ledger.claim_token || ledger.legacy_unresolved)) {
+        throw new Error("This order has a pending or created Zoho invoice and cannot be reverted from Quotation Sent");
+      }
     }
     if (order.current_status === "deposit_received") {
       const quotation = await trx.selectFrom("order_quotations").select(["payment_sync_state", "zoho_payment_id"]).where("order_id", "=", parsed.orderId).where("superseded_at", "is", null).forUpdate().executeTakeFirst();
       if (quotation && (["pending", "uncertain"].includes(quotation.payment_sync_state) || quotation.zoho_payment_id)) {
+        throw new Error("This order has a pending or recorded Zoho deposit payment and cannot be reverted from Deposit Received");
+      }
+      const ledger = (await sql<{ payment_id: string | null; payment_state: string; claim_token: string | null; claim_kind: string | null; legacy_unresolved: boolean }>`
+        select payment_id, payment_state, claim_token, claim_kind, legacy_unresolved
+        from public.order_invoice_ledger where order_id = ${parsed.orderId}::uuid for update
+      `.execute(trx)).rows[0];
+      if (ledger && (ledger.payment_id || ledger.payment_state === "pending" || ledger.payment_state === "uncertain" || ledger.claim_token || ledger.legacy_unresolved)) {
         throw new Error("This order has a pending or recorded Zoho deposit payment and cannot be reverted from Deposit Received");
       }
     }

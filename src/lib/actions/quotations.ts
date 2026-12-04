@@ -41,7 +41,9 @@ import { hasZohoInvoice, invoiceFinancialDifferences, invoiceFingerprint, invoic
 import type { ZohoEstimate, ZohoInvoice } from "@/lib/zoho/books";
 import { assertEstimateEditable, assertQuotationStage, crmKeyConflicts, hasZohoDrift, QUOTATION_INVOICED_MESSAGE, quotationBreakdown } from "@/lib/quotations/lifecycle";
 import { adoptedTotalMatches, isValidZohoDate, zohoAdoptionIssues, zohoLineForDisplay, zohoRemoteTotalCents, zohoValidatedLines } from "@/lib/quotations/zoho-adoption";
-import { QUEUED_MESSAGE, retryZohoSalutation, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
+import { retryZohoSalutation, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
+import { assertCustomerRelinkSafe, writeCustomerZohoLink } from "@/lib/zoho/customer-link";
+import { assertZohoConnectionWritable } from "@/lib/zoho/connection";
 import { parseZohoSalutation } from "@/lib/salutation";
 import { defaultCustomerMessage, isGeneratedCustomerMessage, quotationDateOnly, quotationTotalCents, toZohoEstimatePayload } from "@/lib/quotations/model";
 import { actionErrorMessage, toActionResult, UserFacingError } from "@/lib/user-facing-error";
@@ -106,23 +108,25 @@ export async function searchZohoCustomers(orderId: string, query: string) {
 export async function confirmZohoCustomer(input: unknown) {
   const parsed = confirmZohoCustomerSchema.parse(input);
   const { session, order } = await authorizedOrder(parsed.orderId, true);
-  const existingEstimate = await db.selectFrom("order_quotations").select("zoho_estimate_id").where("order_id", "=", parsed.orderId).where("superseded_at", "is", null).executeTakeFirst();
-  if (existingEstimate?.zoho_estimate_id) throw new UserFacingError("The Zoho customer cannot be changed after an official draft exists");
+  // Re-confirming the already-linked contact is idempotent: it must not hit
+  // the draft guard, only a genuinely different link changes the customer.
+  const existingLink = await db.selectFrom("customer_zoho_links").select("zoho_contact_id").where("customer_id", "=", order.customer_id).executeTakeFirst();
+  if (existingLink?.zoho_contact_id !== parsed.zohoContactId) {
+    const existingEstimate = await db.selectFrom("order_quotations").select("zoho_estimate_id").where("order_id", "=", parsed.orderId).where("superseded_at", "is", null).executeTakeFirst();
+    if (existingEstimate?.zoho_estimate_id) throw new UserFacingError("The Zoho customer cannot be changed after an official draft exists");
+  }
   const contact = await getZohoContact(parsed.zohoContactId);
   if (contact.status && contact.status !== "active") throw new UserFacingError("That Zoho customer is not active");
   if (contact.contact_type !== "customer") throw new UserFacingError("Only a Zoho customer can be linked to an order");
-  await db.insertInto("customer_zoho_links").values({
-    customer_id: order.customer_id, zoho_contact_id: contact.contact_id, confirmed_by: session.user.id,
-    // The title has not been pushed to this contact yet — record it queued
-    // right on the link write so a crash before the sync below still leaves a
-    // visible, retryable marker instead of a clean-looking row.
-    pending_salutation: order.customer_salutation ?? null, salutation_sync_error: QUEUED_MESSAGE,
-  }).onConflict((conflict) => conflict.column("customer_id").doUpdateSet({
-    zoho_contact_id: contact.contact_id, confirmed_by: session.user.id, confirmed_at: new Date(),
-    pending_salutation: order.customer_salutation ?? null, salutation_sync_error: QUEUED_MESSAGE,
-  })).execute();
-  // Push the current title onto the newly linked contact. Never throws —
-  // a failure parks the value on the link row for retry.
+  await db.transaction().execute(async (trx) => {
+    await writeCustomerZohoLink(trx, {
+      customerId: order.customer_id, contactId: contact.contact_id, actorId: session.user.id,
+      salutation: order.customer_salutation ?? null, queueSalutation: true,
+    });
+  });
+  // Push the current title onto the linked contact. Never throws — a failure
+  // parks the value on the link row for retry, and an already-linked contact
+  // still converges any parked marker.
   await syncZohoSalutation(order.customer_id);
   revalidatePath(`/orders/${parsed.orderId}`);
   // The workspace needs the authoritative identity to close matching and
@@ -134,6 +138,12 @@ export async function createAndConfirmZohoCustomer(orderId: string) {
   const { session, order } = await authorizedOrder(orderId, true);
   const existingEstimate = await db.selectFrom("order_quotations").select("zoho_estimate_id").where("order_id", "=", orderId).where("superseded_at", "is", null).executeTakeFirst();
   if (existingEstimate?.zoho_estimate_id) throw new UserFacingError("The Zoho customer cannot be changed after an official draft exists");
+  // Reject the relink BEFORE the non-idempotent contact POST — creating the
+  // Zoho contact first and only then discovering the shared customer's
+  // financial guard would leave an unused contact in Zoho Books.
+  await db.transaction().execute(async (trx) => {
+    await assertCustomerRelinkSafe(trx, order.customer_id);
+  });
   // A stored title over Zoho's 25-character cap is an input failure, not an
   // uncertain create — the shared outbound check rejects before the POST so
   // the actionable message survives the action boundary.
@@ -146,11 +156,12 @@ export async function createAndConfirmZohoCustomer(orderId: string) {
     // response was lost. A refresh will surface the candidate for confirmation.
     throw new Error(`${error instanceof Error ? error.message : "Zoho customer creation was uncertain"}. Refresh and check for the customer before trying again.`);
   }
-  await db.insertInto("customer_zoho_links").values({
-    customer_id: order.customer_id, zoho_contact_id: contact.contact_id, confirmed_by: session.user.id,
-  }).onConflict((conflict) => conflict.column("customer_id").doUpdateSet({
-    zoho_contact_id: contact.contact_id, confirmed_by: session.user.id, confirmed_at: new Date(),
-  })).execute();
+  await db.transaction().execute(async (trx) => {
+    await writeCustomerZohoLink(trx, {
+      customerId: order.customer_id, contactId: contact.contact_id, actorId: session.user.id,
+      salutation: null, queueSalutation: false,
+    });
+  });
   revalidatePath(`/orders/${orderId}`);
   return { id: contact.contact_id, name: contact.contact_name };
 }
@@ -161,9 +172,23 @@ export async function saveQuotation(input: unknown): Promise<{ id: string }> {
   assertQuotationStage(order.current_status);
   const total = quotationTotalCents(parsed.lines);
   const result = await db.transaction().execute(async (trx) => {
+    // Lock the order first, then the quotation — the same order the invoice
+    // claim path takes — so edit and claim transactions cannot deadlock or
+    // slide past each other.
+    await trx.selectFrom("orders").select("id").where("id", "=", parsed.orderId).forUpdate().executeTakeFirstOrThrow();
     const current = await trx.selectFrom("order_quotations").selectAll()
       .where("order_id", "=", parsed.orderId).where("superseded_at", "is", null).forUpdate().executeTakeFirst();
     if (current?.zoho_invoice_id) throw new UserFacingError(QUOTATION_INVOICED_MESSAGE);
+    // The invoice ledger is authoritative for linked/in-flight invoice and
+    // payment state on this order — a claim, pending link, created invoice or
+    // unresolved legacy operation must freeze quotation edits exactly like
+    // the legacy flags do.
+    const invoiceLedger = (await sql<{ invoice_id: string | null; invoice_state: string; payment_state: string; claim_token: string | null; legacy_unresolved: boolean }>`
+      select invoice_id, invoice_state, payment_state, claim_token, legacy_unresolved
+      from public.order_invoice_ledger where order_id = ${parsed.orderId}::uuid for update
+    `.execute(trx)).rows[0];
+    if (invoiceLedger?.invoice_id) throw new UserFacingError(QUOTATION_INVOICED_MESSAGE);
+    if (invoiceLedger && (invoiceLedger.claim_token || invoiceLedger.legacy_unresolved || ["pending", "uncertain"].includes(invoiceLedger.invoice_state) || ["pending", "uncertain"].includes(invoiceLedger.payment_state))) throw new UserFacingError("An invoice or payment operation is in progress. Resolve it before editing the quotation.");
     if (current && (["pending", "uncertain"].includes(current.invoice_sync_state) || ["pending", "uncertain"].includes(current.payment_sync_state))) throw new UserFacingError("An invoice or payment operation is in progress. Resolve it before editing the quotation.");
     if (current?.status === "syncing" || current?.status === "sending") throw new UserFacingError("This quotation is already being processed. Wait and refresh.");
     if (parsed.quotationId && current?.id !== parsed.quotationId) throw new UserFacingError("The current quotation changed. Refresh and try again.");
@@ -247,15 +272,35 @@ async function syncQuotationInternal(id: string, reviewed?: ReviewedSync) {
   });
   const payloadHash = estimateSnapshotHash(payload);
   const claimToken = randomUUID();
-  const claimed = await db.updateTable("order_quotations").set({ status: "syncing", sync_error: null, sync_claim_token: claimToken, sync_claimed_at: new Date() })
-    .where("id", "=", id)
-    // PostgreSQL keeps microseconds while the pg driver exposes Date values at
-    // millisecond precision. Compare at the precision the client can preserve,
-    // otherwise an unchanged quotation can never acquire its sync claim.
-    .where(sql<boolean>`date_trunc('milliseconds', updated_at) = ${seed.updated_at}`)
-    .where("status", "in", reviewed ? [...REVIEWABLE_STATUSES] : ["local_draft", "zoho_draft", "sync_failed"])
-    .returningAll().executeTakeFirst();
+  // Serialize against disconnect/reconnect: the lifecycle advisory lock runs
+  // inside the claim transaction so a disconnect can never interleave between
+  // the state check and the claim commit.
+  const claimed = await db.transaction().execute(async (trx) => {
+    await assertZohoConnectionWritable(trx);
+    // Take the same order-row lock the delete guard takes before its recheck
+    // (order → quotation ordering), so a claim and a delete can never
+    // interleave past each other.
+    await trx.selectFrom("orders").select("id").where("id", "=", seed.order_id).forUpdate().executeTakeFirstOrThrow();
+    return trx.updateTable("order_quotations").set({ status: "syncing", sync_error: null, sync_claim_token: claimToken, sync_claimed_at: new Date() })
+      .where("id", "=", id)
+      // PostgreSQL keeps microseconds while the pg driver exposes Date values
+      // at millisecond precision. Compare at the precision the client can
+      // preserve, otherwise an unchanged quotation can never acquire its
+      // sync claim.
+      .where(sql<boolean>`date_trunc('milliseconds', updated_at) = ${seed.updated_at}`)
+      .where("status", "in", reviewed ? [...REVIEWABLE_STATUSES] : ["local_draft", "zoho_draft", "sync_failed"])
+      .returningAll().executeTakeFirst();
+  });
   if (!claimed) throw new UserFacingError("Quotation changed or is already syncing. Refresh and try again.");
+  // The customer link was read before the claim; a relink may have committed
+  // in between. Re-read it: a moved link releases the claim instead of writing
+  // this quotation against a customer the operator no longer confirmed.
+  const currentLink = await db.selectFrom("customer_zoho_links").select("zoho_contact_id").where("customer_id", "=", order.customer_id).executeTakeFirst();
+  if (currentLink?.zoho_contact_id !== link.zoho_contact_id) {
+    await db.updateTable("order_quotations").set({ status: seed.status, sync_claim_token: null, sync_claimed_at: null })
+      .where("id", "=", id).where("sync_claim_token", "=", claimToken).execute();
+    throw new UserFacingError("The Zoho customer link changed. Review the quotation against the linked customer before syncing.");
+  }
 
   try {
     if (seed.zoho_estimate_id) {
@@ -516,15 +561,26 @@ export async function adoptZohoQuotation(input: unknown) {
     throw new UserFacingError("This quotation changed since it was previewed. Review it again.");
   }
   const claimToken = randomUUID();
-  const claimed = await db.updateTable("order_quotations").set({ status: "syncing", sync_error: null, sync_claim_token: claimToken, sync_claimed_at: new Date() })
-    .where("id", "=", seed.id)
-    .where(sql<boolean>`date_trunc('milliseconds', updated_at) = ${seed.updated_at}`)
-    .where("status", "in", [...REVIEWABLE_STATUSES])
-    .returning("id").executeTakeFirst();
+  const claimed = await db.transaction().execute(async (trx) => {
+    await assertZohoConnectionWritable(trx);
+    await trx.selectFrom("orders").select("id").where("id", "=", seed.order_id).forUpdate().executeTakeFirstOrThrow();
+    return trx.updateTable("order_quotations").set({ status: "syncing", sync_error: null, sync_claim_token: claimToken, sync_claimed_at: new Date() })
+      .where("id", "=", seed.id)
+      .where(sql<boolean>`date_trunc('milliseconds', updated_at) = ${seed.updated_at}`)
+      .where("status", "in", [...REVIEWABLE_STATUSES])
+      .returning("id").executeTakeFirst();
+  });
   if (!claimed) throw new UserFacingError("Quotation changed or is already being processed. Refresh and try again.");
   const restoreStatus = seed.status;
   const previouslySentAdopt = seed.sent_at !== null;
   try {
+    // Same stale-link guard as sync: the link was read before the claim, so a
+    // relink that committed in between must release the claim, not adopt
+    // against a customer that is no longer confirmed.
+    const currentLink = await db.selectFrom("customer_zoho_links").select("zoho_contact_id").where("customer_id", "=", order.customer_id).executeTakeFirst();
+    if (currentLink?.zoho_contact_id !== link.zoho_contact_id) {
+      throw new UserFacingError("The Zoho customer link changed. Review the quotation against the linked customer before continuing.");
+    }
     const remote = await checkedLinkedRemote(seed, link.zoho_contact_id);
     if (zohoAdoptionFingerprint(remote as unknown as Record<string, unknown>) !== parsed.remoteFingerprint) {
       throw new UserFacingError("The Zoho quotation changed since it was previewed. Review it again.");
@@ -695,6 +751,7 @@ export async function confirmQuotationSent(input: unknown) {
   }
   const sendClaimToken = randomUUID();
   await db.transaction().execute(async (trx) => {
+    await assertZohoConnectionWritable(trx);
     const locked = await trx.selectFrom("orders").select(["current_status", "lead_id", "appointment_id"]).where("id", "=", row.order_id).forUpdate().executeTakeFirstOrThrow();
     if (locked.current_status !== "order_recorded" && locked.current_status !== "quotation_sent") throw new UserFacingError("This order is no longer at the quotation stage");
     const claimed = await trx.updateTable("order_quotations").set({ status: "sending", sync_error: null, sync_claim_token: sendClaimToken, sync_claimed_at: new Date() })
@@ -837,6 +894,17 @@ export async function createQuotationRevision(quotationId: string) {
     const locked = await trx.selectFrom("order_quotations").selectAll().where("id", "=", id).forUpdate().executeTakeFirstOrThrow();
     if (locked.superseded_at || locked.status !== "sent") throw new UserFacingError("A revision already exists. Refresh and try again.");
     if (["pending", "uncertain"].includes(locked.invoice_sync_state) || locked.zoho_invoice_id) throw new UserFacingError("A revision cannot be created while an invoice is pending, uncertain, or already exists");
+    // The invoice ledger is authoritative too — a linked invoice, an
+    // in-flight claim, an unresolved payment or a legacy operation on the
+    // order must stop a revision even when the quotation's own legacy columns
+    // look clean.
+    const invoiceLedger = (await sql<{ invoice_id: string | null; invoice_state: string; payment_state: string; claim_token: string | null; legacy_unresolved: boolean }>`
+      select invoice_id, invoice_state, payment_state, claim_token, legacy_unresolved
+      from public.order_invoice_ledger where order_id = ${source.order_id}::uuid for update
+    `.execute(trx)).rows[0];
+    if (invoiceLedger && (invoiceLedger.invoice_id || invoiceLedger.claim_token || invoiceLedger.legacy_unresolved || ["pending", "uncertain"].includes(invoiceLedger.invoice_state) || ["pending", "uncertain"].includes(invoiceLedger.payment_state))) {
+      throw new UserFacingError("A revision cannot be created while an invoice is pending, uncertain, or already exists");
+    }
     const now = new Date();
     const issueDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Singapore", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
     // A sent quotation without an expiry stays without one in the revision;

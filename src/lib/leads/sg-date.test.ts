@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { addDays, toSgDate, todayInSingapore } from "./sg-date";
 
@@ -40,8 +40,20 @@ describe("addDays", () => {
 });
 
 describe("todayInSingapore", () => {
+  afterEach(() => vi.useRealTimers());
+
   it("returns an ISO date string", () => {
     expect(todayInSingapore()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("stays on the Singapore date on both sides of local midnight", () => {
+    // Invoice and payment writes stamp this value — a UTC date would be off by
+    // one for the first eight hours of every Singapore day.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-08T15:59:59Z")); // 23:59:59 SGT
+    expect(todayInSingapore()).toBe("2026-03-08");
+    vi.setSystemTime(new Date("2026-03-08T16:00:01Z")); // 00:00:01 SGT next day
+    expect(todayInSingapore()).toBe("2026-03-09");
   });
 });
 

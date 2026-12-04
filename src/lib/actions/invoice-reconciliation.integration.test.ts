@@ -5,6 +5,10 @@ const mocks=vi.hoisted(()=>({session:vi.fn(),role:vi.fn(),invoice:vi.fn(),list:v
 vi.mock("server-only",()=>({}));vi.mock("next/cache",()=>({revalidatePath:vi.fn()}));
 vi.mock("@/lib/auth/require-role",()=>({requireSession:mocks.session,requireRole:mocks.role}));
 vi.mock("@/lib/zoho/books",async original=>({...await original<typeof import("@/lib/zoho/books")>(),getZohoInvoiceBinding:async()=>({organizationId:"org-test"}),getZohoInvoice:mocks.invoice,listZohoCustomerInvoices:mocks.list,createZohoOrderInvoice:mocks.create,updateZohoInvoiceCommercial:mocks.put,listZohoCustomerPayments:mocks.payments,getZohoCustomerPayment:mocks.payment,createZohoCustomerPayment:mocks.createPayment,getZohoDepositPaymentConfig:mocks.paymentConfig,assertZohoCustomerPaymentsReady:mocks.paymentsReady,getZohoEstimate:mocks.estimate,getZohoContact:mocks.contact,listZohoContacts:mocks.contacts}));
+// The lifecycle advisory-lock helper is mocked only in this legacy suite —
+// real lock coordination is exercised against Postgres in
+// zoho-safeguards.integration.test.ts.
+vi.mock("@/lib/zoho/connection",async original=>({...await original<typeof import("@/lib/zoho/connection")>(),assertZohoConnectionWritable:vi.fn(async()=>{})}));
 vi.mock("./procurement",()=>({generateOrderPos:vi.fn()}));
 import { db } from "@/lib/db/kysely";
 import { previewOrderInvoice,createInvoiceAndRecordDepositUi,saveOrderInvoiceItems,createInvoiceFromOrder,selectInvoiceSource,linkExistingOrderInvoice,continueOrderInvoice,confirmCurrentInvoiceItems,reconcileOrderInvoiceUi,searchInvoiceCustomersUi,confirmInvoiceCustomerUi } from "./order-invoice";
@@ -349,4 +353,22 @@ describe.skipIf(!url)("invoice-only actual Postgres actions",()=>{
    if(req.url==="/app.js"){res.setHeader("content-type","text/javascript");res.end(await fs.readFile(path.join(directory,"app.js")));return;}if(req.url==="/app.css"){res.setHeader("content-type","text/css");res.end(await fs.readFile(path.join(directory,"app.css"),"utf8"));return;}res.setHeader("content-type","text/html");res.end('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><style>body{font-family:Arial,Helvetica,sans-serif}</style></head><body><div id="root"></div><script src="/app.js"></script></body></html>');}catch(error){res.statusCode=500;res.end(String(error));}});
   await new Promise<void>(resolve=>server.listen(4318,"127.0.0.1",resolve));console.log(`INVOICE ONLY ACTUAL DB PREVIEW http://127.0.0.1:4318/orders/${orderId}`);try{await finished;}finally{await new Promise<void>(resolve=>server.close(()=>resolve()));}
  },3600000);
+ it("stamps the Singapore-local date on the created invoice",async()=>{
+  vi.useFakeTimers();
+  try {
+   // 16:30Z is already 00:30 the NEXT day in Singapore — a UTC stamp would be off by one.
+   vi.setSystemTime(new Date("2026-03-08T16:30:00Z"));
+   await save();const r=await preview();await createInvoiceFromOrder({orderId,fingerprint:r.fingerprint});
+   expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({date:"2026-03-09"}));
+  } finally { vi.useRealTimers(); }
+ });
+ it("stamps the Singapore-local date on the created deposit payment",async()=>{
+  await create();allowPaymentChecks();
+  vi.useFakeTimers();
+  try {
+   vi.setSystemTime(new Date("2026-03-08T16:30:00Z"));
+   const r=await preview();await confirmOrderInvoiceDeposit({orderId,fingerprint:r.mutationFingerprint,confirmReceipt:true});
+   expect(mocks.createPayment).toHaveBeenCalledWith(expect.objectContaining({date:"2026-03-09"}));
+  } finally { vi.useRealTimers(); }
+ });
 });

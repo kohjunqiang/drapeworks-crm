@@ -54,3 +54,5 @@ resource/*
 
 /.next-priority/
 /.next-invoice-journey/
+
+/.next-fullflow/

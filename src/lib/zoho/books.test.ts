@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("./connection", () => ({
-  getZohoAccessContext: vi.fn(async () => ({ accessToken: "token", organizationId: "org", apiBaseUrl: "https://www.zohoapis.com/books/v3", crmKeyApiName: "cf_crm_quote_key", crmKeyFieldId: "field", estimateTemplateId: "template", requestedScopes: ["ZohoBooks.invoices.UPDATE", "ZohoBooks.customerpayments.READ", "ZohoBooks.customerpayments.CREATE"] })),
+  getZohoAccessContext: vi.fn(async () => ({ accessToken: "token", organizationId: "org", apiBaseUrl: "https://www.zohoapis.com/books/v3", crmKeyApiName: "cf_crm_quote_key", crmKeyFieldId: "field", estimateTemplateId: "template", requestedScopes: ["ZohoBooks.invoices.READ", "ZohoBooks.invoices.CREATE", "ZohoBooks.invoices.UPDATE", "ZohoBooks.customerpayments.READ", "ZohoBooks.customerpayments.CREATE"] })),
   getZohoConnectionSummary: vi.fn(async () => ({ connection: { status: "connected", estimate_crm_key_api_name: "cf_crm_quote_key", estimate_crm_key_id: "field", estimate_template_id: "template", verified_capabilities: { crmKeyUnique: false } } })),
+  // The financial write path reads capabilities through this side-effect-free
+  // accessor — mirroring the default non-unique field.
+  getZohoVerifiedCapabilities: vi.fn(async () => ({ crmKeyUnique: false })),
 }));
 
 const envelope = (body: unknown, status = 200, headers?: Record<string, string>) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -49,9 +52,7 @@ describe("Zoho Books transport safety", () => {
 
   it("uses Zoho's unique-field upsert when the bound CRM key is unique", async () => {
     const connection = await import("./connection");
-    vi.mocked(connection.getZohoConnectionSummary).mockResolvedValueOnce({
-      connection: { status: "connected", verified_capabilities: { crmKeyUnique: true } },
-    } as unknown as Awaited<ReturnType<typeof connection.getZohoConnectionSummary>>);
+    vi.mocked(connection.getZohoVerifiedCapabilities).mockResolvedValueOnce({ crmKeyUnique: true } as unknown as Awaited<ReturnType<typeof connection.getZohoVerifiedCapabilities>>);
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(envelope({ code: 0, estimates: [], page_context: { has_more_page: false } }))
       .mockResolvedValueOnce(envelope({ code: 0, estimate: { estimate_id: "upserted", estimate_number: "Q-2", status: "draft", total: 100 } }));
@@ -502,20 +503,23 @@ describe("updateZohoPrimaryContactSalutation", () => {
     await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Dr", name: "Jia Jun" });
 
     // Documented endpoint: PUT /contacts/contactpersons/{contact_person_id},
-    // with contact_id + first_name required and every stored field preserved.
+    // with contact_id + first_name required and every WRITABLE stored field
+    // preserved. Read-only fields must not go out — Zoho rejects them with
+    // "Invalid Element" (seen in production on is_primary_contact).
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/contacts/c-1");
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/contacts/contactpersons/p-1");
     expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ method: "PUT" });
     const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
     expect(body).toMatchObject({
       contact_id: "c-1",
-      contact_person_id: "p-1",
       first_name: "Jia Jun",
       last_name: "Tan",
       email: "jia@example.com",
       mobile: "91234567",
       salutation: "Dr.",
     });
+    expect(body).not.toHaveProperty("contact_person_id");
+    expect(body).not.toHaveProperty("is_primary_contact");
     // Second write: the contact-level display name carries the title once.
     expect(String(fetchMock.mock.calls[2]?.[0])).toContain("/contacts/c-1");
     expect(String(fetchMock.mock.calls[2]?.[0])).not.toContain("contactpersons");
@@ -677,5 +681,261 @@ describe("updateZohoPrimaryContactSalutation", () => {
     await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr", name: "Jia Jun" }))
       .rejects.toThrow("Zoho Books needs permission to update customers");
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("sends only writable contact-person fields — a faithful validator rejects is_primary_contact and read-only fields", async () => {
+    await withContactsScope();
+    const contact = {
+      ...CONTACT,
+      contact_persons: [{
+        contact_person_id: "p-1",
+        first_name: "Jia Jun",
+        last_name: "Tan",
+        email: "jia@example.com",
+        mobile: "91234567",
+        phone: "67891234",
+        is_primary_contact: true,
+        photo: "https://zoho.test/p-1.png",
+        created_time: "2026-01-01T00:00:00+08:00",
+        last_modified_time: "2026-01-02T00:00:00+08:00",
+      }],
+    };
+    // A faithful Zoho-side validator: the request body may only contain the
+    // endpoint's writable fields.
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, contact }))
+      .mockImplementationOnce(async (_url: unknown, init: RequestInit) => {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        for (const key of ["is_primary_contact", "contact_person_id", "photo", "created_time", "last_modified_time", "contact_name"]) {
+          if (key in body) return envelope({ code: 4, message: `Invalid Element ${key}` }, 400);
+        }
+        return envelope({ code: 0, contact_person: { contact_person_id: "p-1", ...body } });
+      })
+      .mockResolvedValueOnce(envelope({ code: 0, contact: { ...contact, contact_name: "Dr. Jia Jun" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { updateZohoPrimaryContactSalutation } = await import("./books");
+
+    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Dr", name: "Jia Jun" })).resolves.toBeUndefined();
+    const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(["contact_id", "email", "first_name", "last_name", "mobile", "phone", "salutation"]);
+    expect(body).toMatchObject({ first_name: "Jia Jun", last_name: "Tan", email: "jia@example.com", mobile: "91234567", phone: "67891234", salutation: "Dr." });
+  });
+
+  it("a partial salutation failure stays retryable and a later retry pushes the latest value", async () => {
+    await withContactsScope();
+    const firstAttempt = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, contact: CONTACT }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-1" } }))
+      .mockResolvedValueOnce(envelope({ code: 4, message: "display name write failed" }, 400));
+    vi.stubGlobal("fetch", firstAttempt);
+    const { updateZohoPrimaryContactSalutation } = await import("./books");
+
+    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Dr", name: "Jia Jun" })).rejects.toThrow("display name write failed");
+
+    await withContactsScope();
+    const retry = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, contact: CONTACT }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-1" } }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact: { ...CONTACT, contact_name: "Ms. Jia Jun" } }));
+    vi.stubGlobal("fetch", retry);
+    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Ms", name: "Jia Jun" })).resolves.toBeUndefined();
+
+    const personBody = JSON.parse(String(retry.mock.calls[1]?.[1]?.body));
+    expect(personBody.salutation).toBe("Ms.");
+    expect(JSON.parse(String(retry.mock.calls[2]?.[1]?.body))).toEqual({ contact_name: "Ms. Jia Jun" });
+  });
+});
+
+describe("financial write outcome classification", () => {
+  const paymentInput = {
+    customerId: "customer-1", invoiceId: "invoice-1", amountCents: 75000,
+    date: "2026-09-07", referenceNumber: "CRM-DW-2026-0025-DEPOSIT",
+    accountId: "8639631000000122011", paymentMode: "PayNow",
+  };
+
+  it("a parsed 4xx refusal proves the invoice POST was never sent", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 1002, message: "Invalid customer" }, 400));
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoOrderInvoice, ZohoRequestRejectedError, ZohoRequestUncertainError } = await import("./books");
+    const error = await createZohoOrderInvoice({ customerId: "customer-1", orderId: "order-1", lines: [], date: "2026-09-07" }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ZohoRequestRejectedError);
+    expect(error).not.toBeInstanceOf(ZohoRequestUncertainError);
+    expect((error as Error).message).toContain("Invalid customer");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a parsed 401/403 refusal proves the payment POST was never sent", async () => {
+    for (const status of [401, 403]) {
+      const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 57, message: "Not authorized" }, status));
+      vi.stubGlobal("fetch", fetchMock);
+      const { createZohoCustomerPayment, ZohoRequestRejectedError } = await import("./books");
+      await expect(createZohoCustomerPayment(paymentInput)).rejects.toBeInstanceOf(ZohoRequestRejectedError);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("a parsed 5xx stays unknown — the payment may already exist", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 20, message: "internal error" }, 500));
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoCustomerPayment, ZohoRequestRejectedError, ZohoRequestUncertainError } = await import("./books");
+    const error = await createZohoCustomerPayment(paymentInput).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ZohoRequestUncertainError);
+    expect(error).not.toBeInstanceOf(ZohoRequestRejectedError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unparsed error body stays unknown — it cannot prove a clean refusal", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response("<html>Bad Gateway</html>", { status: 502, headers: { "content-type": "text/html" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoCustomerPayment, ZohoRequestUncertainError } = await import("./books");
+    await expect(createZohoCustomerPayment(paymentInput)).rejects.toBeInstanceOf(ZohoRequestUncertainError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a dropped connection after dispatch is unknown — the write may have arrived", async () => {
+    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("socket hang up"));
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoOrderInvoice, ZohoRequestUncertainError } = await import("./books");
+    await expect(createZohoOrderInvoice({ customerId: "customer-1", orderId: "order-1", lines: [], date: "2026-09-07" }))
+      .rejects.toBeInstanceOf(ZohoRequestUncertainError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a successful acknowledgement missing the new id stays unknown", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 0, message: "The invoice has been created." }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoOrderInvoice, ZohoRequestUncertainError } = await import("./books");
+    await expect(createZohoOrderInvoice({ customerId: "customer-1", orderId: "order-1", lines: [], date: "2026-09-07" }))
+      .rejects.toBeInstanceOf(ZohoRequestUncertainError);
+  });
+
+  it("a missing create scope rejects before dispatch — no fetch at all", async () => {
+    const connection = await import("./connection");
+    vi.mocked(connection.getZohoAccessContext).mockResolvedValueOnce({
+      accessToken: "token", organizationId: "org", apiBaseUrl: "https://www.zohoapis.com/books/v3",
+      crmKeyApiName: "cf_crm_quote_key", crmKeyFieldId: "field", estimateTemplateId: "template",
+      connectionId: "connection", tokenVersion: 1, requestedScopes: ["ZohoBooks.invoices.READ"],
+    });
+    vi.stubGlobal("fetch", vi.fn());
+    const { createZohoOrderInvoice, ZohoRequestRejectedError } = await import("./books");
+    await expect(createZohoOrderInvoice({ customerId: "customer-1", orderId: "order-1", lines: [], date: "2026-09-07" }))
+      .rejects.toBeInstanceOf(ZohoRequestRejectedError);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("a refused commercial invoice PUT is not resent and releases its caller", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 1002, message: "Invoice cannot be edited" }, 400));
+    vi.stubGlobal("fetch", fetchMock);
+    const { updateZohoInvoiceCommercial, ZohoRequestRejectedError } = await import("./books");
+    await expect(updateZohoInvoiceCommercial("inv-1", [], "customer-1")).rejects.toBeInstanceOf(ZohoRequestRejectedError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a lost commercial invoice PUT stays unknown and is never retried", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 20, message: "internal error" }, 503));
+    vi.stubGlobal("fetch", fetchMock);
+    const { updateZohoInvoiceCommercial, ZohoRequestUncertainError } = await import("./books");
+    await expect(updateZohoInvoiceCommercial("inv-1", [], "customer-1")).rejects.toBeInstanceOf(ZohoRequestUncertainError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("safe read retry", () => {
+  it("retries a GET whose error body is not JSON (HTML 502) before succeeding", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("<html>Bad Gateway</html>", { status: 502, headers: { "content-type": "text/html" } }))
+      .mockResolvedValueOnce(envelope({ code: 0, items: [{ item_id: "i-1", name: "Item", rate: 1 }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { listZohoItems } = await import("./books");
+    await expect(listZohoItems()).resolves.toEqual([{ item_id: "i-1", name: "Item", rate: 1 }]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a GET on a non-JSON 429 honoring Retry-After, then succeeds", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("slow down", { status: 429, headers: { "retry-after": "0" } }))
+      .mockResolvedValueOnce(envelope({ code: 0, items: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { listZohoItems } = await import("./books");
+    await expect(listZohoItems()).resolves.toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("surfaces a clear error after GET retry exhaustion on persistent HTML 503s", async () => {
+    const page = () => new Response("<html>unavailable</html>", { status: 503, headers: { "content-type": "text/html" } });
+    const fetchMock = vi.fn().mockImplementation(async () => page());
+    vi.stubGlobal("fetch", fetchMock);
+    const { listZohoItems } = await import("./books");
+    await expect(listZohoItems()).rejects.toThrow("Zoho Books request failed (503)");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("retries a dropped GET connection without misclassifying it", async () => {
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new Error("connection reset"))
+      .mockResolvedValueOnce(envelope({ code: 0, items: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { listZohoItems } = await import("./books");
+    await expect(listZohoItems()).resolves.toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("estimate CRM Quote Key scan", () => {
+  it("uses the summary's configured api_name and skips full reads for non-matches", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({
+      code: 0,
+      estimates: [
+        { estimate_id: "a", estimate_number: "QT-1", cf_crm_quote_key: "other-key", cf_crm_quote_key_formatted: "other-key" },
+        { estimate_id: "b", estimate_number: "QT-2", cf_crm_quote_key: "wanted" },
+      ],
+      page_context: { has_more_page: false },
+    })).mockResolvedValueOnce(envelope({
+      code: 0,
+      estimate: { estimate_id: "b", estimate_number: "QT-2", status: "draft", total: 100, custom_fields: [{ api_name: "cf_crm_quote_key", value: "wanted" }] },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { findZohoEstimatesByCrmQuoteKey } = await import("./books");
+    await expect(findZohoEstimatesByCrmQuoteKey("wanted")).resolves.toEqual([expect.objectContaining({ estimate_id: "b" })]);
+    // Only one full GET — for the matching candidate, not the negative.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("still proves absence via a full read when a summary lacks the api_name key", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, estimates: [{ estimate_id: "a", estimate_number: "QT-1" }], page_context: { has_more_page: false } }))
+      .mockResolvedValueOnce(envelope({ code: 0, estimate: { estimate_id: "a", custom_fields: [] } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { findZohoEstimatesByCrmQuoteKey } = await import("./books");
+    await expect(findZohoEstimatesByCrmQuoteKey("wanted")).resolves.toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("paginates completely and fails closed on a malformed page", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, estimates: [], page_context: { has_more_page: true } }))
+      .mockResolvedValueOnce(envelope({ code: 0, estimates: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { findZohoEstimatesByCrmQuoteKey } = await import("./books");
+    await expect(findZohoEstimatesByCrmQuoteKey("wanted")).rejects.toThrow("incomplete page");
+  });
+});
+
+
+describe("financial authentication recovery", () => {
+  it("refreshes credentials after a parsed 401 but does not automatically resend the invoice POST", async () => {
+    const connection = await import("./connection");
+    vi.mocked(connection.getZohoAccessContext).mockClear();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 57, message: "Invalid OAuth token" }, 401))
+      .mockResolvedValueOnce(envelope({ code: 0, invoice: { invoice_id: "invoice-after-explicit-retry" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoOrderInvoice, ZohoRequestRejectedError } = await import("./books");
+    const input = { customerId: "customer", orderId: "order", date: "2026-12-04", lines: [{ name: "Curtain", description: "", quantity: 1, rate: 10, discount: "0%" }] };
+    await expect(createZohoOrderInvoice(input)).rejects.toBeInstanceOf(ZohoRequestRejectedError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(connection.getZohoAccessContext).toHaveBeenCalledWith(true, true);
+    await expect(createZohoOrderInvoice(input)).resolves.toMatchObject({ invoice_id: "invoice-after-explicit-retry" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

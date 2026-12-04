@@ -203,6 +203,7 @@ export function RoomCard({
       photosDisabled={photosDisabled}
       onAddPendingPhotos={onAddPendingPhotos}
       onRemovePendingPhoto={onRemovePendingPhoto}
+      hideRoomPhotos
     >
       {fields.map((field, wIdx) => {
         const win = getValues(`rooms.${roomIndex}.windows.${wIdx}`);

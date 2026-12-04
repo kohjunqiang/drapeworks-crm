@@ -51,6 +51,8 @@ type Props = {
   onAddPendingPhotos?: (files: File[]) => void;
   onRemovePendingPhoto?: (photoId: string) => void;
   labelPlaceholder?: string;
+  /** Hide the room photo block entirely (per-window photos replace it). */
+  hideRoomPhotos?: boolean;
   children: ReactNode;
 };
 
@@ -66,6 +68,7 @@ export function RoomShell({
   onAddPendingPhotos,
   onRemovePendingPhoto,
   labelPlaceholder = "e.g. Bedroom 1 (Nearest from Living)",
+  hideRoomPhotos = false,
   children,
 }: Props) {
   const { control, register } = useFormContext<RoomShellShape>();
@@ -107,70 +110,71 @@ export function RoomShell({
 
       <div className="space-y-3">{children}</div>
 
-      {mode === "edit" && roomId ? (
-        <div className="mt-4 pt-3 border-t border-slate-200">
-          <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-slate-600">
-              Reference photos for this room
-            </span>
-            <span className="text-slate-400">Saved automatically</span>
+      {!hideRoomPhotos &&
+        (mode === "edit" && roomId ? (
+          <div className="mt-4 pt-3 border-t border-slate-200">
+            <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-600">
+                Reference photos for this room
+              </span>
+              <span className="text-slate-400">Saved automatically</span>
+            </div>
+            <PhotoUploader roomId={roomId} photos={photos ?? []} />
+            {pendingPhotos.length > 0 &&
+              onAddPendingPhotos &&
+              onRemovePendingPhoto && (
+                <div className="mt-3 rounded border border-amber-200 bg-amber-50 p-3">
+                  <p className="mb-2 text-xs text-amber-800">
+                    These photos did not upload. Save changes to retry.
+                  </p>
+                  <PendingPhotoUploader
+                    photos={pendingPhotos}
+                    disabled={photosDisabled}
+                    onAdd={onAddPendingPhotos}
+                    onRemove={onRemovePendingPhoto}
+                  />
+                </div>
+              )}
           </div>
-          <PhotoUploader roomId={roomId} photos={photos ?? []} />
-          {pendingPhotos.length > 0 &&
-            onAddPendingPhotos &&
-            onRemovePendingPhoto && (
-              <div className="mt-3 rounded border border-amber-200 bg-amber-50 p-3">
-                <p className="mb-2 text-xs text-amber-800">
-                  These photos did not upload. Save changes to retry.
-                </p>
-                <PendingPhotoUploader
-                  photos={pendingPhotos}
-                  disabled={photosDisabled}
-                  onAdd={onAddPendingPhotos}
-                  onRemove={onRemovePendingPhoto}
-                />
+        ) : mode === "edit" || allowPendingPhotosOnCreate ? (
+          <div className="mt-4 pt-3 border-t border-slate-200">
+            <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-600">
+                Reference photos for this room
+              </span>
+              <span className="text-slate-400">Uploads with order</span>
+            </div>
+            {mode === "create" && (photos?.length ?? 0) > 0 && (
+              <div className="mb-3"><ReadOnlyPhotoGallery photos={photos ?? []} /></div>
+            )}
+            {mode === "create" && <p className="mb-2 text-xs text-slate-500">Choose photos now. They upload when you save this consultation. Keep this page open until then.</p>}
+            {onAddPendingPhotos && onRemovePendingPhoto ? (
+              <PendingPhotoUploader
+                photos={pendingPhotos}
+                disabled={photosDisabled}
+                onAdd={onAddPendingPhotos}
+                onRemove={onRemovePendingPhoto}
+              />
+            ) : (
+              <div className="rounded border-2 border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">
+                Save changes once to create this room. After that, photos save
+                automatically.
               </div>
             )}
-        </div>
-      ) : mode === "edit" || allowPendingPhotosOnCreate ? (
-        <div className="mt-4 pt-3 border-t border-slate-200">
-          <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-slate-600">
-              Reference photos for this room
-            </span>
-            <span className="text-slate-400">Uploads with order</span>
           </div>
-          {mode === "create" && (photos?.length ?? 0) > 0 && (
-            <div className="mb-3"><ReadOnlyPhotoGallery photos={photos ?? []} /></div>
-          )}
-          {mode === "create" && <p className="mb-2 text-xs text-slate-500">Choose photos now. They upload when you save this consultation. Keep this page open until then.</p>}
-          {onAddPendingPhotos && onRemovePendingPhoto ? (
-            <PendingPhotoUploader
-              photos={pendingPhotos}
-              disabled={photosDisabled}
-              onAdd={onAddPendingPhotos}
-              onRemove={onRemovePendingPhoto}
-            />
-          ) : (
-            <div className="rounded border-2 border-dashed border-slate-300 p-4 text-center text-xs text-slate-500">
-              Save changes once to create this room. After that, photos save
-              automatically.
+        ) : (photos?.length ?? 0) > 0 ? (
+          <div className="mt-4 border-t border-slate-200 pt-3">
+            <div className="mb-2 flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-600">
+                Reference photos for this room
+              </span>
+              <span className="text-slate-400">Copied with new order</span>
             </div>
-          )}
-        </div>
-      ) : (photos?.length ?? 0) > 0 ? (
-        <div className="mt-4 border-t border-slate-200 pt-3">
-          <div className="mb-2 flex items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-slate-600">
-              Reference photos for this room
-            </span>
-            <span className="text-slate-400">Copied with new order</span>
+            <ReadOnlyPhotoGallery photos={photos ?? []} />
           </div>
-          <ReadOnlyPhotoGallery photos={photos ?? []} />
-        </div>
-      ) : (
-        <PhotoPlaceholder />
-      )}
+        ) : (
+          <PhotoPlaceholder />
+        ))}
     </div>
   );
 }

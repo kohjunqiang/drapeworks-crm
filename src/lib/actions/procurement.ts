@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
-import { poFileName } from "@/lib/po/file-name";
+import { poContentSuffix, poFileName } from "@/lib/po/file-name";
 import { userMessage } from "@/lib/errors";
 import { buildPos } from "@/lib/po/build";
 import { loadPoInput } from "@/lib/po/load";
@@ -603,6 +603,7 @@ export async function getPoDownloadUrl(
       "manufacture_pos.storage_path as storage_path",
       "manufacture_pos.po_number as po_number",
       "manufacture_pos.category as category",
+      "manufacture_pos.order_id as order_id",
       "vendors.name as vendor_name",
       "customers.name as customer_name",
     ])
@@ -610,11 +611,26 @@ export async function getPoDownloadUrl(
     .executeTakeFirst();
   if (!row) throw new Error("That purchase order no longer exists.");
 
+  // The name's content suffix describes the WHOLE order — every window's
+  // day/night/blind flags, not just the subset this document's vendor or
+  // category happens to cover — so all of an order's POs sort together.
+  const windows = await db
+    .selectFrom("windows")
+    .innerJoin("rooms", "rooms.id", "windows.room_id")
+    .select([
+      "windows.day_curtain_type_id as day_curtain_type_id",
+      "windows.night_curtain_type_id as night_curtain_type_id",
+      "windows.blind_type_id as blind_type_id",
+    ])
+    .where("rooms.order_id", "=", row.order_id)
+    .execute();
+
   const fileName = poFileName(
     row.po_number,
     row.customer_name,
     row.category,
     row.vendor_name,
+    poContentSuffix(windows),
   );
 
   // Service-role for the same reason as the upload above: the bucket is

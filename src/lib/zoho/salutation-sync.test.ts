@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
     salutation_sync_error: string | null;
   },
   salutation: null as string | null,
+  customerName: null as string | null,
   // Serialization lives inside the mocked sql.execute — the same call site
   // as pg_advisory_xact_lock — so deleting the lock in production code both
   // removes the faked mutual exclusion AND fails the lock-call assertion.
@@ -78,7 +79,7 @@ const trx = {
       if (table === "customers") {
         // A SECOND statement evaluates a fresh snapshot — the title committed
         // by the time the row lock was finally held, not the pre-wait one.
-        return { salutation: state.salutation };
+        return { salutation: state.salutation, name: state.customerName };
       }
       return undefined;
     };
@@ -165,6 +166,7 @@ beforeEach(() => {
     salutation_sync_error: null,
   };
   state.salutation = "Mr";
+  state.customerName = "Jia Jun";
   state.queue = Promise.resolve();
   state.lockCalls = [];
   state.failNextLock = false;
@@ -197,6 +199,7 @@ describe("syncZohoSalutation", () => {
     expect(state.remote).toHaveBeenCalledWith({
       contactId: "zoho-1",
       salutation: "Mr",
+      name: "Jia Jun",
     });
     expect(state.link).toMatchObject({
       pending_salutation: null,
@@ -251,6 +254,7 @@ describe("syncZohoSalutation", () => {
     expect(state.remote.mock.calls[1]?.[0]).toMatchObject({
       contactId: "zoho-1",
       salutation: "Dr",
+      name: "Jia Jun",
     });
     // Serialization came from the advisory lock itself — one acquire per
     // sync, keyed on the customer id.
@@ -293,6 +297,7 @@ describe("syncZohoSalutation", () => {
     expect(state.remote).toHaveBeenCalledWith({
       contactId: "zoho-1",
       salutation: "Dr",
+      name: "Jia Jun",
     });
     // And the marker is cleared only because "Dr" was actually pushed —
     // cleared-as-processed, never clobbered-and-lost.
@@ -321,11 +326,30 @@ describe("syncZohoSalutation", () => {
     expect(state.remote).toHaveBeenCalledWith({
       contactId: "zoho-1",
       salutation: "Mr",
+      name: "Jia Jun",
     });
     expect(state.link).toMatchObject({
       zoho_contact_id: "zoho-new",
       pending_salutation: null,
       salutation_sync_error: null,
+    });
+  });
+
+  it("leaves the marker parked when there is no base name to derive a display name from", async () => {
+    // The Display Name is always title + CRM base name; a missing name means
+    // there is nothing safe to push — a blank write would erase Zoho's name.
+    state.customerName = null;
+    state.link = {
+      zoho_contact_id: "zoho-1",
+      pending_salutation: "Dr",
+      salutation_sync_error: "Zoho 500",
+    };
+
+    await expect(syncZohoSalutation("customer-1")).resolves.toBeUndefined();
+    expect(state.remote).not.toHaveBeenCalled();
+    expect(state.link).toMatchObject({
+      pending_salutation: "Dr",
+      salutation_sync_error: "Zoho 500",
     });
   });
 });
@@ -344,6 +368,7 @@ describe("retryZohoSalutation", () => {
     expect(state.remote).toHaveBeenCalledWith({
       contactId: "zoho-1",
       salutation: "Ms",
+      name: "Jia Jun",
     });
     expect(state.link).toMatchObject({
       pending_salutation: null,
@@ -414,6 +439,8 @@ describe("queueZohoSalutationSync", () => {
     expect(state.remote).toHaveBeenCalledWith({
       contactId: "zoho-1",
       salutation: "Dr",
+      name: "Jia Jun",
     });
   });
+
 });

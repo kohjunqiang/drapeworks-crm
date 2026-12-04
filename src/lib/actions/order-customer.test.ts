@@ -272,7 +272,9 @@ describe("resolveOrderCustomer", () => {
     expect(
       updateWrites.find((w) => w.table === "customer_zoho_links")?.values,
     ).toMatchObject({
-      pending_salutation: "Dr",
+      // The queued push carries the canonical spelling even when the caller
+      // hands the un-normalized variant through.
+      pending_salutation: "Dr.",
       salutation_sync_error: expect.any(String),
     });
     expect(result).toEqual({

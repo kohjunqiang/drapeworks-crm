@@ -10,7 +10,7 @@ import { updateZohoPrimaryContactSalutation } from "./books";
 // Visible while a push is queued but unconfirmed — including a title CLEAR,
 // where the desired value is null and "nothing pending" would otherwise look
 // identical to "done". The quotation workspace shows this text with a retry.
-export const QUEUED_MESSAGE = "Customer title update is queued for Zoho Books.";
+export const QUEUED_MESSAGE = "Customer title and display name update is queued for Zoho Books.";
 
 /**
  * Park a title push INSIDE the transaction that just wrote
@@ -39,8 +39,9 @@ export async function queueZohoSalutationSync(
 }
 
 /**
- * Push the CRM's current title to the linked Zoho contact's primary contact
- * person.
+ * Push the CRM's current title to the linked Zoho contact — the primary
+ * contact person's salutation AND the contact Display Name Zoho prints on
+ * quotations.
  *
  * Runs AFTER the order transaction commits — a Zoho outage must never cost a
  * CRM save, so this never throws. A per-customer advisory transaction lock
@@ -79,13 +80,18 @@ export async function syncZohoSalutation(customerId: string): Promise<void> {
 
       // Second statement, AFTER the row lock is held: READ COMMITTED gives
       // this select a fresh snapshot, so the title read here is the latest
-      // committed value at the moment we finally own the row.
+      // committed value at the moment we finally own the row. The customer's
+      // name rides along — Zoho's Display Name is derived from this stable
+      // CRM base, not from whatever title prefix Zoho currently carries.
       const customer = await trx
         .selectFrom("customers")
-        .select("salutation")
+        .select(["salutation", "name"])
         .where("id", "=", customerId)
         .executeTakeFirst();
-      const desired = customer?.salutation ?? null;
+      // Without a base name there is no display identity to converge on —
+      // leave the marker parked for a retry rather than blanking Zoho.
+      if (!customer?.name) return;
+      const desired = customer.salutation ?? null;
       const fencedUpdate = () =>
         trx
           .updateTable("customer_zoho_links")
@@ -105,6 +111,7 @@ export async function syncZohoSalutation(customerId: string): Promise<void> {
         await updateZohoPrimaryContactSalutation({
           contactId,
           salutation: desired,
+          name: customer.name,
         });
         await fencedUpdate()
           .set({ pending_salutation: null, salutation_sync_error: null })

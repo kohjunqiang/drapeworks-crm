@@ -1,6 +1,7 @@
 import "server-only";
 
 import { UserFacingError } from "@/lib/user-facing-error";
+import { parseZohoSalutation, zohoDisplayName } from "@/lib/salutation";
 
 import { getZohoAccessContext, getZohoConnectionSummary } from "./connection";
 import { ZohoEstimateConversionRejectedError } from "./conversion-error";
@@ -233,12 +234,17 @@ export async function createZohoContact(input: { name: string; salutation?: stri
   const email = input.email?.trim();
   const mobile = input.mobile?.trim();
   const address = input.address?.trim();
-  const salutation = input.salutation?.trim();
+  // Standard titles go out in their canonical spelling ("Mr."); custom titles
+  // are free text in Zoho and are sent verbatim. A title over Zoho's
+  // 25-character limit is a validation failure — it must surface before the
+  // POST, not behind the misleading "creation was uncertain" wrapper.
+  const salutation = parseZohoSalutation(input.salutation);
   // Zoho derives a contact's email/phone fields from its primary contact
   // person — top-level email/mobile keys are silently dropped — and defaults
   // the subtype to business, so both must be sent explicitly. Estimates take
   // Bill To / Ship To from the contact's billing/shipping address, so the
-  // order's site address is sent verbatim on both.
+  // order's site address is sent verbatim on both. The Display Name carries
+  // the title exactly once, ahead of the CRM base name.
   const person = {
     first_name: input.name,
     ...(salutation ? { salutation } : {}),
@@ -249,7 +255,7 @@ export async function createZohoContact(input: { name: string; salutation?: stri
   const json = await request<ZohoEnvelope & { contact?: ZohoContact }>("/contacts", {
     method: "POST",
     body: JSON.stringify({
-      contact_name: input.name,
+      contact_name: zohoDisplayName(salutation, input.name),
       contact_type: "customer",
       customer_sub_type: "individual",
       contact_persons: [person],
@@ -260,16 +266,29 @@ export async function createZohoContact(input: { name: string; salutation?: stri
   return json.contact;
 }
 
-const CONTACTS_UPDATE_SCOPE_MESSAGE = "Zoho Books needs permission to update customers. The title was saved in the CRM but not sent to Zoho. To fix: an admin opens Integrations in the top menu, clicks Reconnect Zoho Books, signs in to Zoho and clicks Accept, then retries the sync.";
+const CONTACTS_UPDATE_SCOPE_MESSAGE = "Zoho Books needs permission to update customers. The CRM record is saved but the title and display name were not sent to Zoho. To fix: an admin opens Integrations in the top menu, clicks Reconnect Zoho Books, signs in to Zoho and clicks Accept, then retries the sync.";
 
 /**
- * Push a title change onto the linked customer's PRIMARY contact person.
+ * Push a title change onto the linked customer — BOTH the primary contact
+ * person's salutation and the contact's Display Name, which is what Zoho
+ * prints on quotations.
+ *
+ * `input.name` is the CRM's stable base identity (customers.name), so the
+ * desired Display Name is always `title + base name` — retried pushes derive
+ * the same target and converge instead of accumulating prefixes.
  *
  * Fetch-before-update: Zoho replaces the person wholesale, so the stored
  * record is re-read and merged — first/last name, email and every other field
- * the CRM does not own ride through untouched. Clearing the title sends "".
+ * the CRM does not own ride through untouched. Clearing the title sends ""
+ * and drops the prefix from the Display Name. A partial failure throws so the
+ * caller keeps the retry marker; the contact write is skipped only when the
+ * stored Display Name already matches.
  */
-export async function updateZohoPrimaryContactSalutation(input: { contactId: string; salutation: string | null }): Promise<void> {
+export async function updateZohoPrimaryContactSalutation(input: { contactId: string; salutation: string | null; name: string }): Promise<void> {
+  // Validate before the token context and the contact read — an over-cap
+  // title must fail before ANY network call, with the same message create
+  // uses.
+  const salutation = parseZohoSalutation(input.salutation);
   const context = await getZohoAccessContext(true, true);
   requireScope(context, "ZohoBooks.contacts.UPDATE", CONTACTS_UPDATE_SCOPE_MESSAGE);
   const contact = await getZohoContact(input.contactId);
@@ -301,12 +320,31 @@ export async function updateZohoPrimaryContactSalutation(input: { contactId: str
         ...primary,
         contact_id: input.contactId,
         first_name: primary.first_name ?? contact.contact_name,
-        salutation: input.salutation?.trim() ?? "",
+        salutation: salutation ?? "",
       }),
     },
   );
   if (!json.contact_person) {
     throw new Error("Zoho Books did not return the updated contact person");
+  }
+
+  // Second write: the contact-level Display Name is what quotations print.
+  // It always derives from the CRM base name plus the canonical title, so a
+  // retry after a half-finished sync lands on the same target — never a
+  // doubled prefix. PUT /contacts/{id} updates only the supplied fields; the
+  // contact's other attributes and every contact person are untouched.
+  const displayName = zohoDisplayName(salutation, input.name);
+  if (displayName && displayName !== contact.contact_name) {
+    const updated = await request<ZohoEnvelope & { contact?: ZohoContact }>(
+      `/contacts/${encodeURIComponent(input.contactId)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ contact_name: displayName }),
+      },
+    );
+    if (!updated.contact) {
+      throw new Error("Zoho Books did not return the updated customer");
+    }
   }
 }
 

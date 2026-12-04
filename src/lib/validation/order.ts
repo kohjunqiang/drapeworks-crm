@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { CURTAIN_HEIGHT_PREFERENCES } from "@/lib/curtain-height-preference";
 import { canonicalizePhone } from "@/lib/phone";
+import { salutationSchema } from "@/lib/salutation";
 
 const ROOM_TYPES = [
   "Living Room",
@@ -261,11 +262,8 @@ const customerPhone = z
 export const customerSchema = z.object({
   // Optional title, separate from the name and never guessed. Capped at 25 —
   // the Zoho Books salutation limit — so any stored value can be pushed.
-  salutation: z
-    .string()
-    .trim()
-    .max(25, "Title must be 25 characters or fewer")
-    .optional(),
+  // Standard variants normalize to one spelling (lib/salutation.ts).
+  salutation: salutationSchema,
   name: z.string().min(1, "Required").max(200),
   mobile: customerPhone,
   email: z
@@ -389,7 +387,7 @@ export const orderCreateSchema = z.object({
 // consultation without filling every field. Only customer.name is required;
 // mobile and other strict checks are dropped; rooms can be empty.
 const customerDraftSchema = z.object({
-  salutation: z.string().trim().max(25).optional(),
+  salutation: salutationSchema,
   name: z.string().min(1, "Customer name is required").max(200),
   // Draft mobile is relaxed like the lead paths: canonicalised when readable
   // as a number, kept verbatim otherwise, blank stays "".

@@ -384,15 +384,57 @@ describe("createZohoContact", () => {
     }
   });
 
-  it("carries the customer's salutation onto the primary contact person", async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 0, contact: { contact_id: "c-1", contact_name: "Jia Jun" } }));
+  it("carries the customer's canonical title onto the primary person and the display name", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 0, contact: { contact_id: "c-1", contact_name: "Mrs. Jia Jun" } }));
     vi.stubGlobal("fetch", fetchMock);
     const { createZohoContact } = await import("./books");
 
     await createZohoContact({ name: "Jia Jun", salutation: "Mrs", email: null, mobile: "91234567", address: null });
 
     const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body.contact_persons).toEqual([{ first_name: "Jia Jun", salutation: "Mrs", mobile: "91234567", is_primary_contact: true }]);
+    expect(body.contact_persons).toEqual([{ first_name: "Jia Jun", salutation: "Mrs.", mobile: "91234567", is_primary_contact: true }]);
+    expect(body.contact_name).toBe("Mrs. Jia Jun");
+  });
+
+  it("sends a custom title verbatim and keeps the base name free of a doubled prefix", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, contact: { contact_id: "c-1", contact_name: "Mdm Siti" } }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact: { contact_id: "c-2", contact_name: "Mr. Mr Tan" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoContact } = await import("./books");
+
+    await createZohoContact({ name: "Siti", salutation: "Mdm", email: null, mobile: null, address: null });
+    // A CRM name that already carries an equivalent title is canonicalized,
+    // not double-prefixed.
+    await createZohoContact({ name: "Mr Tan", salutation: "Mr", email: null, mobile: null, address: null });
+
+    const first = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(first.contact_name).toBe("Mdm Siti");
+    expect(first.contact_persons[0]).toMatchObject({ first_name: "Siti", salutation: "Mdm" });
+    const second = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
+    expect(second.contact_name).toBe("Mr. Tan");
+    expect(second.contact_persons[0]).toMatchObject({ first_name: "Mr Tan", salutation: "Mr." });
+  });
+
+  it("rejects an over-long title before any network call — not behind the uncertain-create wrapper", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoContact } = await import("./books");
+
+    await expect(createZohoContact({ name: "Jia Jun", salutation: "x".repeat(26), email: null, mobile: null, address: null }))
+      .rejects.toThrow("Zoho allows 25");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends a 25-character custom title verbatim — the cap is not a shave", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 0, contact: { contact_id: "c-1" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoContact } = await import("./books");
+
+    await createZohoContact({ name: "Ahmad", salutation: "Y".repeat(25), email: null, mobile: null, address: null });
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.contact_persons[0].salutation).toBe("Y".repeat(25));
   });
 
   it("omits the salutation key when no title was chosen", async () => {
@@ -448,15 +490,16 @@ describe("updateZohoPrimaryContactSalutation", () => {
     } as unknown as Awaited<ReturnType<typeof connection.getZohoAccessContext>>);
   };
 
-  it("re-reads the contact and merges the stored primary person into the PUT", async () => {
+  it("re-reads the contact, merges the stored primary person into the PUT, then titles the display name", async () => {
     await withContactsScope();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(envelope({ code: 0, contact: CONTACT }))
-      .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-1" } }));
+      .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-1" } }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact: { ...CONTACT, contact_name: "Dr. Jia Jun" } }));
     vi.stubGlobal("fetch", fetchMock);
     const { updateZohoPrimaryContactSalutation } = await import("./books");
 
-    await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Dr" });
+    await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Dr", name: "Jia Jun" });
 
     // Documented endpoint: PUT /contacts/contactpersons/{contact_person_id},
     // with contact_id + first_name required and every stored field preserved.
@@ -471,22 +514,96 @@ describe("updateZohoPrimaryContactSalutation", () => {
       last_name: "Tan",
       email: "jia@example.com",
       mobile: "91234567",
-      salutation: "Dr",
+      salutation: "Dr.",
     });
+    // Second write: the contact-level display name carries the title once.
+    expect(String(fetchMock.mock.calls[2]?.[0])).toContain("/contacts/c-1");
+    expect(String(fetchMock.mock.calls[2]?.[0])).not.toContain("contactpersons");
+    expect(fetchMock.mock.calls[2]?.[1]).toMatchObject({ method: "PUT" });
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({ contact_name: "Dr. Jia Jun" });
   });
 
-  it("clears the title with an empty string, not by dropping the key", async () => {
+  it("derives the display name from the CRM base name — never accumulating Zoho's old prefix", async () => {
     await withContactsScope();
+    // Zoho currently holds a doubled prefix from an earlier partial sync.
+    const contact = { ...CONTACT, contact_name: "Mrs. Mrs. Jia Jun" };
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(envelope({ code: 0, contact: CONTACT }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-1" } }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact: { ...CONTACT, contact_name: "Mr. Jia Jun" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { updateZohoPrimaryContactSalutation } = await import("./books");
+
+    await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr", name: "Jia Jun" });
+
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({ contact_name: "Mr. Jia Jun" });
+  });
+
+  it("does not damage a real name that merely starts with the title's letters", async () => {
+    await withContactsScope();
+    const contact = {
+      ...CONTACT,
+      contact_name: "Mrinal Sharma",
+      contact_persons: [{ contact_person_id: "p-1", first_name: "Mrinal", last_name: "Sharma", is_primary_contact: true }],
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, contact }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-1" } }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact: { ...contact, contact_name: "Mr. Mrinal Sharma" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { updateZohoPrimaryContactSalutation } = await import("./books");
+
+    await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr", name: "Mrinal Sharma" });
+
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).first_name).toBe("Mrinal");
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({ contact_name: "Mr. Mrinal Sharma" });
+  });
+
+  it("skips the display-name write when Zoho already shows the target", async () => {
+    await withContactsScope();
+    const contact = { ...CONTACT, contact_name: "Dr. Jia Jun" };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, contact }))
       .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-1" } }));
     vi.stubGlobal("fetch", fetchMock);
     const { updateZohoPrimaryContactSalutation } = await import("./books");
 
-    await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: null });
+    await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Dr", name: "Jia Jun" });
+
+    // The person PUT still runs — the display name alone is skipped.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/contacts/contactpersons/p-1");
+  });
+
+  it("stays failed after the person write when that write fails — the retry converges later", async () => {
+    await withContactsScope();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, contact: CONTACT }))
+      .mockResolvedValueOnce(envelope({ code: 4, message: "person update failed" }, 400));
+    vi.stubGlobal("fetch", fetchMock);
+    const { updateZohoPrimaryContactSalutation } = await import("./books");
+
+    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Dr", name: "Jia Jun" }))
+      .rejects.toThrow("person update failed");
+    // No display-name PUT was attempted on top of the failed person write.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the title with an empty string and restores the bare display name", async () => {
+    await withContactsScope();
+    const contact = { ...CONTACT, contact_name: "Dr. Jia Jun" };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, contact }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-1" } }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact: CONTACT }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { updateZohoPrimaryContactSalutation } = await import("./books");
+
+    await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: null, name: "Jia Jun" });
 
     const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body));
     expect(body.salutation).toBe("");
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({ contact_name: "Jia Jun" });
   });
 
   it("falls back to primary_contact_id when no person is flagged", async () => {
@@ -498,13 +615,15 @@ describe("updateZohoPrimaryContactSalutation", () => {
     };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(envelope({ code: 0, contact }))
-      .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-2" } }));
+      .mockResolvedValueOnce(envelope({ code: 0, contact_person: { contact_person_id: "p-2" } }))
+      .mockResolvedValueOnce(envelope({ code: 0, contact: { ...contact, contact_name: "Mr. Jia Jun" } }));
     vi.stubGlobal("fetch", fetchMock);
     const { updateZohoPrimaryContactSalutation } = await import("./books");
 
-    await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr" });
+    await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr", name: "Jia Jun" });
 
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/contacts/contactpersons/p-2");
+    expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({ contact_name: "Mr. Jia Jun" });
   });
 
   it("refuses to guess when no primary can be identified — a retryable failure, not an arbitrary edit", async () => {
@@ -517,7 +636,7 @@ describe("updateZohoPrimaryContactSalutation", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { updateZohoPrimaryContactSalutation } = await import("./books");
 
-    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr" }))
+    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr", name: "Jia Jun" }))
       .rejects.toThrow("no identifiable primary contact person");
     // The fetch happened once (the read); no PUT was issued.
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -533,16 +652,29 @@ describe("updateZohoPrimaryContactSalutation", () => {
     vi.stubGlobal("fetch", fetchMock);
     const { updateZohoPrimaryContactSalutation } = await import("./books");
 
-    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr" }))
+    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr", name: "Jia Jun" }))
       .rejects.toThrow("more than one primary contact person");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects an over-long title before the token context AND before any fetch", async () => {
+    const connection = await import("./connection");
+    vi.mocked(connection.getZohoAccessContext).mockClear();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { updateZohoPrimaryContactSalutation } = await import("./books");
+
+    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "x".repeat(26), name: "Jia Jun" }))
+      .rejects.toThrow("Zoho allows 25");
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(connection.getZohoAccessContext).not.toHaveBeenCalled();
   });
 
   it("blocks the write before any Zoho call when contact-update consent is missing", async () => {
     vi.stubGlobal("fetch", vi.fn());
     const { updateZohoPrimaryContactSalutation } = await import("./books");
 
-    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr" }))
+    await expect(updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Mr", name: "Jia Jun" }))
       .rejects.toThrow("Zoho Books needs permission to update customers");
     expect(fetch).not.toHaveBeenCalled();
   });

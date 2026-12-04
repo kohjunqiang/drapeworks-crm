@@ -4,6 +4,7 @@ import type { Transaction } from "kysely";
 
 import type { DB } from "@/lib/db/schema";
 import { ATTEND_APPOINTMENT_STAGE } from "@/lib/leads/funnel-types";
+import { normalizeSalutation } from "@/lib/salutation";
 import { queueZohoSalutationSync } from "@/lib/zoho/salutation-sync";
 
 export type ResolvedOrderCustomer = {
@@ -226,6 +227,11 @@ export async function resolveOrderCustomer(
     throw new Error("This customer is no longer available");
   }
 
+  // The schema normalizes the title already; normalize again here so the
+  // customer row and the queued Zoho push carry the canonical spelling even
+  // if a caller bypasses the schema.
+  const salutation = normalizeSalutation(customer.salutation);
+
   const existingCustomerId = journeyCustomerId ?? selectedCustomer?.id;
   if (!existingCustomerId) {
     const inserted = await trx
@@ -234,7 +240,7 @@ export async function resolveOrderCustomer(
         name: customer.name,
         mobile: customer.mobile,
         email: customer.email ?? null,
-        salutation: customer.salutation?.trim() || null,
+        salutation,
         created_by: userId,
       })
       .returning("id")
@@ -248,7 +254,7 @@ export async function resolveOrderCustomer(
     }
     // A brand-new customer has no link row, so this is a no-op — kept for the
     // symmetric contract that every title save queues its durable retry.
-    await queueZohoSalutationSync(trx, inserted.id, customer.salutation?.trim() || null);
+    await queueZohoSalutationSync(trx, inserted.id, salutation);
     return {
       customerId: inserted.id,
       appointmentId: appointment?.id ?? null,
@@ -263,14 +269,14 @@ export async function resolveOrderCustomer(
       // Drafts may leave mobile blank; do not erase the booked number.
       ...(customer.mobile.trim().length > 0 ? { mobile: customer.mobile } : {}),
       email: customer.email ?? null,
-      salutation: customer.salutation?.trim() || null,
+      salutation,
     })
     .where("id", "=", existingCustomerId)
     .execute();
 
   // Durable retry marker, committed WITH the title save: a post-commit sync
   // that never runs leaves the row queued for retry instead of looking synced.
-  await queueZohoSalutationSync(trx, existingCustomerId, customer.salutation?.trim() || null);
+  await queueZohoSalutationSync(trx, existingCustomerId, salutation);
 
   return {
     customerId: existingCustomerId,

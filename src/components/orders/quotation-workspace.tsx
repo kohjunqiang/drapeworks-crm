@@ -29,6 +29,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { DEFAULT_QUOTATION_TERMS, defaultCustomerMessage, isGeneratedCustomerMessage, parseRateDraftCents, quotationTotalCents } from "@/lib/quotations/model";
+import { optionsAfterCustomerLink, resolveLinkedCustomer, type ZohoLinkedIdentity } from "@/lib/quotations/customer-link";
 import type { QuotationLineInput } from "@/lib/validation/quotation";
 
 type Quote = {
@@ -47,7 +48,7 @@ type Props = {
   quote: Quote | null; history: Array<{ id: string; revision: number; estimateNumber: string | null; sentAt: string | null; supersededAt: string | null; totalCents: number; hasPdf: boolean }>;
   versions: Array<{ id: string; version: number; totalCents: number; createdAt: string; hasPdf: boolean }>;
   linkedContactId: string | null; canManage: boolean; canReviewZoho: boolean; canConfirmDeposit: boolean; canRepairDeposit: boolean; configured: boolean;
-  /** A customer title that has not reached Zoho yet, with the last failure. */
+  /** A customer title whose Zoho push is not yet confirmed, with the last failure. */
   pendingSalutation?: string | null; salutationSyncError?: string | null;
   quotationStageComplete: boolean; currentOrderStatus: string;
 };
@@ -137,18 +138,52 @@ export function QuotationWorkspace(props: Props) {
   const [matchingOpen, setMatchingOpen] = useState(!props.linkedContactId);
   const [customerQuery, setCustomerQuery] = useState("");
   const [customerMatches, setCustomerMatches] = useState<Options["candidates"] | null>(null);
+  // The linked identity confirmed in-session. It lands immediately — before
+  // the options re-read — so the summary and the dependent quote controls
+  // reflect the link even while Zoho enrichment is still loading.
+  const [linked, setLinked] = useState<ZohoLinkedIdentity | null>(null);
+  const [optionsFailed, setOptionsFailed] = useState(false);
+  const optionsSeq = useRef(0);
+  const confirmedRef = useRef<HTMLDivElement | null>(null);
   const total = useMemo(() => quotationTotalCents(lines), [lines]);
   const generatedMessage = defaultCustomerMessage({ customerName: props.customerName, displayId: props.quote?.estimateNumber ?? props.displayId, totalCents: total, expiryDate: expiryDate || null });
   const displayedMessage = messageCustomized ? message : generatedMessage;
   const messageStale = messageCustomized && message !== generatedMessage;
 
-  useEffect(() => {
+  const loadOptions = useCallback(async () => {
     if (!props.configured) return;
-    start(async () => {
-      try { setOptions(unwrap(await getZohoQuotationOptionsUi(props.orderId))); }
-      catch (error) { toast.error(error instanceof Error ? error.message : "Could not load Zoho Books"); }
-    });
+    const sequence = ++optionsSeq.current;
+    try {
+      const data = unwrap(await getZohoQuotationOptionsUi(props.orderId));
+      // A response started before a newer load — or before a link confirm —
+      // is stale and must never overwrite the current state.
+      if (sequence !== optionsSeq.current) return;
+      setOptions(data);
+      if (data.linkedContact) setLinked(data.linkedContact);
+      setOptionsFailed(false);
+    } catch (error) {
+      if (sequence !== optionsSeq.current) return;
+      setOptionsFailed(true);
+      toast.error(error instanceof Error ? error.message : "Could not load Zoho Books");
+    }
   }, [props.configured, props.orderId]);
+
+  useEffect(() => { start(async () => { await loadOptions(); }); }, [loadOptions]);
+
+  // Shared success path for confirm-match and create-and-confirm: the
+  // authoritative identity returned by the action drives the UI immediately,
+  // matching closes and a guarded re-read enriches it. The returned identity
+  // survives an enrichment failure — Retry re-reads, it never re-POSTs.
+  function onZohoCustomerLinked(identity: ZohoLinkedIdentity) {
+    optionsSeq.current += 1; // discard any in-flight options read — it predates the link
+    setLinked(identity);
+    setOptions((current) => optionsAfterCustomerLink(current, identity));
+    setMatchingOpen(false);
+    setCustomerQuery("");
+    setCustomerMatches(null);
+    setTimeout(() => confirmedRef.current?.focus(), 0);
+    start(async () => { await loadOptions(); });
+  }
 
   function mutateLine(index: number, patch: Partial<QuotationLineInput>) {
     setLines((current) => current.map((line, i) => i === index ? { ...line, ...patch } : line)); setDirty(true);
@@ -219,6 +254,11 @@ export function QuotationWorkspace(props: Props) {
     }, choice === "adopt" ? "Zoho details applied to this quotation" : "Zoho quotation updated from the CRM", true);
   }
 
+  // The session-confirmed identity wins over the initial prop and a stale
+  // options read; the options re-read enriches it in place.
+  const { id: linkedContactId, contact: linkedContact } = resolveLinkedCustomer({
+    options, sessionLinked: linked, propLinkedContactId: props.linkedContactId,
+  });
   const sent = props.quote?.status === "sent";
   const previouslySent = Boolean(props.quote?.sentAt);
   const synced = (props.quote?.status === "zoho_draft" || sent) && !dirty;
@@ -246,22 +286,39 @@ export function QuotationWorkspace(props: Props) {
       {!invoiced && !checkingZoho && quoteCheck?.identical && <p className="mt-3 text-sm text-emerald-700">The saved quotation matches Zoho.</p>}
       <div className="mt-5 border-t pt-5">
         <h3 className="text-sm font-semibold text-slate-900">Zoho customer</h3>
-        {(props.linkedContactId || options?.linkedContactId) && !matchingOpen ? <div className="mt-2 text-sm text-emerald-700">Confirmed Zoho customer{options?.linkedContact ? <><strong> · {options.linkedContact.name}</strong><div className="text-xs text-slate-500">{[options.linkedContact.phone, options.linkedContact.email].filter(Boolean).join(" · ") || options.linkedContact.id}</div></> : <> · {props.linkedContactId ?? options?.linkedContactId}</>}{props.canManage && !props.quote?.estimateNumber && <Button className="ml-2 h-11" variant="outline" onClick={() => setMatchingOpen(true)}>Change Zoho customer</Button>}</div> : (
+        {linkedContactId && !matchingOpen ? <div ref={confirmedRef} tabIndex={-1} role="status" className="mt-2 text-sm text-emerald-700">Confirmed Zoho customer{linkedContact ? <><strong> · {linkedContact.name}</strong><div className="text-xs text-slate-500">{[linkedContact.phone, linkedContact.email].filter(Boolean).join(" · ") || linkedContact.id}</div></> : <> · {linkedContactId}</>}{props.canManage && !props.quote?.estimateNumber && <Button className="ml-2 h-11" variant="outline" onClick={() => setMatchingOpen(true)}>Change Zoho customer</Button>}{optionsFailed && <Button className="ml-2 h-11" variant="outline" disabled={pending} onClick={() => start(async () => { await loadOptions(); })}>Reload Zoho details</Button>}</div> : (
           <div className="mt-3 space-y-2">
             <p className="text-xs text-slate-500">Choose deliberately—customer names and phone numbers are not unique in Zoho.</p>
             <div className="flex gap-2"><Input className="h-11" placeholder="Search name, mobile or email" value={customerQuery} onChange={(e) => setCustomerQuery(e.target.value)} /><Button className="h-11" variant="outline" disabled={pending || customerQuery.trim().length < 2} onClick={() => start(async () => { try { setCustomerMatches(unwrap(await searchZohoCustomersUi(props.orderId, customerQuery))); } catch (error) { toast.error(error instanceof Error ? error.message : "Search failed"); } })}>Search</Button></div>
-            {(customerMatches ?? options?.candidates ?? []).map((candidate) => <div key={candidate.id} className="flex flex-col gap-2 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between"><div className="text-sm"><strong>{candidate.name}</strong><div className="text-xs text-slate-500">{[candidate.company, candidate.phone, candidate.email].filter(Boolean).join(" · ") || "No contact details"}</div></div>{props.canManage && <Button className="h-11" variant="outline" disabled={pending} onClick={() => run(async () => { unwrap(await confirmZohoCustomerUi({ orderId: props.orderId, zohoContactId: candidate.id })); setMatchingOpen(false); }, "Zoho customer confirmed")}>Confirm match</Button>}</div>)}
+            {(customerMatches ?? options?.candidates ?? []).map((candidate) => <div key={candidate.id} className="flex flex-col gap-2 rounded-md border p-3 sm:flex-row sm:items-center sm:justify-between"><div className="text-sm"><strong>{candidate.name}</strong><div className="text-xs text-slate-500">{[candidate.company, candidate.phone, candidate.email].filter(Boolean).join(" · ") || "No contact details"}</div></div>{props.canManage && <Button className="h-11" variant="outline" disabled={pending} onClick={() => run(async () => { onZohoCustomerLinked(unwrap(await confirmZohoCustomerUi({ orderId: props.orderId, zohoContactId: candidate.id }))); }, "Zoho customer confirmed")}>Confirm match</Button>}</div>)}
             {customerMatches?.length === 0 && <p className="rounded border border-slate-200 p-3 text-sm text-slate-500">No matching Zoho customers found. Try a mobile number, email, or another spelling.</p>}
-            {props.canManage && <Button className="h-11" variant="outline" disabled={pending || !options} onClick={() => { if (window.confirm(`Create a new Zoho customer for ${props.customerName}? Check the matches above first to avoid duplicates.`)) run(async () => unwrap(await createAndConfirmZohoCustomerUi(props.orderId)), "Zoho customer created and linked"); }}>Create new Zoho customer</Button>}
+            {props.canManage && <Button className="h-11" variant="outline" disabled={pending || !options} onClick={() => { if (window.confirm(`Create a new Zoho customer for ${props.customerName}? Check the matches above first to avoid duplicates.`)) run(async () => { onZohoCustomerLinked(unwrap(await createAndConfirmZohoCustomerUi(props.orderId))); }, "Zoho customer created and linked"); }}>Create new Zoho customer</Button>}
+            {optionsFailed && <Button className="h-11" variant="outline" disabled={pending} onClick={() => start(async () => { await loadOptions(); })}>Reload Zoho details</Button>}
           </div>
         )}
         {(() => {
-          const pendingTitle = options?.pendingSalutation ?? props.pendingSalutation ?? null;
-          const syncError = options?.salutationSyncError ?? props.salutationSyncError ?? null;
+          // Once options have loaded they are authoritative for the link
+          // fields — a loaded null means the marker cleared and must NOT fall
+          // back to a stale SSR prop.
+          const pendingTitle = options ? (options.pendingSalutation ?? null) : (props.pendingSalutation ?? null);
+          const syncError = options ? (options.salutationSyncError ?? null) : (props.salutationSyncError ?? null);
           if (pendingTitle === null && !syncError) return null;
           return <div className="mt-2 flex flex-col gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 sm:flex-row sm:items-center sm:justify-between">
-            <span>Customer title{pendingTitle ? ` “${pendingTitle}”` : ""} has not reached Zoho{syncError ? ` — ${syncError}` : ""}. The CRM record is saved; retry pushes it to the primary contact.</span>
-            {props.canManage && <Button className="h-11" variant="outline" disabled={pending} onClick={() => run(async () => unwrap(await retrySalutationSyncUi(props.orderId)), "Customer title synced to Zoho", true)}>Retry</Button>}
+            <span>Zoho customer details are awaiting confirmation{pendingTitle ? ` — title “${pendingTitle}”` : ""}{syncError ? ` — ${syncError}` : ""}. The CRM record is saved; the title and display name are not yet confirmed in Zoho, and retry pushes both.</span>
+            {props.canManage && <Button className="h-11" variant="outline" disabled={pending} onClick={() => start(async () => {
+              // The retry never saves the quote — dirty line edits stay
+              // dirty. The guarded re-read ALWAYS refreshes the banner from
+              // the link row — success clears it, a still-parked sync keeps
+              // showing the real error.
+              try {
+                unwrap(await retrySalutationSyncUi(props.orderId));
+                toast.success("Customer title and display name synced to Zoho");
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Something went wrong");
+              }
+              await loadOptions();
+              router.refresh();
+            })}>Retry</Button>}
           </div>;
         })()}
       </div>
@@ -298,8 +355,8 @@ export function QuotationWorkspace(props: Props) {
 
       <FormActionBar className="-mx-4 mt-5 flex flex-col gap-2 border-t bg-white px-4 py-3 sm:-mx-6 sm:flex-row sm:flex-wrap sm:px-6">
         {props.canManage && !processing && !invoiced && !checkingZoho && <Button className="h-11" variant="outline" disabled={pending} onClick={() => run(save, "Local quotation saved", true)}>Save draft</Button>}
-        {props.canManage && props.quote && !props.quote.hasZohoEstimate && (!sent || dirty) && !processing && !invoiced && props.quote.status !== "conflict" && <Button className="h-11" disabled={pending || !props.configured || !(props.linkedContactId || options?.linkedContactId)} onClick={() => run(async () => { if (dirty) await save(); unwrap(await syncQuotationUi(props.quote!.id)); }, previouslySent ? "Zoho quotation updated" : synced ? "Zoho draft refreshed" : "Zoho draft created", true)}>{pending ? <RefreshCw className="animate-spin" /> : <ExternalLink />} {previouslySent ? "Update Zoho & refresh PDF" : props.quote.estimateNumber ? "Update Zoho draft & refresh PDF" : "Create Zoho draft & preview"}</Button>}
-        {props.canManage && props.quote && !props.quote.hasZohoEstimate && !sent && !previouslySent && !processing && !invoiced && <Button className="h-11" variant="outline" disabled={pending || !props.configured || !(props.linkedContactId || options?.linkedContactId)} onClick={() => setImportOpen(true)}>Use existing Zoho quote</Button>}
+        {props.canManage && props.quote && !props.quote.hasZohoEstimate && (!sent || dirty) && !processing && !invoiced && props.quote.status !== "conflict" && <Button className="h-11" disabled={pending || !props.configured || !linkedContactId} onClick={() => run(async () => { if (dirty) await save(); unwrap(await syncQuotationUi(props.quote!.id)); }, previouslySent ? "Zoho quotation updated" : synced ? "Zoho draft refreshed" : "Zoho draft created", true)}>{pending ? <RefreshCw className="animate-spin" /> : <ExternalLink />} {previouslySent ? "Update Zoho & refresh PDF" : props.quote.estimateNumber ? "Update Zoho draft & refresh PDF" : "Create Zoho draft & preview"}</Button>}
+        {props.canManage && props.quote && !props.quote.hasZohoEstimate && !sent && !previouslySent && !processing && !invoiced && <Button className="h-11" variant="outline" disabled={pending || !props.configured || !linkedContactId} onClick={() => setImportOpen(true)}>Use existing Zoho quote</Button>}
         {!invoiced && props.quote?.hasPdf && !dirty && synced && <><Button className="h-11" variant="outline" onClick={() => openPdf(false)}><ExternalLink /> Preview official quotation</Button><Button aria-label="Download official quotation" className="h-11 w-11" variant="outline" onClick={() => openPdf(true)}><Download /></Button><Button aria-label="Share official quotation" className="h-11 w-11" variant="outline" onClick={sharePdf}><Share2 /></Button></>}
         {props.canManage && !invoiced && !checkingZoho && (!quoteCheck || quoteCheck.identical) && props.quote?.status === "zoho_draft" && !dirty && !previouslySent && <Button className="h-11" onClick={() => setSendOpen(true)}>Confirm quotation sent</Button>}
         {props.canManage && props.quote?.status === "conflict" && !props.quote.hasZohoEstimate && <Button className="h-11" variant="destructive" onClick={() => run(async () => unwrap(await reconcileUncertainQuotationUi(props.quote!.id)), "Zoho checked for the interrupted quotation")}>Check Zoho before retrying creation</Button>}

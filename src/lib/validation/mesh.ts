@@ -15,6 +15,7 @@
 import { z } from "zod";
 
 import { canonicalizePhone } from "@/lib/phone";
+import { salutationSchema } from "@/lib/salutation";
 import {
   ROOM_TYPE_VALUES,
   customerSchema,
@@ -116,7 +117,7 @@ export const meshOrderCreateSchema = z.object({
 // required, rooms and panels may be empty.
 const customerDraftSchema = z.object({
   name: z.string().min(1, "Customer name is required").max(200),
-  salutation: z.string().trim().max(25).optional(),
+  salutation: salutationSchema,
   mobile: z
     .string()
     .max(30)

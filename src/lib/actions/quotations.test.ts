@@ -6,6 +6,9 @@ const mocks = vi.hoisted(() => ({
   loadCommercialSnapshot: vi.fn(),
   selectFrom: vi.fn(),
   updateTable: vi.fn(),
+  insertInto: vi.fn(),
+  getZohoContact: vi.fn(),
+  createZohoContact: vi.fn(),
   requireRole: vi.fn(),
   requireSession: vi.fn(),
   revalidatePath: vi.fn(),
@@ -40,11 +43,14 @@ vi.mock("@/lib/db/kysely", () => ({
     transaction: mocks.transaction,
     selectFrom: mocks.selectFrom,
     updateTable: mocks.updateTable,
+    insertInto: mocks.insertInto,
   },
 }));
 vi.mock("@/lib/supabase/admin", () => ({ adminClient: mocks.adminClient }));
 vi.mock("@/lib/zoho/books", () => ({
   getZohoEstimate: mocks.getZohoEstimate,
+  getZohoContact: mocks.getZohoContact,
+  createZohoContact: mocks.createZohoContact,
   getZohoBooksBinding: mocks.getZohoBooksBinding,
   findZohoEstimateByNumber: mocks.findZohoEstimateByNumber,
   findZohoInvoicesByNumber: mocks.findZohoInvoicesByNumber,
@@ -66,7 +72,7 @@ import { commercialFingerprint, normalizeCommercialInvoice } from "@/lib/quotati
 import { estimateSnapshotHash, zohoAdoptionFingerprint } from "@/lib/quotations/hash";
 import { QUOTATION_INVOICED_MESSAGE } from "@/lib/quotations/lifecycle";
 import { defaultCustomerMessage, toLegacyZohoEstimatePayload } from "@/lib/quotations/model";
-import { acknowledgeZohoConflict, adoptZohoQuotation, confirmQuotationSent, createQuotationRevision, ensureZohoInvoiceForOrder, ensureZohoInvoiceForOrderUi, importExistingZohoQuotation, overwriteZohoWithCrmQuotation, previewQuotationZohoDiff, saveQuotation, saveQuotationUi, syncQuotation, syncQuotationUi } from "./quotations";
+import { acknowledgeZohoConflict, adoptZohoQuotation, confirmQuotationSent, confirmZohoCustomer, createAndConfirmZohoCustomer, createQuotationRevision, ensureZohoInvoiceForOrder, ensureZohoInvoiceForOrderUi, importExistingZohoQuotation, overwriteZohoWithCrmQuotation, previewQuotationZohoDiff, saveQuotation, saveQuotationUi, syncQuotation, syncQuotationUi } from "./quotations";
 
 const ORDER_ID = "a31fd642-0fe2-4066-9762-880b0e023471";
 const QUOTE_ID = "b31fd642-0fe2-4066-9762-880b0e023472";
@@ -1199,5 +1205,102 @@ describe("UI action wrappers", () => {
     mocks.selectFrom.mockImplementation(() => { throw new Error("connection terminated unexpectedly"); });
     const result = await saveQuotationUi({ orderId: ORDER_ID, quotationId: null, expectedUpdatedAt: null, issueDate: "2026-09-24", expiryDate: null, lines: LINES, customerMessage: "", notes: "", terms: "" });
     expect(result).toEqual({ ok: false, error: "The quotation could not be saved. Refresh and try again." });
+  });
+});
+
+// The workspace closes matching on the returned identity — both link paths
+// must hand back the authoritative Zoho contact, and a stored title over
+// Zoho's cap must fail before the non-idempotent create POST.
+describe("Zoho customer link identity", () => {
+  const linkOrder = {
+    id: ORDER_ID,
+    current_status: "order_recorded",
+    consultant_id: "consult-1",
+    display_id: "DW-1",
+    order_reference: "DW-1",
+    site_address: "Blk 1 Tampines",
+    price_quoted_cents: 0,
+    deposit_cents: 0,
+    customer_id: "customer-1",
+    customer_name: "Tan Wei Ming",
+    customer_salutation: "Mr.",
+    customer_email: "tan@example.com",
+    customer_mobile: "+6591234567",
+    consultant_name: "Kenny",
+  };
+
+  beforeEach(() => {
+    mocks.selectFrom.mockImplementation((table: string) =>
+      builder(table === "orders" ? { ...linkOrder } : undefined));
+    mocks.insertInto.mockImplementation(() => builder({}));
+  });
+
+  it("confirmZohoCustomer returns the confirmed contact and parks the title push", async () => {
+    mocks.getZohoContact.mockResolvedValue({
+      contact_id: "c-9",
+      contact_name: "Tan Wei Ming",
+      status: "active",
+      contact_type: "customer",
+    });
+
+    await expect(confirmZohoCustomer({ orderId: ORDER_ID, zohoContactId: "c-9" }))
+      .resolves.toEqual({ id: "c-9", name: "Tan Wei Ming" });
+
+    expect(insertCalls[0]).toMatchObject({
+      customer_id: "customer-1",
+      zoho_contact_id: "c-9",
+      pending_salutation: "Mr.",
+      salutation_sync_error: expect.any(String),
+    });
+  });
+
+  it("refuses to link anything that is not an active Zoho customer", async () => {
+    mocks.getZohoContact.mockResolvedValue({
+      contact_id: "c-9",
+      contact_name: "Supplier Co",
+      status: "active",
+      contact_type: "vendor",
+    });
+
+    await expect(confirmZohoCustomer({ orderId: ORDER_ID, zohoContactId: "c-9" }))
+      .rejects.toThrow("Only a Zoho customer can be linked to an order");
+    expect(insertCalls).toHaveLength(0);
+  });
+
+  it("createAndConfirmZohoCustomer sends the CRM identity and returns the new contact", async () => {
+    mocks.createZohoContact.mockResolvedValue({ contact_id: "c-9", contact_name: "Mr. Tan Wei Ming" });
+
+    await expect(createAndConfirmZohoCustomer(ORDER_ID))
+      .resolves.toEqual({ id: "c-9", name: "Mr. Tan Wei Ming" });
+
+    expect(mocks.createZohoContact).toHaveBeenCalledWith({
+      name: "Tan Wei Ming",
+      salutation: "Mr.",
+      email: "tan@example.com",
+      mobile: "+6591234567",
+      address: "Blk 1 Tampines",
+    });
+    expect(insertCalls[0]).toMatchObject({ customer_id: "customer-1", zoho_contact_id: "c-9" });
+  });
+
+  it("rejects an over-cap stored title before the non-idempotent contact POST", async () => {
+    mocks.selectFrom.mockImplementation((table: string) =>
+      builder(table === "orders"
+        ? { ...linkOrder, customer_salutation: "x".repeat(26) }
+        : undefined));
+
+    await expect(createAndConfirmZohoCustomer(ORDER_ID))
+      .rejects.toThrow("Zoho allows 25");
+    expect(mocks.createZohoContact).not.toHaveBeenCalled();
+    expect(insertCalls).toHaveLength(0);
+  });
+
+  it("keeps the uncertain-create message — a lost POST response is never retried blindly", async () => {
+    mocks.createZohoContact.mockRejectedValue(new Error("Zoho 500"));
+
+    await expect(createAndConfirmZohoCustomer(ORDER_ID))
+      .rejects.toThrow("Refresh and check for the customer before trying again");
+    expect(mocks.createZohoContact).toHaveBeenCalledTimes(1);
+    expect(insertCalls).toHaveLength(0);
   });
 });

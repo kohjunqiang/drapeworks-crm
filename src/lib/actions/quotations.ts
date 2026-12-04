@@ -42,6 +42,7 @@ import type { ZohoEstimate, ZohoInvoice } from "@/lib/zoho/books";
 import { assertEstimateEditable, assertQuotationStage, crmKeyConflicts, hasZohoDrift, QUOTATION_INVOICED_MESSAGE, quotationBreakdown } from "@/lib/quotations/lifecycle";
 import { adoptedTotalMatches, isValidZohoDate, zohoAdoptionIssues, zohoLineForDisplay, zohoRemoteTotalCents, zohoValidatedLines } from "@/lib/quotations/zoho-adoption";
 import { QUEUED_MESSAGE, retryZohoSalutation, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
+import { parseZohoSalutation } from "@/lib/salutation";
 import { defaultCustomerMessage, isGeneratedCustomerMessage, quotationDateOnly, quotationTotalCents, toZohoEstimatePayload } from "@/lib/quotations/model";
 import { actionErrorMessage, toActionResult, UserFacingError } from "@/lib/user-facing-error";
 
@@ -91,7 +92,7 @@ export async function retrySalutationSync(orderId: string) {
   const synced = await retryZohoSalutation(order.customer_id);
   revalidatePath(`/orders/${orderId}`);
   if (!synced) {
-    throw new UserFacingError("The title still did not reach Zoho. Check the Zoho connection and try again.");
+    throw new UserFacingError("The Zoho customer details are still unconfirmed — the title or display name has not synced. Check the Zoho connection and try again.");
   }
 }
 
@@ -124,12 +125,19 @@ export async function confirmZohoCustomer(input: unknown) {
   // a failure parks the value on the link row for retry.
   await syncZohoSalutation(order.customer_id);
   revalidatePath(`/orders/${parsed.orderId}`);
+  // The workspace needs the authoritative identity to close matching and
+  // drive the confirmed summary without waiting for a re-fetch.
+  return { id: contact.contact_id, name: contact.contact_name };
 }
 
 export async function createAndConfirmZohoCustomer(orderId: string) {
   const { session, order } = await authorizedOrder(orderId, true);
   const existingEstimate = await db.selectFrom("order_quotations").select("zoho_estimate_id").where("order_id", "=", orderId).where("superseded_at", "is", null).executeTakeFirst();
   if (existingEstimate?.zoho_estimate_id) throw new UserFacingError("The Zoho customer cannot be changed after an official draft exists");
+  // A stored title over Zoho's 25-character cap is an input failure, not an
+  // uncertain create — the shared outbound check rejects before the POST so
+  // the actionable message survives the action boundary.
+  parseZohoSalutation(order.customer_salutation);
   let contact;
   try {
     contact = await createZohoContact({ name: order.customer_name, salutation: order.customer_salutation, email: order.customer_email, mobile: order.customer_mobile, address: order.site_address });
@@ -917,5 +925,5 @@ export async function createAndConfirmZohoCustomerUi(orderId: string) {
   return toActionResult(() => createAndConfirmZohoCustomer(orderId), "The Zoho customer could not be created. Refresh and check for the customer before trying again.");
 }
 export async function retrySalutationSyncUi(orderId: string) {
-  return toActionResult(() => retrySalutationSync(orderId), "The title still did not reach Zoho. Check the Zoho connection and try again.");
+  return toActionResult(() => retrySalutationSync(orderId), "The Zoho customer details are still unconfirmed — the title or display name has not synced. Check the Zoho connection and try again.");
 }

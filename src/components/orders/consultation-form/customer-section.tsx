@@ -8,6 +8,11 @@ import { toast } from "sonner";
 import { PhoneInput } from "@/components/forms/phone-input";
 import { FormSelect } from "@/components/ui/app-select";
 import { setConsultationCustomer } from "@/lib/actions/consultation-selection";
+import {
+  normalizeSalutation,
+  SALUTATION_MAX_LENGTH,
+  SALUTATION_PRESETS,
+} from "@/lib/salutation";
 
 import type { ConsultationShellShape } from "./form-shapes";
 import {
@@ -48,15 +53,17 @@ type Props = {
 const INPUT_CLS =
   "w-full px-3 py-2 border border-slate-200 rounded text-sm focus:outline-none focus:border-teal-500 bg-white";
 
-const SALUTATION_PRESETS = ["Mr", "Mrs", "Ms", "Dr"] as const;
-
 // Optional title, kept separate from the name. Four presets plus a free-text
 // custom entry (Zoho Books caps salutation at 25 chars — the schema and the
-// input both enforce that). No default is ever guessed.
+// input both enforce that). No default is ever guessed. Stored legacy values
+// like "Mr" normalize to their canonical spelling for display, so an older
+// record preselects a preset instead of spilling into the custom input.
 function SalutationField() {
   const { control, register, setValue } =
     useFormContext<ConsultationShellShape>();
-  const value = useWatch({ control, name: "customer.salutation" });
+  const value = normalizeSalutation(
+    useWatch({ control, name: "customer.salutation" }),
+  );
   const [customMode, setCustomMode] = useState(
     () =>
       Boolean(value) &&
@@ -108,7 +115,7 @@ function SalutationField() {
       {isCustom && (
         <input
           type="text"
-          maxLength={25}
+          maxLength={SALUTATION_MAX_LENGTH}
           placeholder="e.g. Mdm, Prof"
           aria-label="Custom title"
           className={`${INPUT_CLS} mt-2 min-h-11`}

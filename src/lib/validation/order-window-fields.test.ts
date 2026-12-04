@@ -90,10 +90,15 @@ describe("windowSchema — editable label", () => {
 describe("customerSchema — salutation", () => {
   const base = { name: "Jia Jun", mobile: "91234567" };
 
-  it("accepts a preset or custom title up to the Zoho 25-character limit", () => {
+  it("normalizes standard titles to one spelling and keeps custom titles verbatim", () => {
+    // Zoho salutation is free text, not an enum — "Mr" and "Mr." are the
+    // same accepted input and must store identically.
     expect(
       customerSchema.parse({ ...base, salutation: "Dr" }).salutation,
-    ).toBe("Dr");
+    ).toBe("Dr.");
+    expect(
+      customerSchema.parse({ ...base, salutation: "mr" }).salutation,
+    ).toBe("Mr.");
     expect(
       customerSchema.parse({ ...base, salutation: "Prof. Hendricks" })
         .salutation,
@@ -109,8 +114,11 @@ describe("customerSchema — salutation", () => {
     ).toBe(false);
   });
 
-  it("is optional and never defaults — no guessed title", () => {
+  it("is optional and never defaults — blank stays unset, no guessed title", () => {
     expect(customerSchema.parse(base).salutation).toBeUndefined();
+    expect(
+      customerSchema.parse({ ...base, salutation: "   " }).salutation,
+    ).toBeUndefined();
   });
 
   it("trims whitespace around a custom entry", () => {

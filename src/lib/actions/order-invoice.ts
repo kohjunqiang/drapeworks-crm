@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { requireRole, requireSession } from "@/lib/auth/require-role";
 import { toActionResult } from "@/lib/user-facing-error";
 import { normalizeCommercialInvoice } from "@/lib/quotations/commercial-invoice";
-import { invoicePreview, saveInvoiceDocument, createOrderInvoice, chooseInvoiceSource, linkOrderInvoice, completeOrderInvoiceSync, reconcileOrderInvoice, confirmOrderInvoiceCustomer } from "@/lib/invoices/service";
+import { invoicePreview, createInvoiceAndRecordDeposit, saveInvoiceDocument, createOrderInvoice, chooseInvoiceSource, linkOrderInvoice, completeOrderInvoiceSync, reconcileOrderInvoice, confirmOrderInvoiceCustomer } from "@/lib/invoices/service";
 const base=z.object({orderId:z.string().uuid(),fingerprint:z.string().min(1)});
 const item=z.object({itemId:z.string().min(1).max(200).nullable().optional(),name:z.string().trim().min(1).max(200),description:z.string().max(5000),quantity:z.number().positive().max(100000),rateCents:z.number().int().min(-100000000).max(100000000),discountPercent:z.number().min(0).max(100)});
 function refresh(id:string){revalidatePath(`/orders/${id}`);revalidatePath("/orders");}
@@ -27,3 +27,12 @@ export async function confirmCurrentInvoiceItemsUi(input:unknown){return toActio
 export async function reconcileOrderInvoiceUi(input:unknown){return toActionResult(async()=>{await requireRole(["admin","ops"]);const p=base.parse(input);await reconcileOrderInvoice(p.orderId,p.fingerprint);refresh(p.orderId);},"Pending invoice could not be reconciled. No new invoice was created.");}
 export async function searchInvoiceCustomersUi(input:unknown){return toActionResult(async()=>{await requireRole(["admin","ops"]);const p=z.object({orderId:z.string().uuid(),query:z.string().trim().min(2).max(100)}).parse(input);await invoicePreview(p.orderId);const {listZohoContacts}=await import("@/lib/zoho/books");return (await listZohoContacts(p.query)).map(c=>({id:c.contact_id,name:c.contact_name,phone:c.mobile??c.phone??"",email:c.email??""}));},"Zoho customers could not be searched.");}
 export async function confirmInvoiceCustomerUi(input:unknown){return toActionResult(async()=>{await requireRole(["admin","ops"]);const p=base.extend({contactId:z.string().min(1).max(200)}).parse(input);await confirmOrderInvoiceCustomer(p.orderId,p.fingerprint,p.contactId);refresh(p.orderId);},"Customer link could not be confirmed. Refresh the invoice workspace.");}
+
+export async function createInvoiceAndRecordDepositUi(input: unknown) {
+  return toActionResult(async () => {
+    await requireRole(["admin", "ops"]);
+    const p = base.extend({ confirmReceipt: z.literal(true), confirmNoCandidateMatch: z.boolean().optional() }).strict().parse(input);
+    try { await createInvoiceAndRecordDeposit(p); }
+    finally { refresh(p.orderId); revalidatePath("/leads"); }
+  }, "The invoice and deposit could not be confirmed. Refresh to check what was saved before retrying.");
+}

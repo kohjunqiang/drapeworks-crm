@@ -67,6 +67,7 @@ type Props = {
   appointment?: AppointmentPrefill;
   leadOptions?: CustomerLeadOption[];
   customerOptions?: ExistingCustomerOption[];
+  pastCustomerOptions?: ExistingCustomerOption[];
 };
 
 function makePanel(position: number) {
@@ -129,6 +130,7 @@ export function MeshConsultationForm({
   appointment,
   leadOptions,
   customerOptions,
+  pastCustomerOptions,
 }: Props) {
   const [pending, startTransition] = useTransition();
   const router = useRouter();
@@ -350,6 +352,7 @@ export function MeshConsultationForm({
           draftKey={draftKey}
           leadOptions={mode === "create" ? leadOptions : undefined}
           customerOptions={mode === "create" ? customerOptions : undefined}
+          pastCustomerOptions={mode === "create" ? pastCustomerOptions : undefined}
           selectedLeadId={appointment?.leadId}
           selectedCustomerId={
             appointment?.leadId ? undefined : appointment?.customerId

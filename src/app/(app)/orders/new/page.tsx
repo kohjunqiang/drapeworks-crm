@@ -31,8 +31,8 @@ import {
 } from "@/lib/orders/consultation-selection";
 import {
   loadConsultationLeadRows,
+  loadCustomerPrefill,
   loadRepeatCustomerRows,
-  loadUnpaidCustomerPrefill,
   overlayAppointmentOntoDefaults,
 } from "@/lib/orders/consultation-customers";
 import { cookies } from "next/headers";
@@ -156,10 +156,10 @@ async function loadAppointmentPrefill(
   }
 
   if (!customerId || !UUID_RE.test(customerId)) return undefined;
-  // Cookie-remembered returning customer. Only pre-deposit orders qualify, so
-  // a customer whose orders have all since taken a deposit resolves to a
-  // brand-new form instead of resurrecting the stale cookie.
-  return loadUnpaidCustomerPrefill(customerId, product);
+  // Cookie-remembered returning customer. Pre-deposit orders supply the
+  // address when one exists; a past customer falls back to their latest order
+  // so they can start a fresh consultation against the same customer record.
+  return loadCustomerPrefill(customerId, product);
 }
 
 export default async function NewConsultationPage({
@@ -189,9 +189,19 @@ export default async function NewConsultationPage({
     development: item.appointment_development ?? item.lead_development,
   }));
   const leadCustomerIds = new Set(consultationLeads.map(item => item.customer_id));
-  const repeatCustomers = await loadRepeatCustomerRows();
+  const repeatCustomers = (await loadRepeatCustomerRows())
+    .filter(item => !leadCustomerIds.has(item.customer_id));
   const customerOptions: ExistingCustomerOption[] = repeatCustomers
-    .filter(item => !leadCustomerIds.has(item.customer_id))
+    .filter(item => item.has_pre_deposit_order)
+    .map(item => ({
+      customerId: item.customer_id,
+      customerName: item.customer_name,
+      mobile: item.customer_mobile,
+      development: item.development,
+    }))
+    .sort((a, b) => a.customerName.localeCompare(b.customerName));
+  const pastCustomerOptions: ExistingCustomerOption[] = repeatCustomers
+    .filter(item => !item.has_pre_deposit_order)
     .map(item => ({
       customerId: item.customer_id,
       customerName: item.customer_name,
@@ -279,6 +289,7 @@ export default async function NewConsultationPage({
           appointment={appointment}
           leadOptions={leadOptions}
           customerOptions={customerOptions}
+          pastCustomerOptions={pastCustomerOptions}
         />
       )}
       {chosen === "mesh" && (
@@ -287,6 +298,7 @@ export default async function NewConsultationPage({
           appointment={appointment}
           leadOptions={leadOptions}
           customerOptions={customerOptions}
+          pastCustomerOptions={pastCustomerOptions}
         />
       )}
     </main>
@@ -297,10 +309,12 @@ async function CurtainConsultation({
   appointment,
   leadOptions,
   customerOptions,
+  pastCustomerOptions,
 }: {
   appointment?: AppointmentPrefill;
   leadOptions: CustomerLeadOption[];
   customerOptions: ExistingCustomerOption[];
+  pastCustomerOptions: ExistingCustomerOption[];
 }) {
   const [curtainTypes, calcConfig, promotions, combos, curtainPackages, template] =
     await Promise.all([
@@ -388,6 +402,7 @@ async function CurtainConsultation({
         appointment={appointment}
         leadOptions={leadOptions}
         customerOptions={customerOptions}
+        pastCustomerOptions={pastCustomerOptions}
         defaultValues={mergedDefaults}
         roomPhotos={template?.roomPhotos}
         windowPhotos={template?.windowPhotos}
@@ -400,10 +415,12 @@ async function MeshConsultation({
   appointment,
   leadOptions,
   customerOptions,
+  pastCustomerOptions,
 }: {
   appointment?: AppointmentPrefill;
   leadOptions: CustomerLeadOption[];
   customerOptions: ExistingCustomerOption[];
+  pastCustomerOptions: ExistingCustomerOption[];
 }) {
   const templatePromise = appointment?.customerId
     ? loadMeshOrderTemplate(appointment.customerId)
@@ -471,6 +488,7 @@ async function MeshConsultation({
         appointment={appointment}
         leadOptions={leadOptions}
         customerOptions={customerOptions}
+        pastCustomerOptions={pastCustomerOptions}
         defaultValues={mergedDefaults}
         roomPhotos={template?.roomPhotos}
       />

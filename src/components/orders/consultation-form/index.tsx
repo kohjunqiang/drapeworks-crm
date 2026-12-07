@@ -83,8 +83,10 @@ type Props = {
   appointment?: AppointmentPrefill;
   /** Eligible Attend Appointment leads shown in the Customer Name selector. */
   leadOptions?: CustomerLeadOption[];
-  /** Customers with an existing order who can be reused for another quote. */
+  /** Customers with a pre-deposit order who can be reused for another quote. */
   customerOptions?: ExistingCustomerOption[];
+  /** Customers whose orders all took a deposit, starting a fresh quote. */
+  pastCustomerOptions?: ExistingCustomerOption[];
   roomPhotos?: Record<string, UploaderPhoto[]>;
   /**
    * windowId → persisted detail photos. On a template-seeded create the map
@@ -243,6 +245,7 @@ export function ConsultationForm({
   appointment,
   leadOptions,
   customerOptions,
+  pastCustomerOptions,
   roomPhotos,
   windowPhotos,
   persistedAddonIdsByWindow = {},
@@ -523,6 +526,7 @@ export function ConsultationForm({
           draftKey={draftKey}
           leadOptions={mode === "create" ? leadOptions : undefined}
           customerOptions={mode === "create" ? customerOptions : undefined}
+          pastCustomerOptions={mode === "create" ? pastCustomerOptions : undefined}
           selectedLeadId={appointment?.leadId}
           selectedCustomerId={
             appointment?.leadId ? undefined : appointment?.customerId

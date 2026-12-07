@@ -5,10 +5,7 @@ import { z } from "zod";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
-import {
-  consultationCustomerCookie,
-  PRE_DEPOSIT_ORDER_STATUSES,
-} from "@/lib/orders/consultation-selection";
+import { consultationCustomerCookie } from "@/lib/orders/consultation-selection";
 
 const selectionSchema = z.object({
   product: z.enum(["curtain", "mesh"]),
@@ -43,19 +40,16 @@ export async function setConsultationCustomer(
     .innerJoin("orders", "orders.customer_id", "customers.id")
     .select("customers.id")
     .where("customers.id", "=", parsed.customerId)
-    .where("orders.current_status", "in", PRE_DEPOSIT_ORDER_STATUSES)
     .executeTakeFirst();
   if (!customer) {
-    // The picked customer went stale between render and click — typically a
-    // deposit was just recorded, or the remembered customer never had a
-    // reusable consultation. Clearing the cookie stops a reload from
-    // resurrecting the choice; the caller toasts the reason and falls back to
-    // a brand-new consultation.
+    // The picked customer went stale between render and click, or never had an
+    // order. Clearing the cookie stops a reload from resurrecting the choice;
+    // the caller toasts the reason and falls back to a brand-new consultation.
     cookieStore.delete(name);
     return {
       ok: false,
       error:
-        "That customer is no longer awaiting a deposit and can't be reused for a consultation. Pick a booked lead or start a brand new customer.",
+        "That customer can't be found any more. Pick a booked lead or start a brand new customer.",
     };
   }
 

@@ -114,8 +114,8 @@ vi.mock("@/lib/db/kysely", () => ({
 import { ATTEND_APPOINTMENT_STAGE } from "@/lib/leads/funnel-types";
 import {
   loadConsultationLeadRows,
+  loadCustomerPrefill,
   loadRepeatCustomerRows,
-  loadUnpaidCustomerPrefill,
   overlayAppointmentOntoDefaults,
 } from "./consultation-customers";
 
@@ -155,6 +155,7 @@ function customerOrderRow(opts: {
     "orders.customer_id": opts.customerId,
     "orders.current_status": opts.status,
     "orders.updated_at": new Date(opts.updatedAt),
+    order_status: opts.status,
     "orders.product_line": product,
     "orders.is_draft": opts.draft ?? false,
     customer_id: opts.customerId,
@@ -178,13 +179,17 @@ beforeEach(() => {
 
 describe("loadRepeatCustomerRows", () => {
   it.each(PAID_STATUSES)(
-    "excludes a customer whose only order has reached %s",
+    "returns a customer whose only order has reached %s as a past customer",
     async (status) => {
       mocks.state.datasets.customers = [
         customerOrderRow({ customerId: "c-paid", status, updatedAt: "2026-01-10" }),
       ];
       const rows = await loadRepeatCustomerRows();
-      expect(rows.map((r) => r.customer_id)).not.toContain("c-paid");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        customer_id: "c-paid",
+        has_pre_deposit_order: false,
+      });
     },
   );
 
@@ -195,7 +200,11 @@ describe("loadRepeatCustomerRows", () => {
         customerOrderRow({ customerId: "c-open", status, updatedAt: "2026-01-10" }),
       ];
       const rows = await loadRepeatCustomerRows();
-      expect(rows.map((r) => r.customer_id)).toEqual(["c-open"]);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        customer_id: "c-open",
+        has_pre_deposit_order: true,
+      });
     },
   );
 
@@ -225,6 +234,30 @@ describe("loadRepeatCustomerRows", () => {
     expect(rows.map((r) => r.customer_id)).toEqual(["c-quoted"]);
   });
 
+  it("labels a paid-only customer from their latest order overall", async () => {
+    mocks.state.datasets.customers = [
+      customerOrderRow({
+        customerId: "c-past",
+        status: "completed",
+        updatedAt: "2026-01-01",
+        development: "Old Paid Dev",
+      }),
+      customerOrderRow({
+        customerId: "c-past",
+        status: "deposit_received",
+        updatedAt: "2026-02-01",
+        development: "Latest Paid Dev",
+      }),
+    ];
+    const rows = await loadRepeatCustomerRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      customer_id: "c-past",
+      development: "Latest Paid Dev",
+      has_pre_deposit_order: false,
+    });
+  });
+
   it("keeps a customer whose unpaid order is older than a paid one, and labels from the unpaid order", async () => {
     mocks.state.datasets.customers = [
       customerOrderRow({
@@ -243,11 +276,12 @@ describe("loadRepeatCustomerRows", () => {
     const rows = await loadRepeatCustomerRows();
     expect(rows).toHaveLength(1);
     expect(rows[0].customer_id).toBe("c-mix");
-    // distinctOn must pick the latest ELIGIBLE order, not the latest overall.
+    expect(rows[0].has_pre_deposit_order).toBe(true);
+    // The latest ELIGIBLE order labels the customer, not the latest overall.
     expect(rows[0].development).toBe("Unpaid Dev");
   });
 
-  it("returns one row per eligible customer across products", async () => {
+  it("returns one row per repeat customer across products", async () => {
     mocks.state.datasets.customers = [
       customerOrderRow({ customerId: "c-a", status: "order_recorded", product: "curtain", updatedAt: "2026-01-01" }),
       customerOrderRow({ customerId: "c-a", status: "quotation_sent", product: "mesh", updatedAt: "2026-02-01" }),
@@ -258,13 +292,49 @@ describe("loadRepeatCustomerRows", () => {
   });
 });
 
-describe("loadUnpaidCustomerPrefill", () => {
-  it("resolves a stale cookie for a now-paid customer to undefined", async () => {
+describe("loadCustomerPrefill", () => {
+  it("falls back to identity and address from the latest order for a paid-only customer", async () => {
     mocks.state.datasets.customers = [
-      customerOrderRow({ customerId: "c-gone", status: "deposit_received", updatedAt: "2026-01-10" }),
-      customerOrderRow({ customerId: "c-gone", status: "completed", updatedAt: "2026-01-01" }),
+      customerOrderRow({
+        customerId: "c-paid",
+        name: "Muhd Yasir",
+        salutation: "Mr",
+        mobile: "9027 8170",
+        email: "yasir@example.com",
+        status: "deposit_received",
+        updatedAt: "2026-01-10",
+        development: "Latest Dev",
+        siteAddress: "Latest Addr",
+      }),
+      customerOrderRow({
+        customerId: "c-paid",
+        name: "Muhd Yasir",
+        salutation: "Mr",
+        mobile: "9027 8170",
+        email: "yasir@example.com",
+        status: "completed",
+        updatedAt: "2026-01-01",
+        development: "Old Dev",
+        siteAddress: "Old Addr",
+      }),
     ];
-    await expect(loadUnpaidCustomerPrefill("c-gone", "curtain")).resolves.toBeUndefined();
+    const prefill = await loadCustomerPrefill("c-paid", "curtain");
+    expect(prefill).toMatchObject({
+      customerId: "c-paid",
+      customer: {
+        name: "Muhd Yasir",
+        salutation: "Mr",
+        mobile: "9027 8170",
+        email: "yasir@example.com",
+      },
+      development: "Latest Dev",
+      address: "Latest Addr",
+    });
+  });
+
+  it("returns undefined only when the customer has no orders", async () => {
+    mocks.state.datasets.customers = [];
+    await expect(loadCustomerPrefill("c-none", "curtain")).resolves.toBeUndefined();
   });
 
   it("prefers the current product's unpaid address over the other product's", async () => {
@@ -286,10 +356,31 @@ describe("loadUnpaidCustomerPrefill", () => {
         development: "Curtain Dev",
       }),
     ];
-    const curtain = await loadUnpaidCustomerPrefill("c-cross", "curtain");
+    const curtain = await loadCustomerPrefill("c-cross", "curtain");
     expect(curtain?.address).toBe("Curtain Addr");
-    const mesh = await loadUnpaidCustomerPrefill("c-cross", "mesh");
+    const mesh = await loadCustomerPrefill("c-cross", "mesh");
     expect(mesh?.address).toBe("Mesh Addr");
+  });
+
+  it("prefers an older unpaid order over a newer paid one", async () => {
+    mocks.state.datasets.customers = [
+      customerOrderRow({
+        customerId: "c-unpaid-first",
+        status: "deposit_received",
+        product: "curtain",
+        updatedAt: "2026-02-01",
+        siteAddress: "Paid Addr",
+      }),
+      customerOrderRow({
+        customerId: "c-unpaid-first",
+        status: "quotation_sent",
+        product: "mesh",
+        updatedAt: "2026-01-01",
+        siteAddress: "Unpaid Mesh Addr",
+      }),
+    ];
+    const prefill = await loadCustomerPrefill("c-unpaid-first", "curtain");
+    expect(prefill?.address).toBe("Unpaid Mesh Addr");
   });
 
   it("still resolves identity with the other product's unpaid order when no matching product exists", async () => {
@@ -304,7 +395,7 @@ describe("loadUnpaidCustomerPrefill", () => {
         siteAddress: "Mesh Addr",
       }),
     ];
-    const prefill = await loadUnpaidCustomerPrefill("c-meshonly", "curtain");
+    const prefill = await loadCustomerPrefill("c-meshonly", "curtain");
     expect(prefill?.customerId).toBe("c-meshonly");
     expect(prefill?.customer.name).toBe("Mesh Only");
     expect(prefill?.customer.salutation).toBe("Mdm");

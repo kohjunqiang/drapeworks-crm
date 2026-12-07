@@ -46,6 +46,7 @@ type Props = {
   /** Present only on a new consultation. Edit mode keeps the normal name input. */
   leadOptions?: CustomerLeadOption[];
   customerOptions?: ExistingCustomerOption[];
+  pastCustomerOptions?: ExistingCustomerOption[];
   selectedLeadId?: string;
   selectedCustomerId?: string;
 };
@@ -134,6 +135,7 @@ export function CustomerSection({
   draftKey,
   leadOptions,
   customerOptions = [],
+  pastCustomerOptions = [],
   selectedLeadId,
   selectedCustomerId,
 }: Props) {
@@ -148,10 +150,14 @@ export function CustomerSection({
   // currently eligible. Keep the picker visible in that empty state so it
   // does not look as though lead selection has disappeared from the form.
   const choosingCustomer = leadOptions !== undefined;
+  const loadedCustomerLabel =
+    customerOptions.find((option) => option.customerId === selectedCustomerId)
+      ?.customerName ??
+    pastCustomerOptions.find((option) => option.customerId === selectedCustomerId)
+      ?.customerName;
   const loadedLabel = selectedLeadId
     ? leadOptions?.find((option) => option.leadId === selectedLeadId)?.leadName
-    : customerOptions.find((option) => option.customerId === selectedCustomerId)
-        ?.customerName;
+    : loadedCustomerLabel;
   // Keep a neutral loaded-state option selected. The actual customer remains
   // available below it, so choosing the same person again is a real value
   // change and reliably reloads their latest order template.
@@ -189,9 +195,9 @@ export function CustomerSection({
     startCustomerChange(async () => {
       try {
         const result = await setConsultationCustomer({ product, customerId });
-        // A customer can turn ineligible between render and pick (deposit just
-        // recorded). The action already cleared the cookie; stash the reason so
-        // it survives the reload that re-gates the form.
+        // A customer can turn ineligible between render and pick. The action
+        // already cleared the cookie; stash the reason so it survives the
+        // reload that re-gates the form.
         if (result && !result.ok) stashCustomerNotice(product, result.error);
         // Draft clearing is destructive — only run it once the pick actually
         // went through and navigation is about to happen. A failed action
@@ -263,6 +269,20 @@ export function CustomerSection({
                     ))}
                   </optgroup>
                 )}
+                {pastCustomerOptions.length > 0 && (
+                  <optgroup label="Past customers">
+                    {pastCustomerOptions.map((option) => (
+                      <option
+                        key={option.customerId}
+                        value={`customer:${option.customerId}`}
+                      >
+                        {[option.customerName, option.mobile, option.development]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
                 <option value="brand-new">Brand new customer</option>
               </select>
               {customerNotice && (
@@ -271,7 +291,7 @@ export function CustomerSection({
                 </p>
               )}
               <p id="customer-picker-hint" className="mt-1 text-xs text-slate-500">
-                Choose a booked lead, reuse a customer whose order is still awaiting deposit, or add a new customer. Choosing the loaded customer again refreshes their latest consultation.
+                Choose a booked lead, reuse a customer awaiting deposit, start a new order for a past customer, or add a new customer. Choosing the loaded customer again refreshes their latest consultation.
               </p>
               <div className="mt-2">
                 <label htmlFor="customer-name" className="block text-xs font-medium text-slate-600 mb-1">

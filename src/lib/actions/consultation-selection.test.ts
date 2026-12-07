@@ -106,30 +106,35 @@ describe("setConsultationCustomer", () => {
     },
   );
 
-  it("clears the cookie and reports why when the customer went paid between render and pick", async () => {
+  it("remembers a paid-only customer in the product-scoped cookie", async () => {
     mocks.state.datasets.customers = [joinedRow("deposit_received")];
+    const result = await setConsultationCustomer({
+      product: "curtain",
+      customerId: CUSTOMER_ID,
+    });
+    expect(result).toEqual({ ok: true });
+    expect(mocks.cookieStore.set).toHaveBeenCalledWith(
+      "drapeworks-consultation-customer-curtain",
+      CUSTOMER_ID,
+      expect.objectContaining({ httpOnly: true }),
+    );
+    expect(mocks.cookieStore.delete).not.toHaveBeenCalled();
+  });
+
+  it("clears the cookie without throwing when the customer has no orders or does not exist", async () => {
+    mocks.state.datasets.customers = [];
     const result = await setConsultationCustomer({
       product: "curtain",
       customerId: CUSTOMER_ID,
     });
     expect(result).toEqual({
       ok: false,
-      error: expect.stringContaining("awaiting a deposit"),
+      error: "That customer can't be found any more. Pick a booked lead or start a brand new customer.",
     });
     expect(mocks.cookieStore.delete).toHaveBeenCalledWith(
       "drapeworks-consultation-customer-curtain",
     );
     expect(mocks.cookieStore.set).not.toHaveBeenCalled();
-  });
-
-  it("does not throw when the customer id has no reusable orders at all", async () => {
-    mocks.state.datasets.customers = [];
-    const result = await setConsultationCustomer({
-      product: "curtain",
-      customerId: CUSTOMER_ID,
-    });
-    expect(result.ok).toBe(false);
-    expect(mocks.cookieStore.delete).toHaveBeenCalled();
   });
 
   it("clears the remembered choice on a brand-new selection", async () => {

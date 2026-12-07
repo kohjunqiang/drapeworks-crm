@@ -37,15 +37,15 @@ export async function loadConsultationLeadRows() {
 }
 
 /**
- * Customers reusable for another consultation — the "Existing customers"
- * optgroup. Restricted to pre-deposit orders (see PRE_DEPOSIT_ORDER_STATUSES):
- * a customer whose only orders already took a deposit is excluded, and a
- * recently updated paid order can't eclipse an older unpaid one because
- * distinctOn picks the latest ELIGIBLE row, not the latest row overall.
- * Eligibility stays cross-product, as before.
+ * Customers reusable for another consultation. Every customer with at least
+ * one order is returned; `has_pre_deposit_order` tells the picker whether they
+ * belong under "Existing customers" or "Past customers". The development label
+ * comes from the latest pre-deposit order when one exists — so an older unpaid
+ * order still beats a newer paid one — and otherwise from the latest order
+ * overall. Eligibility stays cross-product, as before.
  */
 export async function loadRepeatCustomerRows() {
-  return db
+  const rows = await db
     .selectFrom("customers")
     .innerJoin("orders", "orders.customer_id", "customers.id")
     .select([
@@ -53,24 +53,56 @@ export async function loadRepeatCustomerRows() {
       "customers.name as customer_name",
       "customers.mobile as customer_mobile",
       "orders.development",
+      "orders.current_status as order_status",
     ])
-    .distinctOn("customers.id")
-    .where("orders.current_status", "in", PRE_DEPOSIT_ORDER_STATUSES)
     .orderBy("customers.id")
     .orderBy("orders.updated_at", "desc")
     .execute();
+
+  const customers = new Map<string, {
+    customer_id: string;
+    customer_name: string;
+    customer_mobile: string;
+    development: string | null;
+    has_pre_deposit_order: boolean;
+  }>();
+
+  // Rows arrive latest-first within each customer. The first row is therefore
+  // the latest overall, while the first pre-deposit row is the latest unpaid
+  // one even when a newer paid order exists.
+  for (const row of rows) {
+    let customer = customers.get(row.customer_id);
+    if (!customer) {
+      customer = {
+        customer_id: row.customer_id,
+        customer_name: row.customer_name,
+        customer_mobile: row.customer_mobile,
+        development: row.development,
+        has_pre_deposit_order: false,
+      };
+      customers.set(row.customer_id, customer);
+    }
+    if (
+      !customer.has_pre_deposit_order &&
+      PRE_DEPOSIT_ORDER_STATUSES.includes(row.order_status)
+    ) {
+      customer.has_pre_deposit_order = true;
+      customer.development = row.development;
+    }
+  }
+
+  return [...customers.values()];
 }
 
 /**
  * Identity + address prefill for a returning customer remembered by the
- * product-scoped cookie. Only pre-deposit orders qualify — a cookie left over
- * from a customer whose orders have all since taken a deposit resolves to
- * undefined, so the form opens as a brand-new consultation rather than
- * resurrecting a paid customer. Address comes from the most recent unpaid
- * order of the CURRENT product when one exists, falling back to the latest
- * unpaid order of the other product.
+ * product-scoped cookie. Address comes from the most recent pre-deposit order
+ * of the CURRENT product when one exists, then the latest pre-deposit order of
+ * the other product. A past customer with no unpaid orders falls back to the
+ * latest order of any status so they can start a fresh consultation; only a
+ * customer with no orders at all resolves to undefined.
  */
-export async function loadUnpaidCustomerPrefill(
+export async function loadCustomerPrefill(
   customerId: string,
   product: ConsultationProduct,
 ): Promise<
@@ -99,13 +131,19 @@ export async function loadUnpaidCustomerPrefill(
       "orders.development",
       "orders.site_address",
       "orders.product_line",
+      "orders.current_status as order_status",
     ])
     .where("customers.id", "=", customerId)
-    .where("orders.current_status", "in", PRE_DEPOSIT_ORDER_STATUSES)
     .orderBy("orders.updated_at", "desc")
     .execute();
   if (rows.length === 0) return undefined;
-  const match = rows.find((row) => row.product_line === product) ?? rows[0];
+  const preDepositRows = rows.filter((row) =>
+    PRE_DEPOSIT_ORDER_STATUSES.includes(row.order_status),
+  );
+  const match =
+    preDepositRows.find((row) => row.product_line === product) ??
+    preDepositRows[0] ??
+    rows[0];
 
   return {
     customerId: match.id,

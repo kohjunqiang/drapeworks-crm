@@ -7,18 +7,19 @@ export function consultationCustomerCookie(product: ConsultationProduct): string
 }
 
 /**
- * Order statuses that still count as "awaiting deposit" for consultation
- * reuse. A customer stays pickable while ANY of their orders sits at one of
- * these; once every order has reached deposit_received or later the
- * consultation is settled and they leave the dropdown. A positive
- * deposit_cents is only the quoted amount, never proof of receipt — status,
- * not money, is the gate. Draft orders carry order_recorded, so they qualify
- * without a special case.
+ * Order statuses that still count as "awaiting deposit" when grouping repeat
+ * customers and copying measurement templates. A customer with ANY order at
+ * one of these statuses belongs under "Existing customers"; once every order
+ * has reached deposit_received or later they belong under "Past customers"
+ * instead. A positive deposit_cents is only the quoted amount, never proof of
+ * receipt — status, not money, is the gate. Draft orders carry order_recorded,
+ * so they qualify without a special case.
  *
- * Shared by the picker query, the selection cookie action, the
- * existing-customer prefill and the measurement-template lookup — all four
- * must agree or the same customer would be pickable in one place and empty in
- * another.
+ * The picker query uses these statuses only to split "Existing customers" from
+ * "Past customers"; the measurement-template lookup uses them as a hard gate.
+ * The selection cookie action accepts any customer with an order, and customer
+ * prefill uses these statuses only to prefer an unpaid order's address before
+ * falling back to the latest order overall.
  */
 export const PRE_DEPOSIT_ORDER_STATUSES: readonly FulfilmentStatus[] = [
   "order_recorded",

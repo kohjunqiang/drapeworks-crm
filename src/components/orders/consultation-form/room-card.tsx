@@ -157,6 +157,7 @@ export function RoomCard({
             variant: "blind",
             position: fields.length,
             blind_type_id: "",
+            blind_series_key: "",
             width_cm: null,
             height_cm: null,
             notes: "",

@@ -600,6 +600,7 @@ export interface CurtainSeries {
 }
 
 export interface CurtainTypes {
+  catalogue_group_key: string | null;
   category: CurtainCategory | null;
   created_at: Generated<Timestamp>;
   created_by: string | null;

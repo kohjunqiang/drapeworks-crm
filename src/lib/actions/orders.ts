@@ -207,10 +207,14 @@ async function assertCurtainSelectionsAllowed(
     ),
   ];
   const persistedByWindow = new Map<string, PersistedSelections>();
+  const hasDeclaredBlindGroup = rooms.some((room) =>
+    room.windows.some((win) => selectable(win) && !!win.blind_series_key),
+  );
 
   // No locks on tables this payload never touches — only the declared ids
-  // decide which catalogue locks are needed.
-  if (typeIds.length > 0 || seriesIds.length > 0) {
+  // decide which catalogue locks are needed. A blind group key is catalogue
+  // state too, even though it is not a curtain_series UUID.
+  if (typeIds.length > 0 || seriesIds.length > 0 || hasDeclaredBlindGroup) {
     await sql`lock table public.curtain_types, public.curtain_series in share mode`.execute(
       trx,
     );
@@ -255,6 +259,7 @@ async function assertCurtainSelectionsAllowed(
             "curtain_types.id as id",
             "curtain_types.status as status",
             "curtain_types.series_id as series_id",
+            "curtain_types.catalogue_group_key as catalogue_group_key",
             "curtain_types.category as category",
             "curtain_series.product_line as product_line",
           ])
@@ -275,6 +280,7 @@ async function assertCurtainSelectionsAllowed(
       {
         status: r.status,
         seriesId: r.series_id,
+        catalogueGroupKey: r.catalogue_group_key,
         category: r.category,
         productLine: r.product_line,
       },

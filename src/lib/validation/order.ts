@@ -132,9 +132,18 @@ export const BLIND_CONTROL_SIDES = ["Single Left", "Single Right"] as const;
 // One blind variant serves every room type — including toilets, which since
 // Phase 14 take a blind and nothing else. The single-curtain `toilet` variant
 // modelled a product the business no longer sells and was retired with it.
+const optionalBlindGroupKey = z.preprocess(
+  (v) => (v === "" || v === null ? undefined : v),
+  z.string().trim().min(1).max(160).optional(),
+);
+
 const blindWindow = baseWindow.extend({
   variant: z.literal("blind"),
   blind_type_id: optionalTypeId,
+  // Transient picker state — never a windows column. Canonical catalogue keys
+  // are not UUIDs, and pre-refresh rows use legacy-series:<uuid>, so this is
+  // deliberately a bounded string rather than optionalTypeId.
+  blind_series_key: optionalBlindGroupKey,
   draw: z.enum(BLIND_CONTROL_SIDES).optional(),
 });
 
@@ -196,6 +205,10 @@ export function seriesIncompleteMessage(layer: "Day" | "Night"): string {
   return `Select a curtain or set the ${layer} Series back to None`;
 }
 
+export function blindSeriesIncompleteMessage(): string {
+  return "Select a blind or set the Blind Series back to None";
+}
+
 export function validateSeriesSelection(
   win: {
     variant: "regular" | "blind" | "track";
@@ -203,9 +216,21 @@ export function validateSeriesSelection(
     night_series_id?: string;
     day_curtain_type_id?: string;
     night_curtain_type_id?: string;
+    blind_series_key?: string;
+    blind_type_id?: string;
   },
   ctx: z.RefinementCtx,
 ) {
+  if (win.variant === "blind") {
+    if (win.blind_series_key && !win.blind_type_id) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["blind_type_id"],
+        message: blindSeriesIncompleteMessage(),
+      });
+    }
+    return;
+  }
   if (win.variant !== "regular") return;
   if (win.day_series_id && !win.day_curtain_type_id) {
     ctx.addIssue({
@@ -413,6 +438,7 @@ const draftWindow = baseWindow.extend({
   day_series_id: optionalTypeId,
   night_series_id: optionalTypeId,
   blind_type_id: optionalTypeId,
+  blind_series_key: optionalBlindGroupKey,
   track_kind: z.enum(["single", "double"]).optional(),
   draw: z.enum(DRAW_DIRECTIONS).optional(),
   split_left_cm: optionalInt,

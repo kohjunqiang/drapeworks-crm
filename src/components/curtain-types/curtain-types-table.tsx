@@ -22,6 +22,10 @@ import type { CurtainTypeInput } from "@/lib/validation/curtain-type";
 export type CurtainTypeRow = {
   id: string;
   label: string;
+  /** Verbatim DB label when `label` is a canonical alias display value. */
+  raw_label?: string;
+  catalogue_group_key?: string | null;
+  catalogue_group_label?: string | null;
   // Null for a blind — Day/Night is curtain sheerness. See the Blinds tab,
   // which hides the badge column and the category filter entirely.
   category: CurtainCategory | null;
@@ -148,7 +152,7 @@ export function CurtainTypesTable({
     const q = search.toLowerCase();
     return curtainTypes.filter(
       (c) =>
-        (!q || c.label.toLowerCase().includes(q)) &&
+        (!q || c.label.toLowerCase().includes(q) || c.raw_label?.toLowerCase().includes(q)) &&
         (!filterCategory || c.category === filterCategory) &&
         (!filterStatus || c.status === filterStatus) &&
         (!filterSeries || c.series_id === filterSeries),
@@ -184,7 +188,7 @@ export function CurtainTypesTable({
     ? {
         isNew: false,
         id: editing.id,
-        label: editing.label,
+        label: editing.raw_label ?? editing.label,
         category: editing.category ?? undefined,
         series_id: editing.series_id ?? "",
         page: editing.page ?? undefined,
@@ -289,7 +293,14 @@ export function CurtainTypesTable({
                   {c.label}
                 </td>
                 <td className="px-4 py-3 text-slate-600">
-                  {c.series_name ?? "—"}
+                  {isBlind && c.catalogue_group_label ? (
+                    <>
+                      <div>{c.catalogue_group_label}</div>
+                      <div className="text-xs text-slate-400">{c.series_name ?? "—"}</div>
+                    </>
+                  ) : (
+                    c.series_name ?? "—"
+                  )}
                 </td>
                 <td className="px-4 py-3 text-slate-600">
                   {c.display_index ?? "—"}
@@ -362,7 +373,9 @@ export function CurtainTypesTable({
                     {c.label}
                   </div>
                   <div className="text-xs text-slate-500">
-                    {c.series_name ?? "No series"}
+                    {isBlind && c.catalogue_group_label
+                      ? c.catalogue_group_label
+                      : c.series_name ?? "No series"}
                     {c.display_index != null ? ` · #${c.display_index}` : ""}
                     {c.page ? ` · ${c.page}` : ""}
                   </div>

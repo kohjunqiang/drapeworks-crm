@@ -64,5 +64,15 @@ describe("assertCurtainSelectionsAllowed — transaction wiring", () => {
     );
     expect(scriptSource.toLowerCase()).toContain("share row exclusive");
     expect(scriptSource).toContain("pg_advisory_xact_lock");
+
+    const blindScriptSource = readFileSync(
+      join(
+        dirname(fileURLToPath(import.meta.url)),
+        "../../../scripts/refresh-blind-catalogue.ts",
+      ),
+      "utf8",
+    );
+    expect(blindScriptSource.toLowerCase()).toContain("share row exclusive");
+    expect(blindScriptSource).toContain("pg_advisory_xact_lock");
   });
 });

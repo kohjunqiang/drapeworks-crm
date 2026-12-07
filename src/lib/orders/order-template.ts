@@ -1,5 +1,6 @@
 import "server-only";
 
+import { effectiveBlindGroupKey } from "@/lib/curtain-types/blind-manifest";
 import {
   CURTAIN_HEIGHT_PREFERENCES,
   type CurtainHeightPreference,
@@ -163,6 +164,11 @@ export async function loadCurtainOrderTemplate(
           "night_type.id",
           "windows.night_curtain_type_id",
         )
+        .leftJoin(
+          "curtain_types as blind_type",
+          "blind_type.id",
+          "windows.blind_type_id",
+        )
         .select([
           "windows.id",
           "windows.room_id",
@@ -187,6 +193,8 @@ export async function loadCurtainOrderTemplate(
           "windows.combo_id",
           "day_type.series_id as day_series_id",
           "night_type.series_id as night_series_id",
+          "blind_type.series_id as blind_pricing_series_id",
+          "blind_type.catalogue_group_key as blind_catalogue_group_key",
         ])
         .where("room_id", "in", roomIds)
         .orderBy("position", "asc")
@@ -253,6 +261,11 @@ export async function loadCurtainOrderTemplate(
               template_window_id: window.id,
               label: window.label ?? "",
               blind_type_id: window.blind_type_id ?? "",
+              blind_series_key:
+                effectiveBlindGroupKey(
+                  window.blind_catalogue_group_key,
+                  window.blind_pricing_series_id,
+                ) ?? "",
               draw: window.draw === "Double" ? undefined : (window.draw ?? undefined),
               width_cm: window.width_cm ?? null,
               height_cm: window.height_cm ?? null,

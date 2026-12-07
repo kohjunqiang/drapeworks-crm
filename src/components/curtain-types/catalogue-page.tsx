@@ -6,6 +6,12 @@ import Link from "next/link";
 
 import type { CurtainProductLine } from "@/lib/db/schema";
 import {
+  blindCanonicalDisplayLabel,
+  blindGroupLabel,
+  blindCatalogueOrdinal,
+  compareBlindCatalogueRows,
+} from "@/lib/curtain-types/blind-manifest";
+import {
   catalogueOrdinal,
   compareCatalogueRows,
 } from "@/lib/curtain-types/manifest";
@@ -59,6 +65,7 @@ export async function CataloguePage({
         "curtain_types.status as status",
         "curtain_types.photo_path as photo_path",
         "curtain_types.series_id as series_id",
+        "curtain_types.catalogue_group_key as catalogue_group_key",
         "curtain_types.series_index as series_index",
         "curtain_types.page as page",
         "curtain_series.name as series_name",
@@ -95,6 +102,23 @@ export async function CataloguePage({
         },
       ),
     );
+  } else {
+    rows.sort((a, b) =>
+      compareBlindCatalogueRows(
+        {
+          groupKey: a.catalogue_group_key,
+          seriesName: a.series_name,
+          seriesIndex: a.series_index,
+          label: blindCanonicalDisplayLabel({ id: a.id, label: a.label }),
+        },
+        {
+          groupKey: b.catalogue_group_key,
+          seriesName: b.series_name,
+          seriesIndex: b.series_index,
+          label: blindCanonicalDisplayLabel({ id: b.id, label: b.label }),
+        },
+      ),
+    );
   }
 
   const paths = rows.map((r) => r.photo_path).filter((p): p is string => !!p);
@@ -102,7 +126,13 @@ export async function CataloguePage({
 
   const curtainTypes: CurtainTypeRow[] = rows.map((r) => ({
     id: r.id,
-    label: r.label,
+    label:
+      productLine === "blind"
+        ? blindCanonicalDisplayLabel({ id: r.id, label: r.label })
+        : r.label,
+    raw_label: r.label,
+    catalogue_group_key: r.catalogue_group_key,
+    catalogue_group_label: blindGroupLabel(r.catalogue_group_key),
     category: r.category,
     status: r.status,
     photo_path: r.photo_path,
@@ -111,7 +141,12 @@ export async function CataloguePage({
     series_name: r.series_name,
     series_index: r.series_index,
     display_index:
-      catalogueOrdinal(r.category, r.series_name, r.label) ?? r.series_index,
+      productLine === "blind"
+        ? blindCatalogueOrdinal(
+            r.catalogue_group_key,
+            blindCanonicalDisplayLabel({ id: r.id, label: r.label }),
+          ) ?? r.series_index
+        : catalogueOrdinal(r.category, r.series_name, r.label) ?? r.series_index,
     page: r.page,
     // Inherited from the series (read-only here).
     vendor_name: r.vendor_name,

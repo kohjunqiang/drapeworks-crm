@@ -19,6 +19,7 @@ scripts/start-priority-local.mjs
 scripts/verify-arrival-reconcile.ts
 scripts/seed-arrival-reconcile-local.ts
 scripts/repair-order-fulfilment-status.ts
+scripts/seed-blind-catalogue-fixture-local.ts
 
 .next-priority
 .next-deposit-picker

@@ -5,6 +5,7 @@ import { ConsultationForm } from "@/components/orders/consultation-form";
 import { MeshConsultationForm } from "@/components/orders/mesh-form";
 import type { UploaderPhoto } from "@/components/orders/photo-uploader";
 import { requireRole } from "@/lib/auth/require-role";
+import { effectiveBlindGroupKey } from "@/lib/curtain-types/blind-manifest";
 import type { CurtainHeightPreference } from "@/lib/curtain-height-preference";
 import { loadActiveCombos } from "@/lib/db/combos";
 import { loadActiveCurtainTypeOptions } from "@/lib/db/curtain-types";
@@ -360,6 +361,12 @@ export default async function EditOrderPage({
   const seriesByTypeId = new Map(
     curtainTypes.map((item) => [item.id, item.seriesId]),
   );
+  const blindGroupByTypeId = new Map(
+    curtainTypes.map((item) => [
+      item.id,
+      effectiveBlindGroupKey(item.catalogueGroupKey, item.seriesId) ?? "",
+    ]),
+  );
 
   const defaultValues: OrderEditInput = {
     customer: {
@@ -430,6 +437,8 @@ export default async function EditOrderPage({
               position: wIdx,
               label: w.label ?? "",
               blind_type_id: w.blind_type_id ?? "",
+              blind_series_key:
+                blindGroupByTypeId.get(w.blind_type_id ?? "") ?? "",
               // Control side. "Double" can't occur on a blind (the schema and
               // the trigger both reject it), so no coercion is needed.
               draw: w.draw === "Double" ? undefined : (w.draw ?? undefined),

@@ -211,4 +211,30 @@ describe("mergeFormDraft", () => {
       rooms: [{ id: "room-1" }],
     });
   });
+
+  it("restores transient blind group state inside a window draft", () => {
+    const defaults = {
+      rooms: [{
+        windows: [{ variant: "blind", blind_series_key: "", blind_type_id: "" }],
+      }],
+    };
+    const draft = {
+      rooms: [{
+        windows: [{
+          variant: "blind" as const,
+          blind_series_key: "venetian-maple-vb-polymer-3-5cm",
+          blind_type_id: "type-35",
+        }],
+      }],
+    };
+    expect(mergeFormDraft(defaults, draft)).toEqual({
+      rooms: [{
+        windows: [{
+          variant: "blind",
+          blind_series_key: "venetian-maple-vb-polymer-3-5cm",
+          blind_type_id: "type-35",
+        }],
+      }],
+    });
+  });
 });

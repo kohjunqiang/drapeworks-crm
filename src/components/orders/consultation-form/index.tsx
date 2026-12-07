@@ -109,6 +109,7 @@ function makeWindow(roomType: RoomType, position: number) {
       variant: "blind" as const,
       position,
       blind_type_id: "",
+      blind_series_key: "",
       width_cm: null,
       height_cm: null,
       notes: "",

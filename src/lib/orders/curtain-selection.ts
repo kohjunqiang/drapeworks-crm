@@ -16,6 +16,8 @@
 // Pure so it is unit-testable; the caller does the lookups inside the write
 // transaction, under the catalogue SHARE lock.
 
+import { effectiveBlindGroupKey } from "@/lib/curtain-types/blind-manifest";
+
 export type SelectionField =
   | "day_curtain_type_id"
   | "night_curtain_type_id"
@@ -34,6 +36,7 @@ export type WindowSelectionInput = {
   // implied and there is nothing to cross-check.
   day_series_id?: string;
   night_series_id?: string;
+  blind_series_key?: string;
 };
 
 export type PersistedSelections = {
@@ -45,6 +48,7 @@ export type PersistedSelections = {
 export type CurtainTypeFacts = {
   status: "Active" | "Archived";
   seriesId: string | null;
+  catalogueGroupKey?: string | null;
   category: "Day" | "Night" | null;
   productLine: string | null;
 };
@@ -146,6 +150,22 @@ export function findSelectionViolations(
     }
 
     if (!declaredSeriesId) return; // legacy payload — series implied by product
+    if (expected.kind === "line") {
+      // Blind groups are catalogue identity, not pricing-series identity. A
+      // grouped row compares its catalogue key; a pre-refresh row compares
+      // legacy-series:<pricing-series-id>. Parent pricing-series active state
+      // deliberately does not gate either one.
+      if (effectiveBlindGroupKey(facts.catalogueGroupKey, facts.seriesId) !== declaredSeriesId) {
+        violations.push({
+          windowId: win.id,
+          field,
+          curtainTypeId: productId,
+          seriesId: declaredSeriesId,
+          reason: "series_mismatch",
+        });
+      }
+      return;
+    }
     if (facts.seriesId !== declaredSeriesId) {
       violations.push({
         windowId: win.id,
@@ -156,7 +176,7 @@ export function findSelectionViolations(
       });
       return;
     }
-    // A declared series must be a live, pickable one — except when it is just
+    // A declared curtain series must be a live, pickable one — except when it is just
     // the home of an archived product legitimately retained on this window.
     const seriesFacts = seriesById.get(declaredSeriesId);
     if ((!seriesFacts || !seriesFacts.isActive) && !isRetainedArchived) {
@@ -177,7 +197,7 @@ export function findSelectionViolations(
       // stripped by windowValues() and must not gate the save either.
       if (win.variant === "track") continue;
       if (win.variant === "blind") {
-        checkProduct(win, "blind_type_id", win.blind_type_id, undefined, { kind: "line" });
+        checkProduct(win, "blind_type_id", win.blind_type_id, win.blind_series_key, { kind: "line" });
       } else {
         checkProduct(win, "day_curtain_type_id", win.day_curtain_type_id, win.day_series_id, {
           kind: "category",

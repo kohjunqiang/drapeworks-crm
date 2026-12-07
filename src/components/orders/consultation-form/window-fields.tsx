@@ -5,6 +5,14 @@ import { Controller, useFormContext, useWatch } from "react-hook-form";
 
 import { AppSelect, FormSelect } from "@/components/ui/app-select";
 import {
+  blindGroupFieldNeedsHeal,
+  blindGroupOptions,
+  blindOptionGroupKey,
+  blindProductsForGroup,
+  effectiveBlindGroupField,
+  shouldClearBlindProductOnGroupChange,
+} from "@/lib/curtain-types/blind-selection";
+import {
   effectiveSeriesId,
   productsForSeries,
   selectionCompatibleWithSeries,
@@ -40,8 +48,10 @@ export type CurtainTypeOption = {
   saleSgdCents: number | null;
   // Series name alone, for the live quote's cost breakdown.
   seriesName: string | null;
-  // Series identity — the series-first pickers group on this.
+  // Series identity — the curtain series-first pickers group on this.
   seriesId: string | null;
+  // Independent blind catalogue key; null before the explicit refresh.
+  catalogueGroupKey: string | null;
   // False on an archived row included because a saved window still selects
   // it: rendered as Discontinued on that window, pickable nowhere.
   isActive: boolean;
@@ -263,6 +273,10 @@ export function WindowFields({
     `${base}.night_curtain_type_id`,
     formState,
   ).error?.message;
+  const blindProductError = getFieldState(
+    `${base}.blind_type_id`,
+    formState,
+  ).error?.message;
 
   // Measurements, notes and an optional unequal curtain split survive a
   // covering switch so an accidental toggle does not destroy entered data.
@@ -357,6 +371,8 @@ export function WindowFields({
   const dayId = useWatch({ control, name: `${base}.day_curtain_type_id` });
   const nightId = useWatch({ control, name: `${base}.night_curtain_type_id` });
   const blindId = useWatch({ control, name: `${base}.blind_type_id` });
+  const blindSeriesField =
+    useWatch({ control, name: `${base}.blind_series_key` }) ?? "";
 
   // PRICED blinds only. An unpriced blind would quote at S$0 sale while still
   // charging the blinds install rate — a silently negative margin — so it is
@@ -382,6 +398,16 @@ export function WindowFields({
     nightSeriesField,
     nightSelected?.seriesId,
   );
+  const blindSelected = blindId
+    ? blindOptions.find((option) => option.id === blindId)
+    : undefined;
+  const blindSelectedGroupKey = blindSelected
+    ? blindOptionGroupKey(blindSelected)
+    : null;
+  const blindSeriesKey = effectiveBlindGroupField(
+    blindSeriesField,
+    blindSelectedGroupKey,
+  );
 
   // Heal legacy recovered drafts: "" + product is always "field missing",
   // never a choice (None clears the product; a product can't be picked
@@ -403,6 +429,16 @@ export function WindowFields({
       });
     }
   }, [base, nightSeriesField, nightImpliedSeries, setValue]);
+  useEffect(() => {
+    if (
+      blindSelectedGroupKey &&
+      blindGroupFieldNeedsHeal(blindSeriesField, blindSelectedGroupKey)
+    ) {
+      setValue(`${base}.blind_series_key`, blindSelectedGroupKey, {
+        shouldDirty: true,
+      });
+    }
+  }, [base, blindSeriesField, blindSelectedGroupKey, setValue]);
 
   const daySeriesOptions = seriesOptionsForLayer(dayTypes, dayId);
   const nightSeriesOptions = seriesOptionsForLayer(nightTypes, nightId);
@@ -412,6 +448,27 @@ export function WindowFields({
   const nightProducts = nightSeriesId
     ? productsForSeries(nightTypes, nightSeriesId, nightId)
     : [];
+  const blindSeriesOptions = blindGroupOptions(blindOptions, blindId);
+  const blindProducts = blindSeriesKey
+    ? blindProductsForGroup(blindOptions, blindSeriesKey, blindId)
+    : [];
+
+  function onBlindSeriesChange(next: string) {
+    setValue(`${base}.blind_series_key`, next, { shouldDirty: true });
+    if (shouldClearBlindProductOnGroupChange(blindSelected, next, blindId)) {
+      setValue(`${base}.blind_type_id`, "", { shouldDirty: true });
+    }
+    clearErrors(`${base}.blind_type_id`);
+  }
+
+  function onBlindProductPicked(next: string) {
+    const selected = blindOptions.find((option) => option.id === next);
+    const group = selected ? blindOptionGroupKey(selected) : null;
+    if (next && group && group !== blindSeriesField) {
+      setValue(`${base}.blind_series_key`, group, { shouldDirty: true });
+    }
+    clearErrors(`${base}.blind_type_id`);
+  }
 
   // Changing a series clears an incompatible product on THIS layer only —
   // the other layer's selection, preview and quote are untouched. Choosing
@@ -491,20 +548,93 @@ export function WindowFields({
             Price a blind series under Product → Blinds.
           </p>
         )}
-        <div className="col-span-2 sm:col-span-4">
-          <label className="block text-xs font-medium text-slate-600 mb-1">
+        <div className="col-span-2 sm:col-span-3">
+          <label
+            htmlFor={`room-${roomIndex}-window-${windowIndex}-blind-series`}
+            className="block text-xs font-medium text-slate-600 mb-1"
+          >
+            Blind Series
+          </label>
+          <Controller
+            control={control}
+            name={`${base}.blind_series_key`}
+            render={({ field }) => (
+              <AppSelect
+                id={`room-${roomIndex}-window-${windowIndex}-blind-series`}
+                value={(field.value as string) ?? ""}
+                onChange={onBlindSeriesChange}
+                noneLabel="— None —"
+                triggerClassName="w-full min-h-11"
+                options={blindSeriesOptions}
+              />
+            )}
+          />
+        </div>
+        <div className="col-span-2 sm:col-span-3">
+          <label
+            htmlFor={`room-${roomIndex}-window-${windowIndex}-blind-product`}
+            className="block text-xs font-medium text-slate-600 mb-1"
+          >
             Blind
           </label>
-          <FormSelect
+          <Controller
             control={control}
             name={`${base}.blind_type_id`}
-            noneLabel="— Select —"
-            options={blindOptions.map((c) => ({
-              value: c.id,
-              label: c.label,
-            }))}
+            render={({ field }) => (
+              <AppSelect
+                id={`room-${roomIndex}-window-${windowIndex}-blind-product`}
+                value={(field.value as string) ?? ""}
+                onChange={(next) => {
+                  field.onChange(next);
+                  onBlindProductPicked(next);
+                }}
+                noneLabel={blindSeriesKey ? undefined : "— None —"}
+                placeholder="Select a blind"
+                disabled={!blindSeriesKey}
+                ariaInvalid={!!blindProductError}
+                ariaDescribedBy={
+                  blindProductError
+                    ? `room-${roomIndex}-window-${windowIndex}-blind-product-error`
+                    : undefined
+                }
+                triggerClassName="w-full min-h-11"
+                options={blindProducts.map((option) => ({
+                  value: option.id,
+                  label: option.isActive ? option.label : `${option.label} — Discontinued`,
+                }))}
+              />
+            )}
           />
+          {blindProductError && (
+            <p
+              id={`room-${roomIndex}-window-${windowIndex}-blind-product-error`}
+              role="alert"
+              className="mt-1 text-xs text-red-600"
+            >
+              {blindProductError}
+            </p>
+          )}
           <Preview options={blindOptions} selectedId={blindId} />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="block text-xs font-medium text-slate-600 mb-1">
+            Width (cm)
+          </label>
+          <input
+            type="number"
+            className={INPUT_CLS}
+            {...register(`${base}.width_cm`)}
+          />
+        </div>
+        <div className="sm:col-span-2">
+          <label className="block text-xs font-medium text-slate-600 mb-1">
+            Height (cm)
+          </label>
+          <input
+            type="number"
+            className={INPUT_CLS}
+            {...register(`${base}.height_cm`)}
+          />
         </div>
         <div className="col-span-2 sm:col-span-2">
           <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -520,26 +650,6 @@ export function WindowFields({
               { value: "Single Left", label: "Left" },
               { value: "Single Right", label: "Right" },
             ]}
-          />
-        </div>
-        <div className="sm:col-span-3">
-          <label className="block text-xs font-medium text-slate-600 mb-1">
-            Width (cm)
-          </label>
-          <input
-            type="number"
-            className={INPUT_CLS}
-            {...register(`${base}.width_cm`)}
-          />
-        </div>
-        <div className="sm:col-span-3">
-          <label className="block text-xs font-medium text-slate-600 mb-1">
-            Height (cm)
-          </label>
-          <input
-            type="number"
-            className={INPUT_CLS}
-            {...register(`${base}.height_cm`)}
           />
         </div>
         <AddonCheckboxes

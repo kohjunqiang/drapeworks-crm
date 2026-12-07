@@ -24,7 +24,7 @@ const GONE = "aaaaaaaa-0000-0000-0000-000000000099";
 const types = new Map<string, CurtainTypeFacts>([
   [DAY, { status: "Active", seriesId: SERIES_DAY, category: "Day", productLine: "curtain" }],
   [NIGHT, { status: "Active", seriesId: SERIES_NIGHT, category: "Night", productLine: "curtain" }],
-  [BLIND, { status: "Active", seriesId: "blind-series", category: null, productLine: "blind" }],
+  [BLIND, { status: "Active", seriesId: "blind-series", catalogueGroupKey: "roller", category: null, productLine: "blind" }],
   [DEAD_DAY, { status: "Archived", seriesId: SERIES_DAY, category: "Day", productLine: "curtain" }],
   [DEAD_NIGHT, { status: "Archived", seriesId: SERIES_NIGHT, category: "Night", productLine: "curtain" }],
 ]);
@@ -201,6 +201,54 @@ describe("findSelectionViolations", () => {
         reason: "inactive_series",
       },
     ]);
+  });
+
+  it("accepts a blind in its declared catalogue group independently of parent pricing-series active state", () => {
+    const violations = check([
+      room([{ variant: "blind", blind_type_id: BLIND, blind_series_key: "roller" }]),
+    ]);
+    expect(violations).toEqual([]);
+  });
+
+  it("rejects a blind chosen under the wrong catalogue group", () => {
+    const violations = check([
+      room([{ variant: "blind", blind_type_id: BLIND, blind_series_key: "combi" }]),
+    ]);
+    expect(violations).toEqual([
+      {
+        windowId: undefined,
+        field: "blind_type_id",
+        curtainTypeId: BLIND,
+        seriesId: "combi",
+        reason: "series_mismatch",
+      },
+    ]);
+  });
+
+  it("rejects a blind series chosen with no product", () => {
+    const violations = check([
+      room([{ variant: "blind", blind_series_key: "roller" }]),
+    ]);
+    expect(violations).toEqual([
+      { windowId: undefined, field: "blind_type_id", seriesId: "roller", reason: "series_without_product" },
+    ]);
+  });
+
+  it("accepts a pre-refresh blind through its legacy physical-series group", () => {
+    const legacyTypes = new Map<string, CurtainTypeFacts>([
+      ["legacy-blind", { status: "Active", seriesId: "legacy-pricing", category: null, productLine: "blind" }],
+    ]);
+    const violations = findSelectionViolations(
+      [room([{
+        variant: "blind",
+        blind_type_id: "legacy-blind",
+        blind_series_key: "legacy-series:legacy-pricing",
+      }])],
+      legacyTypes,
+      series,
+      new Map(),
+    );
+    expect(violations).toEqual([]);
   });
 });
 

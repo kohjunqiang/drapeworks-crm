@@ -16,6 +16,7 @@ import "server-only";
 import { db } from "@/lib/db/kysely";
 import { loadWindowCalcAddons } from "@/lib/db/window-addons";
 import type { RoomType } from "@/lib/db/schema";
+import { blindProcurementLabel } from "@/lib/curtain-types/blind-manifest";
 import { STATUS_LABELS, statusIndex } from "@/lib/status-flow";
 import { windowLabel } from "@/lib/orders/window-label";
 import { customerReference } from "./customer-reference";
@@ -326,7 +327,9 @@ async function loadLines(
       "day_cs.vendor_id as day_vendor_id",
       "night_ct.label as night_label",
       "night_cs.vendor_id as night_vendor_id",
+      "blind_ct.id as blind_catalogue_type_id",
       "blind_ct.label as blind_label",
+      "blind_ct.catalogue_group_key as blind_catalogue_group_key",
       "blind_cs.vendor_id as blind_vendor_id",
       "blind_cs.name as blind_name",
       "blind_cs.name_cn as blind_name_cn",
@@ -423,7 +426,13 @@ async function loadLines(
           w.blind_name_cn ?? typeLabels.get("blind"),
           w.blind_name ?? "Blind",
         ),
-        fabricLabel: w.blind_label,
+        fabricLabel: w.blind_label
+          ? blindProcurementLabel({
+              id: w.blind_catalogue_type_id,
+              groupKey: w.blind_catalogue_group_key,
+              label: w.blind_label,
+            })
+          : null,
         blackout,
         sFold: false,
       });

@@ -456,16 +456,18 @@ export async function findZohoEstimatesByCrmQuoteKey(crmQuoteKey: string): Promi
     // whenever that parameter is supplied. List each bounded page and inspect
     // the CRM Quote Key on the records themselves.
     //
-    // Estimate list summaries already carry the configured custom field as a
-    // dynamic key (e.g. `cf_crm_quote_key`) plus _formatted/_unformatted
-    // companions, while the `custom_fields` array only exists on the full
-    // record. When a summary carries our api_name as a string (or null/empty)
-    // it is authoritative for the negative — a full GET is needed only for a
-    // candidate match (verified against custom_fields) or for a summary where
-    // absence cannot be proven: missing key or a malformed non-string value.
-    // Unknown summaries get a small bounded full-read budget; exceeding it or
-    // hitting an unverifiable record fails closed rather than scanning the
-    // whole organization N+1. Calls stay proportional to pages + matches.
+    // Zoho omits an empty custom field from estimate list summaries rather
+    // than returning it with a null or empty value — verified against the
+    // live organization on 2026-12-08, where summaries either carried
+    // cf_crm_quote_key with a non-empty string or omitted the key entirely,
+    // and sampled full records behind omitted keys had no CRM Quote Key.
+    // A missing api_name key therefore proves the negative without a full
+    // GET. A present string/null/empty value remains authoritative for the
+    // negative; only an exact match is full-read and verified against
+    // custom_fields. A present but malformed non-string, non-null value
+    // cannot prove either outcome, so it retains the bounded unknown-summary
+    // full-read budget below; exceeding it or hitting an unverifiable record
+    // fails closed rather than scanning the whole organization N+1.
     const query = new URLSearchParams({ page: String(page), per_page: "200" });
     const json = await request<ZohoEnvelope & {
       estimates?: Array<ZohoEstimate & Record<string, unknown>>;
@@ -477,15 +479,18 @@ export async function findZohoEstimatesByCrmQuoteKey(crmQuoteKey: string): Promi
     }
     for (const summary of json.estimates) {
       const summaryHasKey = Object.prototype.hasOwnProperty.call(summary, binding.crmKeyApiName);
-      const summaryValue = summaryHasKey ? summary[binding.crmKeyApiName] : undefined;
+      // Zoho omits empty custom fields from list summaries, so absence of
+      // the key proves this estimate has no CRM Quote Key.
+      if (!summaryHasKey) continue;
+      const summaryValue = summary[binding.crmKeyApiName];
       // A present key with a string/null/empty value proves the negative;
-      // anything else (missing key, object/array/number) cannot.
-      const summaryKnown = summaryHasKey && (summaryValue == null || typeof summaryValue === "string");
+      // a malformed non-string, non-null value cannot.
+      const summaryKnown = summaryValue === null || typeof summaryValue === "string";
       if (summaryKnown && summaryValue !== crmQuoteKey) continue;
       if (!summaryKnown) {
         unknownFullReads += 1;
         if (unknownFullReads > UNKNOWN_SUMMARY_FULL_READ_BUDGET) {
-          throw new Error(`Zoho quotation lookup could not verify ${unknownFullReads} estimate summaries (CRM Quote Key missing from list data). Retry; if it persists, verify the field under Integrations.`);
+          throw new Error(`Zoho quotation lookup could not verify ${unknownFullReads} estimate summaries (CRM Quote Key unreadable in list data). Retry; if it persists, verify the field under Integrations.`);
         }
       }
       const estimate = await getZohoEstimate(summary.estimate_id);

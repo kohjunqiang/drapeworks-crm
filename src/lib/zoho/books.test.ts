@@ -35,8 +35,8 @@ describe("Zoho Books transport safety", () => {
   });
 
   it("checks full estimate records when reconciling a non-unique CRM Quote Key", async () => {
-    const unrelated = { estimate_id: "other", estimate_number: "Q-0", status: "draft", total: 50 };
-    const matching = { estimate_id: "match", estimate_number: "Q-1", status: "draft", total: 100 };
+    const unrelated = { estimate_id: "other", estimate_number: "Q-0", status: "draft", total: 50, cf_crm_quote_key: "crm-key" };
+    const matching = { estimate_id: "match", estimate_number: "Q-1", status: "draft", total: 100, cf_crm_quote_key: "crm-key" };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(envelope({ code: 0, estimates: [unrelated, matching], page_context: { has_more_page: false } }))
       .mockResolvedValueOnce(envelope({ code: 0, estimate: { ...unrelated, custom_fields: [] } }))
@@ -92,6 +92,7 @@ describe("Zoho Books transport safety", () => {
   it("reconciles an uncertain create response by CRM Quote Key without posting twice", async () => {
     const recovered = {
       estimate_id: "recovered", estimate_number: "Q-1", status: "draft", total: 100,
+      cf_crm_quote_key: "crm-key",
       custom_fields: [{ api_name: "cf_crm_quote_key", value: "crm-key" }],
     };
     const fetchMock = vi.fn()
@@ -901,14 +902,74 @@ describe("estimate CRM Quote Key scan", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("still proves absence via a full read when a summary lacks the api_name key", async () => {
+  it("proves absence without a full read when summaries lack the api_name key", async () => {
     const fetchMock = vi.fn()
-      .mockResolvedValueOnce(envelope({ code: 0, estimates: [{ estimate_id: "a", estimate_number: "QT-1" }], page_context: { has_more_page: false } }))
+      .mockResolvedValueOnce(envelope({
+        code: 0,
+        estimates: [
+          { estimate_id: "a", estimate_number: "QT-1" },
+          { estimate_id: "b", estimate_number: "QT-2" },
+        ],
+        page_context: { has_more_page: false },
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { findZohoEstimatesByCrmQuoteKey } = await import("./books");
+    await expect(findZohoEstimatesByCrmQuoteKey("wanted")).resolves.toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips 84 keyless summaries and full-reads only the matching candidate", async () => {
+    const keylessSummaries = Array.from({ length: 84 }, (_, index) => ({
+      estimate_id: `keyless-${index}`,
+      estimate_number: `QT-KEYLESS-${index}`,
+    }));
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({
+        code: 0,
+        estimates: [
+          ...keylessSummaries,
+          { estimate_id: "match", estimate_number: "QT-MATCH", cf_crm_quote_key: "wanted" },
+        ],
+        page_context: { has_more_page: false },
+      }))
+      .mockResolvedValueOnce(envelope({
+        code: 0,
+        estimate: { estimate_id: "match", estimate_number: "QT-MATCH", custom_fields: [{ api_name: "cf_crm_quote_key", value: "wanted" }] },
+      }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { findZohoEstimatesByCrmQuoteKey } = await import("./books");
+    await expect(findZohoEstimatesByCrmQuoteKey("wanted")).resolves.toEqual([expect.objectContaining({ estimate_id: "match" })]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("still full-reads a summary whose api_name value is malformed", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({
+        code: 0,
+        estimates: [{ estimate_id: "a", estimate_number: "QT-1", cf_crm_quote_key: { unexpected: true } }],
+        page_context: { has_more_page: false },
+      }))
       .mockResolvedValueOnce(envelope({ code: 0, estimate: { estimate_id: "a", custom_fields: [] } }));
     vi.stubGlobal("fetch", fetchMock);
     const { findZohoEstimatesByCrmQuoteKey } = await import("./books");
     await expect(findZohoEstimatesByCrmQuoteKey("wanted")).resolves.toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/estimates/a");
+  });
+
+  it("fails closed when malformed summaries exceed the full-read budget", async () => {
+    const malformedSummaries = Array.from({ length: 51 }, (_, index) => ({
+      estimate_id: `malformed-${index}`,
+      estimate_number: `QT-MALFORMED-${index}`,
+      cf_crm_quote_key: { unexpected: true },
+    }));
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, estimates: malformedSummaries, page_context: { has_more_page: false } }))
+      .mockImplementation(async () => envelope({ code: 0, estimate: { estimate_id: "full", custom_fields: [] } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { findZohoEstimatesByCrmQuoteKey } = await import("./books");
+    await expect(findZohoEstimatesByCrmQuoteKey("wanted")).rejects.toThrow("could not verify 51 estimate summaries (CRM Quote Key unreadable in list data)");
+    expect(fetchMock).toHaveBeenCalledTimes(51);
   });
 
   it("paginates completely and fails closed on a malformed page", async () => {

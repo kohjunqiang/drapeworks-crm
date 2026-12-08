@@ -187,7 +187,7 @@ function retryDelayMs(response: Response, attempt: number): number {
   return Math.min(300 * 2 ** attempt, 2_000);
 }
 
-async function requestRaw<T extends ZohoEnvelope>(path: string, init: RequestInit = {}, attempt = 0, forceRefresh = false, noRetry = false): Promise<T> {
+async function requestRaw<T extends ZohoEnvelope>(path: string, init: RequestInit = {}, attempt = 0, forceRefresh: boolean | { staleTokenVersion: number } = false, noRetry = false): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   // A non-GET failure below is classified before the caller sees it; make sure
   // failures before dispatch (auth context, organisation settings) read as
@@ -227,7 +227,7 @@ async function requestRaw<T extends ZohoEnvelope>(path: string, init: RequestIni
     throw error;
   }
   if (!noRetry && method !== "POST" && response.status === 401 && attempt === 0) {
-    return requestRaw<T>(path, init, 1, true);
+    return requestRaw<T>(path, init, 1, { staleTokenVersion: context.tokenVersion });
   }
   // Parse before deciding anything: an unreadable body cannot prove a refusal,
   // and a transient HTTP status must retry before the error is surfaced.
@@ -248,7 +248,7 @@ async function requestRaw<T extends ZohoEnvelope>(path: string, init: RequestIni
     // once so the user's explicit retry lands on a live token; the write
     // itself is never re-sent automatically.
     try {
-      await getZohoAccessContext(true, path.startsWith("/invoices") || path.startsWith("/customerpayments") || path.startsWith("/contacts"));
+      await getZohoAccessContext({ staleTokenVersion: context.tokenVersion }, path.startsWith("/invoices") || path.startsWith("/customerpayments") || path.startsWith("/contacts"));
     } catch { /* the original refusal below is still the answer */ }
   }
   if (!response.ok) {
@@ -377,7 +377,7 @@ export async function updateZohoPrimaryContactSalutation(input: { contactId: str
   // title must fail before ANY network call, with the same message create
   // uses.
   const salutation = parseZohoSalutation(input.salutation);
-  const context = await getZohoAccessContext(true, true);
+  const context = await getZohoAccessContext(false, true);
   requireScope(context, "ZohoBooks.contacts.UPDATE", CONTACTS_UPDATE_SCOPE_MESSAGE);
   const contact = await getZohoContact(input.contactId);
   const persons = contact.contact_persons ?? [];

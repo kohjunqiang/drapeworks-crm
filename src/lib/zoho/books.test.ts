@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("./connection", () => ({
-  getZohoAccessContext: vi.fn(async () => ({ accessToken: "token", organizationId: "org", apiBaseUrl: "https://www.zohoapis.com/books/v3", crmKeyApiName: "cf_crm_quote_key", crmKeyFieldId: "field", estimateTemplateId: "template", requestedScopes: ["ZohoBooks.invoices.READ", "ZohoBooks.invoices.CREATE", "ZohoBooks.invoices.UPDATE", "ZohoBooks.customerpayments.READ", "ZohoBooks.customerpayments.CREATE"] })),
+  getZohoAccessContext: vi.fn(async () => ({ accessToken: "token", organizationId: "org", apiBaseUrl: "https://www.zohoapis.com/books/v3", crmKeyApiName: "cf_crm_quote_key", crmKeyFieldId: "field", estimateTemplateId: "template", tokenVersion: 1, requestedScopes: ["ZohoBooks.invoices.READ", "ZohoBooks.invoices.CREATE", "ZohoBooks.invoices.UPDATE", "ZohoBooks.customerpayments.READ", "ZohoBooks.customerpayments.CREATE"] })),
   getZohoConnectionSummary: vi.fn(async () => ({ connection: { status: "connected", estimate_crm_key_api_name: "cf_crm_quote_key", estimate_crm_key_id: "field", estimate_template_id: "template", verified_capabilities: { crmKeyUnique: false } } })),
   // The financial write path reads capabilities through this side-effect-free
   // accessor — mirroring the default non-unique field.
@@ -530,9 +530,13 @@ describe("updateZohoPrimaryContactSalutation", () => {
       .mockResolvedValueOnce(envelope({ code: 0, contact: { ...CONTACT, contact_name: "Dr. Jia Jun" } }));
     vi.stubGlobal("fetch", fetchMock);
     const { updateZohoPrimaryContactSalutation } = await import("./books");
+    const connection = await import("./connection");
+    vi.mocked(connection.getZohoAccessContext).mockClear();
 
     await updateZohoPrimaryContactSalutation({ contactId: "c-1", salutation: "Dr", name: "Jia Jun" });
 
+    expect(connection.getZohoAccessContext).toHaveBeenNthCalledWith(1, false, true);
+    expect(vi.mocked(connection.getZohoAccessContext).mock.calls.every(([forceRefresh]) => forceRefresh === false)).toBe(true);
     // Documented endpoint: PUT /contacts/contactpersons/{contact_person_id},
     // with contact_id + first_name required and every WRITABLE stored field
     // preserved. Read-only fields must not go out — Zoho rejects them with
@@ -1025,7 +1029,7 @@ describe("financial authentication recovery", () => {
     const input = { customerId: "customer", orderId: "order", date: "2026-12-04", lines: [{ name: "Curtain", description: "", quantity: 1, rate: 10, discount: "0%" }] };
     await expect(createZohoOrderInvoice(input)).rejects.toBeInstanceOf(ZohoRequestRejectedError);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(connection.getZohoAccessContext).toHaveBeenCalledWith(true, true);
+    expect(connection.getZohoAccessContext).toHaveBeenCalledWith({ staleTokenVersion: 1 }, true);
     await expect(createZohoOrderInvoice(input)).resolves.toMatchObject({ invoice_id: "invoice-after-explicit-retry" });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

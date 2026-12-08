@@ -394,6 +394,93 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
       expect(await connectionStatus()).toBe("connected");
     });
 
+    it("shares one Zoho refresh fetch between concurrent callers", async () => {
+      await seedConnection("connected", -1000);
+      const fetchMock = vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return new Response(JSON.stringify({ access_token: "rotated-access", expires_in: 3600 }), { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const contexts = await Promise.all(Array.from({ length: 10 }, () => getZohoAccessContext()));
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      for (const context of contexts) {
+        expect(context.accessToken).toBe("rotated-access");
+        expect(context.tokenVersion).toBe(2);
+      }
+    });
+
+    it("uses the newer stored token when the refresh compare-and-set loses", async () => {
+      await seedConnection("connected", -1000);
+      const external = encryptZohoToken("external-access", AAD);
+      const fetchMock = vi.fn(async () => {
+        await db.updateTable("zoho_connections").set({
+          access_token_ciphertext: external.ciphertext,
+          access_token_nonce: external.nonce,
+          access_token_tag: external.tag,
+          access_token_expires_at: new Date(Date.now() + 3_600_000),
+          token_version: 2,
+          last_error: null,
+        }).where("id", "=", CONNECTION_ID).execute();
+        return new Response(JSON.stringify({ access_token: "rotated-access", expires_in: 3600 }), { status: 200 });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const context = await getZohoAccessContext();
+
+      expect(context.accessToken).toBe("external-access");
+      expect(context.tokenVersion).toBe(2);
+      const stored = await db.selectFrom("zoho_connections").select(["token_version", "access_token_ciphertext"])
+        .where("environment", "=", ENV).executeTakeFirst();
+      expect(stored?.token_version).toBe(2);
+      expect(stored?.access_token_ciphertext).toBe(external.ciphertext);
+    });
+
+    it("does not refresh a stale token version when the stored version is newer", async () => {
+      await seedConnection("connected");
+      const newer = encryptZohoToken("newer-access", AAD);
+      await db.updateTable("zoho_connections").set({
+        access_token_ciphertext: newer.ciphertext,
+        access_token_nonce: newer.nonce,
+        access_token_tag: newer.tag,
+        access_token_expires_at: new Date(Date.now() + 3_600_000),
+        token_version: 2,
+      }).where("id", "=", CONNECTION_ID).execute();
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ access_token: "rotated-access", expires_in: 3600 }), { status: 200 }));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const context = await getZohoAccessContext({ staleTokenVersion: 1 });
+
+      expect(context.accessToken).toBe("newer-access");
+      expect(context.tokenVersion).toBe(2);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("does not clobber a reconnect that bumped token_version before invalid_grant arrived", async () => {
+      await seedConnection("connected", -1000);
+      const reconnected = encryptZohoToken("reconnected-access", AAD);
+      vi.stubGlobal("fetch", vi.fn(async () => {
+        await db.updateTable("zoho_connections").set({
+          status: "connected",
+          access_token_ciphertext: reconnected.ciphertext,
+          access_token_nonce: reconnected.nonce,
+          access_token_tag: reconnected.tag,
+          access_token_expires_at: new Date(Date.now() + 3_600_000),
+          token_version: 2,
+          last_error: null,
+        }).where("id", "=", CONNECTION_ID).execute();
+        return new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 });
+      }));
+
+      await expect(getZohoAccessContext()).rejects.toThrow("Zoho authorization must be renewed (invalid_grant)");
+
+      expect(await connectionStatus()).toBe("connected");
+      const stored = await db.selectFrom("zoho_connections").select("token_version")
+        .where("environment", "=", ENV).executeTakeFirst();
+      expect(stored?.token_version).toBe(2);
+    });
+
     it("does not call Zoho while the access token is still valid", async () => {
       await seedConnection("connected");
       const fetchMock = vi.fn(async () => new Response("{}", { status: 500 }));

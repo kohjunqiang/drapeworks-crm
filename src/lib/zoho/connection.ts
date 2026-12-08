@@ -3,7 +3,7 @@ import "server-only";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { sql, type Selectable, type Transaction } from "kysely";
 
-import type { DB, Json, ZohoPendingConnections } from "@/lib/db/schema";
+import type { DB, Json, ZohoConnections, ZohoPendingConnections } from "@/lib/db/schema";
 import { db } from "@/lib/db/kysely";
 
 import { decryptZohoToken, encryptZohoToken } from "./crypto";
@@ -540,66 +540,138 @@ export type ZohoAccessContext = {
   requestedScopes: string[];
 };
 
-export async function getZohoAccessContext(forceRefresh = false, allowPartial = false): Promise<ZohoAccessContext> {
-  const env = environment();
-  const result = await db.transaction().execute(async (trx) => {
-    const row = await trx.selectFrom("zoho_connections").selectAll().where("environment", "=", env).forUpdate().executeTakeFirst();
-    if (!row || (row.status !== "connected" && !(allowPartial && row.status === "partial")) || !row.organization_id || !row.access_token_ciphertext || !row.access_token_nonce || !row.access_token_tag || !row.access_token_expires_at || !row.refresh_token_ciphertext || !row.refresh_token_nonce || !row.refresh_token_tag) {
-      throw new Error("Zoho Books is not connected. Ask an admin to connect it under Integrations.");
-    }
-    if (!allowPartial && (!row.estimate_crm_key_api_name || !row.estimate_crm_key_id || !row.estimate_template_id)) {
-      throw new Error("Zoho Books organization settings are not verified. Ask an admin to reconnect it under Integrations.");
-    }
-    const context = (accessToken: string, tokenVersion = row.token_version): ZohoAccessContext => ({
-      connectionId: row.id, tokenVersion,
-      accessToken, organizationId: row.organization_id!, apiBaseUrl: `${row.api_domain}/books/v3`,
-      crmKeyApiName: row.estimate_crm_key_api_name, crmKeyFieldId: row.estimate_crm_key_id,
-      estimateTemplateId: row.estimate_template_id, requestedScopes: row.requested_scopes,
-    });
-    const stillValid = new Date(row.access_token_expires_at).getTime() > Date.now() + 60_000;
-    let accessToken = decryptZohoToken({ ciphertext: row.access_token_ciphertext, nonce: row.access_token_nonce, tag: row.access_token_tag }, aad(env));
-    if (stillValid && !forceRefresh) return { context: context(accessToken), error: null };
+type ZohoConnectionRow = Selectable<ZohoConnections>;
+type ZohoForceRefresh = boolean | { staleTokenVersion: number };
 
-    const refreshToken = decryptZohoToken({ ciphertext: row.refresh_token_ciphertext, nonce: row.refresh_token_nonce, tag: row.refresh_token_tag }, aad(env));
-    const params = new URLSearchParams({ refresh_token: refreshToken, client_id: required("ZOHO_OAUTH_CLIENT_ID"), client_secret: required("ZOHO_OAUTH_CLIENT_SECRET"), grant_type: "refresh_token" });
-    let refresh: { access_token?: string; expires_in?: number; error?: string } | null = null;
-    try {
-      const response = await fetch(`${row.accounts_server}/oauth/v2/token`, {
-        method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: params,
-        cache: "no-store", signal: AbortSignal.timeout(15_000),
-      });
-      // Only a parsed OAuth error identifies a definitive grant revocation.
-      // The body is parsed for its error field alone and never logged.
-      const body = await response.json().catch(() => null) as { access_token?: string; expires_in?: number; error?: string } | null;
-      if (!response.ok) refresh = { error: body?.error ?? `http_${response.status}` };
-      else refresh = body;
-    } catch {
-      refresh = null;
-    }
-    // Only a definitive grant revocation persists reconnect_required. On the
-    // refresh_token grant Zoho returns invalid_grant, and invalid_code when the
-    // refresh token was revoked/deleted (Zoho OAuth docs) — both mean the stored
-    // grant is dead. Any other error, rate limit, 5xx, malformed or missing
-    // body, and network failure keep the connection intact and simply fail this
-    // call so it can be retried.
-    if (refresh?.error === "invalid_grant" || refresh?.error === "invalid_code") {
-      await trx.updateTable("zoho_connections").set({ status: "reconnect_required", last_error: "Zoho authorization must be renewed" }).where("id", "=", row.id).execute();
-      return { context: null, error: `Zoho authorization must be renewed (${refresh.error})` };
-    }
-    if (!refresh?.access_token) {
-      return { context: null, error: "Zoho authorization could not be refreshed. Check the connection and try again." };
-    }
-    accessToken = refresh.access_token;
-    const encrypted = encryptZohoToken(accessToken, aad(env));
-    await trx.updateTable("zoho_connections").set({
+// Token refresh is single-flight within this process for the exact stored
+// credential version. Cross-process races are settled by the token_version
+// compare-and-set in refreshZohoAccessToken below.
+const refreshFlights = new Map<string, Promise<ZohoConnectionRow>>();
+
+function connectionShapeUsable(row: ZohoConnectionRow | undefined): row is ZohoConnectionRow {
+  return Boolean(row?.organization_id && row.access_token_ciphertext && row.access_token_nonce && row.access_token_tag && row.access_token_expires_at && row.refresh_token_ciphertext && row.refresh_token_nonce && row.refresh_token_tag);
+}
+
+function assertZohoConnectionUsable(row: ZohoConnectionRow | undefined, allowPartial: boolean): asserts row is ZohoConnectionRow {
+  if (!row || (row.status !== "connected" && !(allowPartial && row.status === "partial")) || !connectionShapeUsable(row)) {
+    throw new Error("Zoho Books is not connected. Ask an admin to connect it under Integrations.");
+  }
+  if (!allowPartial && (!row.estimate_crm_key_api_name || !row.estimate_crm_key_id || !row.estimate_template_id)) {
+    throw new Error("Zoho Books organization settings are not verified. Ask an admin to reconnect it under Integrations.");
+  }
+}
+
+function accessContext(row: ZohoConnectionRow, accessToken: string): ZohoAccessContext {
+  return {
+    connectionId: row.id, tokenVersion: row.token_version,
+    accessToken, organizationId: row.organization_id!, apiBaseUrl: `${row.api_domain}/books/v3`,
+    crmKeyApiName: row.estimate_crm_key_api_name, crmKeyFieldId: row.estimate_crm_key_id,
+    estimateTemplateId: row.estimate_template_id, requestedScopes: row.requested_scopes,
+  };
+}
+
+function readZohoConnection(env: string) {
+  return db.selectFrom("zoho_connections").selectAll().where("environment", "=", env).executeTakeFirst();
+}
+
+function decryptStoredAccessToken(row: ZohoConnectionRow, env: string): string {
+  if (!row.access_token_ciphertext || !row.access_token_nonce || !row.access_token_tag) {
+    throw new Error("Zoho Books is not connected. Ask an admin to connect it under Integrations.");
+  }
+  return decryptZohoToken({ ciphertext: row.access_token_ciphertext, nonce: row.access_token_nonce, tag: row.access_token_tag }, aad(env));
+}
+
+function decryptStoredRefreshToken(row: ZohoConnectionRow, env: string): string {
+  if (!row.refresh_token_ciphertext || !row.refresh_token_nonce || !row.refresh_token_tag) {
+    throw new Error("Zoho Books is not connected. Ask an admin to connect it under Integrations.");
+  }
+  return decryptZohoToken({ ciphertext: row.refresh_token_ciphertext, nonce: row.refresh_token_nonce, tag: row.refresh_token_tag }, aad(env));
+}
+
+function validStoredAccessToken(row: ZohoConnectionRow, env: string): string | null {
+  if (!row.access_token_expires_at || new Date(row.access_token_expires_at).getTime() <= Date.now() + 60_000) return null;
+  return decryptStoredAccessToken(row, env);
+}
+
+async function refreshZohoAccessToken(row: ZohoConnectionRow, env: string): Promise<ZohoConnectionRow> {
+  const refreshToken = decryptStoredRefreshToken(row, env);
+  const params = new URLSearchParams({ refresh_token: refreshToken, client_id: required("ZOHO_OAUTH_CLIENT_ID"), client_secret: required("ZOHO_OAUTH_CLIENT_SECRET"), grant_type: "refresh_token" });
+  let refresh: { access_token?: string; expires_in?: number; error?: string } | null = null;
+  try {
+    const response = await fetch(`${row.accounts_server}/oauth/v2/token`, {
+      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: params,
+      cache: "no-store", signal: AbortSignal.timeout(15_000),
+    });
+    // Only a parsed OAuth error identifies a definitive grant revocation.
+    // The body is parsed for its error field alone and never logged.
+    const body = await response.json().catch(() => null) as { access_token?: string; expires_in?: number; error?: string } | null;
+    if (!response.ok) refresh = { error: body?.error ?? `http_${response.status}` };
+    else refresh = body;
+  } catch {
+    refresh = null;
+  }
+  // Only a definitive grant revocation persists reconnect_required. On the
+  // refresh_token grant Zoho returns invalid_grant, and invalid_code when the
+  // refresh token was revoked/deleted (Zoho OAuth docs) — both mean the stored
+  // grant is dead. Any other error, rate limit, 5xx, malformed or missing
+  // body, and network failure keep the connection intact and simply fail this
+  // call so it can be retried. The compare-and-set keeps a concurrent reconnect
+  // (which increments token_version) from being clobbered by this stale result.
+  if (refresh?.error === "invalid_grant" || refresh?.error === "invalid_code") {
+    await db.updateTable("zoho_connections").set({ status: "reconnect_required", last_error: "Zoho authorization must be renewed" })
+      .where("id", "=", row.id).where("token_version", "=", row.token_version)
+      .where("status", "in", ["connected", "partial"]).execute();
+    throw new Error(`Zoho authorization must be renewed (${refresh.error})`);
+  }
+  if (refresh?.access_token) {
+    const encrypted = encryptZohoToken(refresh.access_token, aad(env));
+    const updated = await db.updateTable("zoho_connections").set({
       access_token_ciphertext: encrypted.ciphertext, access_token_nonce: encrypted.nonce, access_token_tag: encrypted.tag,
       access_token_expires_at: new Date(Date.now() + (refresh.expires_in ?? 3600) * 1000), token_version: row.token_version + 1,
       last_error: null,
-    }).where("id", "=", row.id).execute();
-    return { context: context(accessToken, row.token_version + 1), error: null };
-  });
-  if (result.error || !result.context) throw new Error(result.error ?? "Zoho authorization must be renewed");
-  return result.context;
+    }).where("id", "=", row.id).where("token_version", "=", row.token_version)
+      .where("status", "in", ["connected", "partial"])
+      .returningAll().executeTakeFirst();
+    if (updated) return updated;
+  }
+
+  // Either the refresh itself failed, or another process/request won the
+  // compare-and-set while the Zoho call was in flight. A newer stored token is
+  // the authoritative outcome; use it instead of overwriting or failing.
+  const stored = await readZohoConnection(env);
+  if (!stored || !["connected", "partial"].includes(stored.status) || !connectionShapeUsable(stored)) {
+    throw new Error("Zoho Books is not connected. Ask an admin to connect it under Integrations.");
+  }
+  if (stored.token_version > row.token_version && validStoredAccessToken(stored, env)) return stored;
+  throw new Error("Zoho authorization could not be refreshed. Check the connection and try again.");
+}
+
+function refreshZohoAccessTokenOnce(row: ZohoConnectionRow, env: string): Promise<ZohoConnectionRow> {
+  const key = `${row.id}:${row.token_version}`;
+  const existing = refreshFlights.get(key);
+  if (existing) return existing;
+  const flight = Promise.resolve().then(() => refreshZohoAccessToken(row, env));
+  refreshFlights.set(key, flight);
+  void flight
+    .finally(() => {
+      if (refreshFlights.get(key) === flight) refreshFlights.delete(key);
+    })
+    .catch(() => undefined);
+  return flight;
+}
+
+export async function getZohoAccessContext(forceRefresh: ZohoForceRefresh = false, allowPartial = false): Promise<ZohoAccessContext> {
+  const env = environment();
+  const row = await readZohoConnection(env);
+  assertZohoConnectionUsable(row, allowPartial);
+
+  const forced = forceRefresh === true || (typeof forceRefresh === "object" && row.token_version <= forceRefresh.staleTokenVersion);
+  const accessToken = validStoredAccessToken(row, env);
+  if (!forced && accessToken) return accessContext(row, accessToken);
+
+  const latest = await refreshZohoAccessTokenOnce(row, env);
+  assertZohoConnectionUsable(latest, allowPartial);
+  return accessContext(latest, decryptStoredAccessToken(latest, env));
 }
 
 export async function verifyZohoConnection(actorId: string): Promise<"connected" | "partial"> {

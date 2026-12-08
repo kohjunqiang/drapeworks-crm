@@ -28,10 +28,11 @@ type RawShipmentRow = {
 
 function setupOrder(
   currentStatus = "installation_completed",
-  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number } = {},
+  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number; paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null } } = {},
 ) {
   const state = { status: currentStatus };
   const values = vi.fn();
+  const lockedTables: string[] = [];
   const shipmentWrites: {
     value: Record<string, unknown>;
     set: Record<string, unknown>;
@@ -41,7 +42,10 @@ function setupOrder(
       const chain: Record<string, unknown> = {
         select: () => chain,
         where: () => chain,
-        forUpdate: () => chain,
+        forUpdate: () => {
+          lockedTables.push(table);
+          return chain;
+        },
         executeTakeFirst: async () => undefined,
         execute: async () => [],
       };
@@ -53,6 +57,8 @@ function setupOrder(
           appointment_id: null,
           lead_id: null,
         });
+      } else if (table === "order_invoice_ledger") {
+        chain.executeTakeFirst = async () => opts.paymentLedger ?? undefined;
       } else if (table === "order_quotations") {
         chain.executeTakeFirst = async () => opts.quotation ?? undefined;
       } else if (table === "order_shipments") {
@@ -93,7 +99,7 @@ function setupOrder(
     })),
   };
   mocks.transaction.mockReturnValue({ execute: async (callback: (tx: typeof trx) => unknown) => callback(trx) });
-  return { values, shipmentWrites, state, trx };
+  return { values, shipmentWrites, state, trx, lockedTables };
 }
 
 const arrivedShipment: RawShipmentRow = {
@@ -166,6 +172,31 @@ describe("order completion payment confirmation", () => {
     const { values } = setupOrder("deposit_received");
     await advanceOrderStatus({ orderId, expectedStatus: "deposit_received" });
     expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "po_ready", note: null }));
+  });
+});
+
+describe("deposit payment in-flight guard", () => {
+  it.each([
+    ["a held payment claim", { payment_state: "idle", claim_token: "claim-1", claim_kind: "payment" }],
+    ["a pending payment", { payment_state: "pending", claim_token: null, claim_kind: null }],
+    ["an uncertain payment", { payment_state: "uncertain", claim_token: null, claim_kind: null }],
+  ])("rejects advancing out of deposit_received with %s", async (_label, paymentLedger) => {
+    const { trx, lockedTables } = setupOrder("deposit_received", { paymentLedger });
+
+    await expect(advanceOrderStatus({ orderId, expectedStatus: "deposit_received" })).rejects.toThrow("Open the invoice workspace and reconcile the payment first.");
+    expect(trx.insertInto).not.toHaveBeenCalled();
+    expect(lockedTables).toEqual(["orders", "order_invoice_ledger"]);
+  });
+
+  it.each([
+    ["an idle payment", { payment_state: "idle", claim_token: null, claim_kind: null }],
+    ["a linked payment", { payment_state: "linked", claim_token: null, claim_kind: null }],
+    ["an invoice-only claim", { payment_state: "idle", claim_token: "claim-1", claim_kind: "create" }],
+  ])("advances out of deposit_received with %s", async (_label, paymentLedger) => {
+    const { values } = setupOrder("deposit_received", { paymentLedger });
+
+    await advanceOrderStatus({ orderId, expectedStatus: "deposit_received" });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "po_ready" }));
   });
 });
 

@@ -97,6 +97,26 @@ describe("zohoAdoptionIssues", () => {
     expect(adoptedTotalMatches(zohoLinesFromEstimate(estimate), estimate)).toBe(true);
   });
 
+  it("accepts Zoho echoes matching the CRM half-cent rounding rule", () => {
+    const estimate = remote({
+      total: 114.47,
+      line_items: [{ name: "Curtain", quantity: 1, rate: 120.5, discount: "5%", discount_amount: 6.03, item_total: 114.47 }],
+    });
+    expect(zohoAdoptionIssues(estimate)).toEqual([]);
+    expect(adoptedTotalMatches(zohoLinesFromEstimate(estimate), estimate)).toBe(true);
+  });
+
+  it("reports a self-consistent one-cent echo as different Zoho rounding", () => {
+    const estimate = remote({
+      total: 114.48,
+      line_items: [{ name: "Curtain", quantity: 1, rate: 120.5, discount: "5%", discount_amount: 6.02, item_total: 114.48 }],
+    });
+    const issues = zohoAdoptionIssues(estimate);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toContain("rounded differently in Zoho");
+    expect(adoptedTotalMatches(zohoLinesFromEstimate(estimate), estimate)).toBe(false);
+  });
+
   it.each([
     ["a discount_amount contradicting the percentage", { line_items: [{ name: "Sheer", quantity: 2, rate: 100, discount: "10%", discount_amount: 25 }] }],
     ["an item_total contradicting the percentage", { line_items: [{ name: "Sheer", quantity: 2, rate: 100, discount: "10%", item_total: 175 }] }],

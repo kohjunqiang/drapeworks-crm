@@ -307,6 +307,36 @@ describe("Zoho Books transport safety", () => {
   });
 });
 
+describe("listZohoCustomerPayments", () => {
+  it("reads customerpayments across two pages", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({ code: 0, customerpayments: [{ payment_id: "pay-1" }], page_context: { has_more_page: true } }))
+      .mockResolvedValueOnce(envelope({ code: 0, customerpayments: [{ payment_id: "pay-2" }], page_context: { has_more_page: false } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { listZohoCustomerPayments } = await import("./books");
+
+    await expect(listZohoCustomerPayments("customer-1")).resolves.toEqual([{ payment_id: "pay-1" }, { payment_id: "pay-2" }]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("page=1");
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain("page=2");
+  });
+
+  it.each([
+    ["the old customer_payments key", { code: 0, customer_payments: [{ payment_id: "pay-1" }], page_context: { has_more_page: false } }],
+    ["a missing has_more_page flag", { code: 0, customerpayments: [], page_context: {} }],
+    ["a non-boolean has_more_page flag", { code: 0, customerpayments: [], page_context: { has_more_page: "false" } }],
+    ["a payment summary without payment_id", { code: 0, customerpayments: [{ payment_number: "PAY-1" }], page_context: { has_more_page: false } }],
+    ["a non-array customerpayments value", { code: 0, customerpayments: null, page_context: { has_more_page: false } }],
+  ])("throws fail-closed on %s", async (_label, body) => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope(body));
+    vi.stubGlobal("fetch", fetchMock);
+    const { listZohoCustomerPayments } = await import("./books");
+
+    await expect(listZohoCustomerPayments("customer-1")).rejects.toThrow("Zoho customer payment lookup returned an incomplete page");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("createZohoContact", () => {
   it("creates an individual customer with a primary contact person carrying the CRM details", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 0, contact: { contact_id: "c-1", contact_name: "Jia Jun" } }));

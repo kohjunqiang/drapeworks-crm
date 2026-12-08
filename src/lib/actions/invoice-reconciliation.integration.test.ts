@@ -81,6 +81,15 @@ describe.skipIf(!url)("invoice-only actual Postgres actions",()=>{
  it("current order product or measurement context changes require explicit item review",async()=>{await create();await sql`update public.orders set extra_install_sgd_cents=100 where id=${orderId}::uuid`.execute(db);const r=await preview();expect(r.sourceCurrent).toBe(false);expect(r.equal).toBe(false);await confirmCurrentInvoiceItems({orderId,fingerprint:r.fingerprint,confirm:true});expect((await preview()).equal).toBe(true);expectNoPaymentUse();});
  it("total amendment cannot PUT a stale stored commercial total",async()=>{await create();await sql`update public.orders set price_quoted_cents=500000 where id=${orderId}::uuid`.execute(db);const r=await preview();await expect(selectInvoiceSource({orderId,fingerprint:r.mutationFingerprint,choice:"crm",confirm:true})).rejects.toThrow("current order");expect(mocks.put).not.toHaveBeenCalled();expectNoPaymentUse();});
  it("lost creation response recovers its UUID invoice through GET only before invoice sync",async()=>{await save();const createRemote=mocks.create.getMockImplementation()!;mocks.create.mockImplementation(async(...args:unknown[])=>{await createRemote(...args);throw new Error("response lost");});let r=await preview();await expect(createInvoiceFromOrder({orderId,fingerprint:r.fingerprint})).rejects.toThrow("unconfirmed");r=await preview();expect(r.canReconcile).toBe(true);expect(await reconcileOrderInvoiceUi({orderId,fingerprint:r.fingerprint})).toEqual({ok:true,data:undefined});r=await preview();await continueOrderInvoice({orderId,fingerprint:r.fingerprint});expect(mocks.create).toHaveBeenCalledTimes(1);expect((await db.selectFrom("order_status_events").select("status").where("order_id","=",orderId).execute()).map(e=>e.status)).toEqual(["order_recorded"]);expectNoPaymentUse();});
+ it("a created invoice whose read-back cannot be normalized is left uncertain for reconciliation",async()=>{
+  await save();const createRemote=mocks.create.getMockImplementation()!;
+  mocks.create.mockImplementation(async(input:{orderId:string;customerId:string;lines:NonNullable<ZohoInvoice["line_items"]>})=>{const created=await createRemote(input);invoice!.line_items![0].item_total=1;return created;});
+  const r=await preview();await expect(createInvoiceFromOrder({orderId,fingerprint:r.fingerprint})).rejects.toThrow("needs reconciliation");
+  const ledger=await loadInvoiceLedger(orderId);
+  expect(ledger?.invoice_state).toBe("uncertain");expect(ledger?.claim_token).toBeTruthy();expect(ledger?.claim_kind).toBe("create");expect(ledger?.invoice_id).toBeNull();
+  expect((await protectedState()).events.map(e=>e.status)).toEqual(["order_recorded"]);
+  expect(mocks.create).toHaveBeenCalledTimes(1);expectNoPaymentUse();
+ });
  it("a successful create response with empty remote tax IDs completes linked instead of uncertain",async()=>{
   await save();const createRemote=mocks.create.getMockImplementation()!;
   mocks.create.mockImplementation(async(input:{orderId:string;customerId:string;lines:NonNullable<ZohoInvoice["line_items"]>})=>{const created:ZohoInvoice=await createRemote(input);created.line_items=created.line_items!.map(line=>({...line,tax_id:""}));invoice=created;return structuredClone(created);});
@@ -184,15 +193,30 @@ describe.skipIf(!url)("invoice-only actual Postgres actions",()=>{
   expect(state.order.current_status).toBe("order_recorded");
   expect(state.events.map(e=>e.status)).toEqual(["order_recorded"]);
  });
- it("a pending or uncertain payment claim does not block the handoff and stays untouched",async()=>{
+ it("a pending or uncertain payment claim blocks the handoff and stays untouched",async()=>{
   await create();const claim=randomUUID();
   await sql`update public.order_invoice_ledger set payment_id='local-claim',payment_number='LOCAL-1',payment_state='uncertain',claim_token=${claim}::uuid,claim_kind='payment' where order_id=${orderId}::uuid`.execute(db);
-  const r=await preview();expect(r.canContinueToManufacturing).toBe(true);
-  await advanceOrderStatus({orderId,expectedStatus:"order_recorded",invoiceReviewedDeposit:true,invoiceFingerprint:r.fingerprint});
+  const r=await preview();expect(r.canContinueToManufacturing).toBe(false);
+  await expect(advanceOrderStatus({orderId,expectedStatus:"order_recorded",invoiceReviewedDeposit:true,invoiceFingerprint:r.fingerprint})).rejects.toThrow("reconcile the payment first");
   const state=await protectedState();
-  expect(state.order.current_status).toBe("deposit_received");
+  expect(state.order.current_status).toBe("order_recorded");
   expect(state.ledger).toEqual({payment_id:"local-claim",payment_number:"LOCAL-1",payment_state:"uncertain",claim_token:claim,claim_kind:"payment"});
-  expect(state.events.map(e=>e.status)).toEqual(["order_recorded","deposit_received"]);
+  expect(state.events.map(e=>e.status)).toEqual(["order_recorded"]);
+  expectNoPaymentUse();
+ });
+ it("re-checks a payment claim that appears after the invoice review is prepared",async()=>{
+  await create();const r=await preview();const claim=randomUUID();const real=mocks.invoice.getMockImplementation()!;let injected=false;
+  mocks.invoice.mockImplementation(async(id:string)=>{
+   const document=await real(id);
+   if(!injected){injected=true;await sql`update public.order_invoice_ledger set payment_state='pending',claim_token=${claim}::uuid,claim_kind='payment' where order_id=${orderId}::uuid`.execute(db);}
+   return document;
+  });
+  await expect(advanceOrderStatus({orderId,expectedStatus:"order_recorded",invoiceReviewedDeposit:true,invoiceFingerprint:r.fingerprint})).rejects.toThrow("reconcile the payment first");
+  expect(injected).toBe(true);
+  const state=await protectedState();
+  expect(state.order.current_status).toBe("order_recorded");
+  expect(state.ledger).toEqual({payment_id:null,payment_number:null,payment_state:"pending",claim_token:claim,claim_kind:"payment"});
+  expect(state.events.map(e=>e.status)).toEqual(["order_recorded"]);
   expectNoPaymentUse();
  });
  it("rejects a confirm whose displayed fingerprint is stale after the deposit changed",async()=>{

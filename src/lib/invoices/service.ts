@@ -9,10 +9,11 @@ import type { JsonObject, OrderInvoiceLedger } from "@/lib/db/invoice-ledger-sch
 import { requireSession, requireRole } from "@/lib/auth/require-role";
 import { UserFacingError } from "@/lib/user-facing-error";
 import { windowLabel } from "@/lib/orders/window-label";
-import { commercialEqual, commercialFromQuotation, commercialFingerprint, commercialUpdateLines, commercialWriteIssues, invoiceUpdateIssues, normalizeCommercialInvoice, type CommercialInvoice } from "@/lib/quotations/commercial-invoice";
+import { commercialEqual, commercialFromQuotation, commercialFingerprint, commercialUpdateLines, commercialWriteIssues, createdInvoiceMatches, invoiceUpdateIssues, normalizeCommercialInvoice, type CommercialInvoice } from "@/lib/quotations/commercial-invoice";
 import { quotationLineSchema } from "@/lib/validation/quotation";
 import { quotePayloadHash } from "@/lib/quotations/hash";
 import { verifyExistingDepositPayment } from "@/lib/quotations/deposit-verification";
+import { paymentOperationInFlight, PAYMENT_IN_FLIGHT_MESSAGE } from "@/lib/invoices/payment-guard";
 import { invoiceNumberFor } from "@/lib/quotations/document-numbers";
 import { todayInSingapore } from "@/lib/leads/sg-date";
 import { createZohoOrderInvoice, assertZohoCustomerPaymentsReady, createZohoCustomerPayment, getZohoInvoice, getZohoInvoiceBinding, getZohoDepositPaymentConfig, listZohoCustomerInvoices, listZohoCustomerPayments, getZohoCustomerPayment, updateZohoInvoiceCommercial, getZohoContact, ZohoRequestRejectedError, type ZohoInvoice } from "@/lib/zoho/books";
@@ -161,9 +162,9 @@ export async function invoicePreview(orderId:string) {
   // One explicit next action once the invoice matches: confirm the recorded CRM
   // deposit and open manufacturing. Already-verified orders stay eligible — the
   // handoff is the stage transition, not another verification.
-  const canContinueToManufacturing=Boolean(c.equal&&c.operator&&!c.order.is_draft&&["order_recorded","quotation_sent"].includes(c.order.current_status)&&c.invoice&&c.ledger?.invoice_id===c.invoice.invoice_id&&c.ledger.invoice_state==="linked"&&!unresolvedInvoiceOperation(c.ledger)&&c.order.deposit_cents>0&&c.order.deposit_cents<=c.order.price_quoted_cents);
+  const canContinueToManufacturing=Boolean(c.equal&&c.operator&&!c.order.is_draft&&["order_recorded","quotation_sent"].includes(c.order.current_status)&&c.invoice&&c.ledger?.invoice_id===c.invoice.invoice_id&&c.ledger.invoice_state==="linked"&&!unresolvedInvoiceOperation(c.ledger)&&!paymentOperationInFlight(c.ledger)&&c.order.deposit_cents>0&&c.order.deposit_cents<=c.order.price_quoted_cents);
   const receipt=await depositReceiptPreview(c);
-  return {receipt,orderId,fingerprint:c.fingerprint,mutationFingerprint:c.mutationFingerprint,stage:c.order.current_status,totalCents:c.order.price_quoted_cents,depositCents:c.order.deposit_cents,canContinueToManufacturing,itemEditorIssue:itemEditorIssue(c.crm),sourceContext:c.sourceContext,customerLinked:Boolean(c.customerId),sourceCurrent:c.sourceCurrent,crm:c.crm,zoho:c.zoho,equal:c.equal,syncComplete,invoiceId:c.invoice?.invoice_id??null,invoicePdfAvailable:Boolean(c.invoice&&c.ledger?.invoice_id===c.invoice.invoice_id),receiptPdfAvailable:Boolean(c.ledger?.payment_id&&c.ledger.payment_state==="linked"&&c.ledger.invoice_state==="linked"&&!c.ledger.claim_token&&!c.ledger.legacy_unresolved),depositRecorded:Boolean(c.ledger?.payment_id&&c.ledger.payment_state==="linked"&&!c.ledger.claim_token),invoiceNumber:c.invoice?.invoice_number??null,invoiceStatus:c.invoice?.status??null,issue:c.issue,operator:c.operator,admin:c.admin,editable:editableStages.includes(c.order.current_status)&&!c.order.is_draft,canCreate:Boolean(c.customerId&&c.crm&&c.sourceCurrent&&!c.invoice&&!unresolvedInvoiceOperation(c.ledger)),canReconcile:Boolean(c.invoice&&c.ledger?.claim_token&&["create","update"].includes(c.ledger.claim_kind??"")),canReconcilePayment:Boolean(c.invoice&&c.ledger?.claim_token&&c.ledger.claim_kind==="payment"&&c.equal),pendingClaim:c.ledger?.claim_kind??null,paymentUnresolved:Boolean(c.ledger&&(["pending","uncertain"].includes(c.ledger.payment_state)||(c.ledger.claim_token&&c.ledger.claim_kind==="payment"))),uncertain:unresolvedInvoiceOperation(c.ledger),candidates:c.invoice?[]:c.candidates.map(i=>({id:i.invoice_id,number:i.invoice_number??i.invoice_id,total:i.total??null,status:i.status??"unknown"})),updateIssues:c.invoice?[...invoiceUpdateIssues(c.invoice),...commercialWriteIssues(c.crm),...commercialWriteIssues(c.zoho)]:[]};
+  return {receipt,orderId,fingerprint:c.fingerprint,mutationFingerprint:c.mutationFingerprint,stage:c.order.current_status,totalCents:c.order.price_quoted_cents,depositCents:c.order.deposit_cents,canContinueToManufacturing,itemEditorIssue:itemEditorIssue(c.crm),sourceContext:c.sourceContext,customerLinked:Boolean(c.customerId),sourceCurrent:c.sourceCurrent,crm:c.crm,zoho:c.zoho,equal:c.equal,syncComplete,invoiceId:c.invoice?.invoice_id??null,invoicePdfAvailable:Boolean(c.invoice&&c.ledger?.invoice_id===c.invoice.invoice_id),receiptPdfAvailable:Boolean(c.ledger?.payment_id&&c.ledger.payment_state==="linked"&&c.ledger.invoice_state==="linked"&&!c.ledger.claim_token&&!c.ledger.legacy_unresolved),depositRecorded:Boolean(c.ledger?.payment_id&&c.ledger.payment_state==="linked"&&!c.ledger.claim_token),invoiceNumber:c.invoice?.invoice_number??null,invoiceStatus:c.invoice?.status??null,issue:c.issue,operator:c.operator,admin:c.admin,editable:editableStages.includes(c.order.current_status)&&!c.order.is_draft,canCreate:Boolean(c.customerId&&c.crm&&c.sourceCurrent&&!c.invoice&&!unresolvedInvoiceOperation(c.ledger)),canReconcile:Boolean(c.invoice&&c.ledger?.claim_token&&["create","update"].includes(c.ledger.claim_kind??"")),canReconcilePayment:Boolean(c.invoice&&c.ledger?.claim_token&&c.ledger.claim_kind==="payment"&&c.equal),pendingClaim:c.ledger?.claim_kind??null,paymentUnresolved:paymentOperationInFlight(c.ledger),uncertain:unresolvedInvoiceOperation(c.ledger),candidates:c.invoice?[]:c.candidates.map(i=>({id:i.invoice_id,number:i.invoice_number??i.invoice_id,total:i.total??null,status:i.status??"unknown"})),updateIssues:c.invoice?[...invoiceUpdateIssues(c.invoice),...commercialWriteIssues(c.crm),...commercialWriteIssues(c.zoho)]:[]};
 }
 export async function saveInvoiceDocument(orderId:string,fingerprint:string,document:CommercialInvoice) {
   await requireRole(["admin","ops"]);const c=await invoiceContext(orderId);editable(c);
@@ -218,8 +219,15 @@ export async function createOrderInvoice(orderId:string,fingerprint:string,confi
     await assertReceipt?.();
     attempted=true;remote=await createZohoOrderInvoice({customerId:c.customerId,orderId,lines,date:todayInSingapore(),invoiceNumber:invoiceNumber??undefined});
   } catch(error) { if(!attempted||error instanceof ZohoRequestRejectedError){await releaseUnsentClaim(c,token,"invoice");throw error instanceof UserFacingError?error:new UserFacingError("Existing invoices could not be checked. No invoice was sent. Retry the check.");} await uncertain(c,token,"invoice");throw new UserFacingError("Invoice creation is unconfirmed. Retry the read-only check; a second invoice will not be created."); }
-  const verified=await getZohoInvoice(remote.invoice_id);validInvoice(verified,remote.invoice_id,c.customerId);
-  if((invoiceNumber&&(remote.invoice_number!==invoiceNumber||verified.invoice_number!==invoiceNumber))||verified.reference_number!==marker(orderId)||!commercialEqual(c.crm,normalizeCommercialInvoice(verified))) {await uncertain(c,token,"invoice");throw new UserFacingError("The created invoice needs reconciliation. No second invoice will be created.");}
+  let verified:ZohoInvoice;
+  try {
+    verified=await getZohoInvoice(remote.invoice_id);
+    validInvoice(verified,remote.invoice_id,c.customerId);
+    if(!createdInvoiceMatches({crm:c.crm,verified,remoteNumber:remote.invoice_number,invoiceNumber,marker:marker(orderId)})) throw new Error("Created invoice does not match its CRM request");
+  } catch {
+    await uncertain(c,token,"invoice");
+    throw new UserFacingError("The created invoice needs reconciliation. No second invoice will be created.");
+  }
   await db.transaction().execute(async trx=>{await verifyClaim(c,token,trx);await assertReceipt?.(trx);await setLink(trx,c,verified);await sql`update public.order_invoice_ledger set claim_token=null,claim_kind=null,verified_fingerprint=${commercialFingerprint(c.crm!)} where order_id=${orderId}::uuid`.execute(trx);await audit(trx,c,"invoice_created",c.crm);});
 }
 async function noAllocations(invoice:ZohoInvoice,customer:string) {
@@ -321,12 +329,14 @@ export async function prepareInvoiceDepositReview(orderId:string,fingerprint:str
   if(c.order.is_draft||!["order_recorded","quotation_sent"].includes(c.order.current_status)) throw new UserFacingError("The recorded-deposit handoff is only available before the deposit stage.");
   if(!c.customerId||!c.invoice||!c.zoho||!c.crm||!c.sourceCurrent||!c.equal||c.crm.totalCents!==c.order.price_quoted_cents) throw new UserFacingError("Resolve the current invoice comparison before confirming the deposit.");
   if(!c.ledger?.invoice_id||c.ledger.invoice_id!==c.invoice.invoice_id||c.ledger.invoice_state!=="linked"||unresolvedInvoiceOperation(c.ledger)) throw new UserFacingError("Reconcile the pending invoice operation before continuing.");
+  if(paymentOperationInFlight(c.ledger)) throw new UserFacingError(PAYMENT_IN_FLIGHT_MESSAGE);
   if(c.order.deposit_cents<=0||c.order.deposit_cents>c.order.price_quoted_cents) throw new UserFacingError("A positive recorded deposit no greater than the order total is required before continuing to manufacturing.");
   return c;
 }
 export async function assertInvoiceDepositReview(c:Context,trx:Transaction<DB>) {
   const now=await assertInvoiceCurrent(c,trx);
   if(!now.ledger?.invoice_id||now.ledger.invoice_id!==c.invoice!.invoice_id||now.ledger.invoice_state!=="linked"||unresolvedInvoiceOperation(now.ledger)||!now.ledger.document||commercialFingerprint(now.ledger.document)!==commercialFingerprint(c.crm!)||now.ledger.source_fingerprint!==now.sourceFingerprint) throw new UserFacingError("The linked invoice changed while it was being verified. Refresh first.");
+  if(paymentOperationInFlight(now.ledger)) throw new UserFacingError(PAYMENT_IN_FLIGHT_MESSAGE);
   return now;
 }
 export async function usesInvoiceWorkspace(orderId:string) {

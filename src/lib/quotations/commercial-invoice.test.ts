@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commercialEqual, commercialUpdateLines, commercialFromQuotation, exactCents, invoiceUpdateIssues, normalizeCommercialInvoice } from "./commercial-invoice";
+import { commercialEqual, commercialUpdateLines, commercialFromQuotation, createdInvoiceMatches, exactCents, invoiceUpdateIssues, normalizeCommercialInvoice } from "./commercial-invoice";
 import type { ZohoInvoice } from "@/lib/zoho/books";
 const line = { item_id: "a", name: "Curtain", description: "Room", quantity: 2, rate: 50, discount: "0%" };
 const invoice: ZohoInvoice = { invoice_id: "i", total: 100, line_items: [line] };
@@ -43,10 +43,39 @@ describe("commercial invoice authority", () => {
     expect(commercialEqual(document, reordered)).toBe(true);
   });
   it("preserves percent semantics through the three-cent rounding boundary", () => {
-    const document = normalizeCommercialInvoice({ invoice_id: "i", total: 0.02, line_items: [{ name: "Tiny", quantity: 1, rate: 0.03, discount: "50%" }] });
+    const document = normalizeCommercialInvoice({ invoice_id: "i", total: 0.01, line_items: [{ name: "Tiny", quantity: 1, rate: 0.03, discount: "50%" }] });
     const payload = commercialUpdateLines(document);
     expect(payload[0].discount).toBe("50%");
-    expect(commercialEqual(document, normalizeCommercialInvoice({ invoice_id: "i", total: 0.02, line_items: payload }))).toBe(true);
+    expect(commercialEqual(document, normalizeCommercialInvoice({ invoice_id: "i", total: 0.01, line_items: payload }))).toBe(true);
+  });
+  it("keeps percent discount and net exactly additive on a whole-cent gross", () => {
+    const document = normalizeCommercialInvoice({ invoice_id: "i", total: 114.47, line_items: [{ name: "Curtain", quantity: 1, rate: 120.5, discount: "5%" }] });
+    expect(document.lines[0]).toMatchObject({ discountCents: 603, totalCents: 11447 });
+    expect(document.lines[0].discountCents + document.lines[0].totalCents).toBe(12050);
+  });
+  it("accepts Zoho's exact half-cent echoes and a self-consistent one-cent tie without throwing", () => {
+    const crm = normalizeCommercialInvoice({ invoice_id: "i", total: 114.47, line_items: [{ name: "Curtain", quantity: 1, rate: 120.5, discount: "5%" }] });
+    const exactEcho = normalizeCommercialInvoice({ invoice_id: "i", total: 114.47, line_items: [{ name: "Curtain", quantity: 1, rate: 120.5, discount: "5%", discount_amount: 6.03, item_total: 114.47 }] });
+    expect(commercialEqual(crm, exactEcho)).toBe(true);
+    const tiedEcho = normalizeCommercialInvoice({ invoice_id: "i", total: 114.48, line_items: [{ name: "Curtain", quantity: 1, rate: 120.5, discount: "5%", discount_amount: 6.02, item_total: 114.48 }] });
+    expect(tiedEcho.lines[0]).toMatchObject({ discountCents: 602, totalCents: 11448 });
+    expect(tiedEcho.lines[0].discountCents + tiedEcho.lines[0].totalCents).toBe(12050);
+    expect(commercialEqual(crm, tiedEcho)).toBe(false);
+  });
+  it.each([
+    ["inconsistent echoes", { discount_amount: 6.02, item_total: 114.47 }, 114.47],
+    ["a two-cent self-consistent echo", { discount_amount: 6.01, item_total: 114.49 }, 114.49],
+  ])("rejects %s", (_label, echo, total) => {
+    expect(() => normalizeCommercialInvoice({ invoice_id: "i", total, line_items: [{ name: "Curtain", quantity: 1, rate: 120.5, discount: "5%", ...echo }] })).toThrow();
+  });
+  it("createdInvoiceMatches compares the created document and never throws on malformed read-backs", () => {
+    const crm = normalizeCommercialInvoice({ invoice_id: "i", total: 114.47, line_items: [{ name: "Curtain", quantity: 1, rate: 120.5, discount: "5%" }] });
+    const verified = { invoice_id: "inv-1", invoice_number: "INV-1", reference_number: "CRM-ORDER-order", total: 114.47, line_items: [{ name: "Curtain", quantity: 1, rate: 120.5, discount: "5%" }] };
+    expect(createdInvoiceMatches({ crm, verified, remoteNumber: "INV-1", invoiceNumber: "INV-1", marker: "CRM-ORDER-order" })).toBe(true);
+    expect(createdInvoiceMatches({ crm, verified, remoteNumber: "INV-1", invoiceNumber: "INV-1", marker: "CRM-ORDER-other" })).toBe(false);
+    const malformed = { invoice_id: "inv-1", invoice_number: "INV-1", reference_number: "CRM-ORDER-order" };
+    expect(() => createdInvoiceMatches({ crm, verified: malformed, remoteNumber: "INV-1", invoiceNumber: "INV-1", marker: "CRM-ORDER-order" })).not.toThrow();
+    expect(createdInvoiceMatches({ crm, verified: malformed, remoteNumber: "INV-1", invoiceNumber: "INV-1", marker: "CRM-ORDER-order" })).toBe(false);
   });
   it("initial quote basis and zero-tax invoice compare equal", () => {
     expect(commercialEqual(commercialFromQuotation([{ zohoItemId: "a", name: "Curtain", description: "Room", quantity: 2, rateCents: 5000, discountPercent: 0 }], 10000), normalizeCommercialInvoice(invoice))).toBe(true);

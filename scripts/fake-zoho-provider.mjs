@@ -370,7 +370,7 @@ function routeBooks(url, method, body) {
       let list = [...payments.values()];
       const customerId = q.get("customer_id");
       if (customerId) list = list.filter((p) => p.customer_id === customerId);
-      return envelope({ code: 0, customer_payments: list, page_context: { has_more_page: false } });
+      return envelope({ code: 0, customerpayments: list, page_context: { has_more_page: false } });
     }
     if (method === "POST") {
       const id = nextId("payment", "pay");

@@ -2,18 +2,10 @@ import type { ZohoInvoice } from "@/lib/zoho/books";
 import type { QuotationLineInput } from "@/lib/validation/quotation";
 import { stableJson } from "./model";
 import { quotePayloadHash } from "./hash";
+import { decimal, percentLineCents, rounded } from "./line-amounts";
 
 export type CommercialLine = { itemId: string | null; name: string; description: string; quantity: string; rateCents: number; discountCents: number; discountInput: string; totalCents: number; taxId: string | null; taxPercent: string | null };
 export type CommercialInvoice = { lines: CommercialLine[]; totalCents: number; taxCents: number; shippingCents: number; adjustmentCents: number; documentDiscountCents: number; taxes: Array<{ id: string | null; name: string; percent: string | null; amountCents: number }> };
-// Parse decimal values without a floating tolerance or rounding sub-cent input.
-function decimal(value: unknown): { numerator: bigint; scale: bigint; text: string } {
-  if (typeof value !== "string" && typeof value !== "number") throw new Error("Missing numeric value");
-  const text = String(value).trim();
-  if (!/^\d+(?:\.\d{1,6})?$/.test(text)) throw new Error("Invalid decimal value");
-  const [whole, fraction = ""] = text.split(".");
-  const normalized = `${BigInt(whole)}${fraction.replace(/0+$/, "") ? `.${fraction.replace(/0+$/, "")}` : ""}`;
-  return { numerator: BigInt(whole + fraction), scale: BigInt(10) ** BigInt(fraction.length), text: normalized };
-}
 export function exactCents(value: unknown): number {
   const parsed = decimal(value);
   if ((parsed.numerator * BigInt(100)) % parsed.scale) throw new Error("Money has fractions of a cent");
@@ -26,9 +18,6 @@ export function exactSignedCents(value: unknown): number {
   const text = String(value).trim();
   return text.startsWith("-") ? -exactCents(text.slice(1)) : exactCents(text);
 }
-const rounded = (numerator: bigint, denominator: bigint): number => numerator < BigInt(0)
-  ? -rounded(-numerator, denominator)
-  : Number((numerator * BigInt(2) + denominator) / (denominator * BigInt(2)));
 export function normalizeCommercialInvoice(invoice: ZohoInvoice): CommercialInvoice {
   if (!invoice.line_items?.length || invoice.line_items.length > 100) throw new Error("Invoice items are missing or exceed 100 lines");
   const taxCents = exactCents(invoice.tax_total ?? 0), shippingCents = exactCents(invoice.shipping_charge ?? 0), adjustmentCents = exactSignedCents(invoice.adjustment ?? 0);
@@ -47,8 +36,19 @@ export function normalizeCommercialInvoice(invoice: ZohoInvoice): CommercialInvo
     if (discountText.endsWith("%")) {
       const percent = decimal(discountText.slice(0, -1));
       if (percent.numerator > percent.scale * BigInt(100)) throw new Error("Invalid item discount");
-      discountCents = rounded(gross * percent.numerator, quantity.scale * percent.scale * BigInt(100));
-      totalCents = rounded(gross * (percent.scale * BigInt(100) - percent.numerator), quantity.scale * percent.scale * BigInt(100));
+      const rule = percentLineCents({ rateCents, quantity: quantity.text, percent: percent.text });
+      discountCents = rule.discountCents;
+      totalCents = rule.netCents;
+      if (rule.wholeCentGross && (line.discount_amount != null || line.item_total != null)) {
+        const echoedDiscount = line.discount_amount != null ? exactSignedCents(line.discount_amount) : null;
+        const echoedTotal = line.item_total != null ? exactSignedCents(line.item_total) : null;
+        const candidateDiscount = echoedDiscount ?? (echoedTotal !== null ? rule.grossCents - echoedTotal : rule.discountCents);
+        const candidateTotal = echoedTotal ?? rule.grossCents - candidateDiscount;
+        if (candidateDiscount + candidateTotal === rule.grossCents && Math.abs(candidateDiscount - rule.discountCents) <= 1) {
+          discountCents = candidateDiscount;
+          totalCents = candidateTotal;
+        }
+      }
     } else {
       discountCents = exactCents(line.discount ?? 0);
       totalCents = rounded(gross, quantity.scale) - discountCents;
@@ -72,6 +72,15 @@ export function normalizeCommercialInvoice(invoice: ZohoInvoice): CommercialInvo
 }
 export function commercialFromQuotation(lines: QuotationLineInput[], totalCents: number): CommercialInvoice {
   return normalizeCommercialInvoice({ invoice_id: "", total: totalCents / 100, line_items: lines.map(line => ({ item_id: line.zohoItemId ?? undefined, name: line.name, description: line.description, quantity: line.quantity, rate: line.rateCents / 100, discount: `${line.discountPercent}%` })) });
+}
+export function createdInvoiceMatches(input: { crm: CommercialInvoice; verified: ZohoInvoice; remoteNumber: string | undefined; invoiceNumber: string | null; marker: string }): boolean {
+  try {
+    if (input.invoiceNumber && (input.remoteNumber !== input.invoiceNumber || input.verified.invoice_number !== input.invoiceNumber)) return false;
+    if (input.verified.reference_number !== input.marker) return false;
+    return commercialEqual(input.crm, normalizeCommercialInvoice(input.verified));
+  } catch {
+    return false;
+  }
 }
 export function commercialFingerprint(document: CommercialInvoice): string {
   // Zoho reports untaxed lines with tax_id:"" and persisted snapshots may carry

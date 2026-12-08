@@ -12,6 +12,10 @@ import {
   assertInvoiceDepositReview,
   prepareInvoiceDepositReview,
 } from "@/lib/invoices/service";
+import {
+  depositPaymentInFlight,
+  PAYMENT_IN_FLIGHT_MESSAGE,
+} from "@/lib/invoices/payment-guard";
 import type { FulfilmentStatus } from "@/lib/db/schema";
 import { normalizeFreightNumber } from "@/lib/logistics/freight";
 import { resolveLeadForOrderSync } from "@/lib/actions/order-customer";
@@ -90,6 +94,9 @@ export async function advanceOrderStatus(input: unknown) {
     }
     if (order.current_status !== parsed.expectedStatus) {
       throw new UserFacingError("Order status already changed. Refresh and try again.");
+    }
+    if (order.current_status === "deposit_received" && await depositPaymentInFlight(trx, parsed.orderId)) {
+      throw new UserFacingError(PAYMENT_IN_FLIGHT_MESSAGE);
     }
     if (order.current_status === "installation_completed" && parsed.balanceReceivedConfirmed !== true) {
       throw new UserFacingError("Confirm that the remaining balance has been received before completing this order.");

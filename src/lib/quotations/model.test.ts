@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { defaultCustomerMessage, isGeneratedCustomerMessage, parseRateDraftCents, quotationDateOnly, quotationTotalCents, toLegacyZohoEstimatePayload, toZohoEstimatePayload } from "./model";
 import { matchesStoredZohoEstimate, quotePayloadHash } from "./hash";
+import { commercialFromQuotation } from "./commercial-invoice";
 
 // The documented Zoho contract: a line discount string ending in "%" is a
 // percentage of the line; a bare number is a flat amount off the line.
@@ -30,6 +31,13 @@ describe("quotation model", () => {
   });
   it("totals fractional quantities and line discounts in cents", () => {
     expect(quotationTotalCents([{ zohoItemId: null, name: "Track", description: "", quantity: 2.5, rateCents: 1000, discountPercent: 10 }])).toBe(2250);
+  });
+
+  it("keeps discount plus net equal to gross on an exact half-cent discount", () => {
+    const lines = [{ zohoItemId: null, name: "Curtain", description: "", quantity: 1, rateCents: 12050, discountPercent: 5 }];
+    expect(quotationTotalCents(lines)).toBe(11447);
+    expect(() => commercialFromQuotation(lines, quotationTotalCents(lines))).not.toThrow();
+    expect(commercialFromQuotation(lines, quotationTotalCents(lines)).lines[0]).toMatchObject({ discountCents: 603, totalCents: 11447 });
   });
 
   it("parses signed decimal rate drafts into integer cents", () => {

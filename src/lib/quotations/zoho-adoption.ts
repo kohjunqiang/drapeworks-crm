@@ -1,6 +1,7 @@
 import type { ZohoEstimate } from "@/lib/zoho/books";
 import { quotationLineSchema, type QuotationLineInput } from "@/lib/validation/quotation";
 import { quotationTotalCents } from "./model";
+import { percentLineCents } from "./line-amounts";
 
 // A Zoho line discount is unambiguous only when it carries the "%" sign (the
 // sync direction writes "15%"). A bare nonzero number on a response is a flat
@@ -16,6 +17,14 @@ export function zohoLineDiscountPercent(discount: unknown): number | null {
   }
   const value = Number(text);
   return Number.isFinite(value) && value === 0 ? 0 : null;
+}
+
+function zohoMoneyCents(value: unknown): number | null {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return null;
+  const cents = amount * 100;
+  const roundedCents = Math.round(cents);
+  return Math.abs(cents - roundedCents) <= 1e-6 ? roundedCents : null;
 }
 
 // A Zoho "YYYY-MM-DD" that is also a real calendar date — "2026-02-30" must
@@ -85,17 +94,50 @@ export function zohoAdoptionIssues(remote: ZohoEstimate): string[] {
     if (percent === null) {
       issues.push(`"${name}" has a discount that is not an explicit percentage the CRM can represent`);
     } else {
-      const gross = quantity * rate;
-      const expectedAmount = (gross * percent) / 100;
-      // Echoes are compared in integer cents: a whole-cent disagreement is a
-      // mismatch, and a non-finite echo is a mismatch too (NaN never compares).
-      if (line.discount_amount !== undefined && line.discount_amount !== null
-        && (!Number.isFinite(Number(line.discount_amount)) || Math.round(Number(line.discount_amount) * 100) !== Math.round(expectedAmount * 100))) {
-        issues.push(`"${name}" has a discount amount that does not match its percentage`);
-      }
-      if (line.item_total !== undefined && line.item_total !== null
-        && (!Number.isFinite(Number(line.item_total)) || Math.round(Number(line.item_total) * 100) !== Math.round((gross - expectedAmount) * 100))) {
-        issues.push(`"${name}" total does not match its quantity, rate and discount`);
+      const rateCents = Math.round(rate * 100);
+      const rateIsExact = Number.isFinite(rate) && Math.abs(rate * 100 - rateCents) <= 1e-6;
+      if (Number.isFinite(quantity) && quantity > 0 && rateIsExact) {
+        const expected = percentLineCents({ rateCents, quantity, percent });
+        // Echoes are compared in integer cents: a whole-cent disagreement is a
+        // mismatch, and a non-finite echo is a mismatch too (NaN never compares).
+        const hasDiscountEcho = line.discount_amount !== undefined && line.discount_amount !== null;
+        const hasTotalEcho = line.item_total !== undefined && line.item_total !== null;
+        const discountEcho = hasDiscountEcho ? zohoMoneyCents(line.discount_amount) : null;
+        const totalEcho = hasTotalEcho ? zohoMoneyCents(line.item_total) : null;
+        const malformedDiscountEcho = hasDiscountEcho && discountEcho === null;
+        const malformedTotalEcho = hasTotalEcho && totalEcho === null;
+        if (malformedDiscountEcho) {
+          issues.push(`"${name}" has a discount amount that does not match its percentage`);
+        }
+        if (malformedTotalEcho) {
+          issues.push(`"${name}" total does not match its quantity, rate and discount`);
+        }
+        if (!malformedDiscountEcho && !malformedTotalEcho && (hasDiscountEcho || hasTotalEcho)) {
+          if (expected.wholeCentGross) {
+            const candidateDiscount = discountEcho ?? (totalEcho !== null ? expected.grossCents - totalEcho : expected.discountCents);
+            const candidateTotal = totalEcho ?? expected.grossCents - candidateDiscount;
+            const selfConsistent = candidateDiscount + candidateTotal === expected.grossCents;
+            const roundingDifference = Math.abs(candidateDiscount - expected.discountCents);
+            const explicitPercent = typeof line.discount === "string" && line.discount.trim().endsWith("%");
+            if (explicitPercent && selfConsistent && roundingDifference === 1) {
+              issues.push(`"${name}" is rounded differently in Zoho`);
+            } else if (!selfConsistent || roundingDifference > 0) {
+              if (hasDiscountEcho && discountEcho !== expected.discountCents) {
+                issues.push(`"${name}" has a discount amount that does not match its percentage`);
+              }
+              if (hasTotalEcho && totalEcho !== expected.netCents) {
+                issues.push(`"${name}" total does not match its quantity, rate and discount`);
+              }
+            }
+          } else {
+            if (hasDiscountEcho && discountEcho !== expected.discountCents) {
+              issues.push(`"${name}" has a discount amount that does not match its percentage`);
+            }
+            if (hasTotalEcho && totalEcho !== expected.netCents) {
+              issues.push(`"${name}" total does not match its quantity, rate and discount`);
+            }
+          }
+        }
       }
     }
     if (line.tax_id || Number(line.tax_percentage ?? 0) !== 0) {

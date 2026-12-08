@@ -687,9 +687,13 @@ export async function listZohoCustomerPayments(customerId: string): Promise<Zoho
   let hasMore = true;
   while (hasMore && page <= 20) {
     const query = new URLSearchParams({ customer_id: customerId, page: String(page), per_page: "200" });
-    const json = await request<ZohoEnvelope & { customer_payments?: ZohoCustomerPayment[]; page_context?: { has_more_page?: boolean } }>(`/customerpayments?${query}`);
-    payments.push(...(json.customer_payments ?? []));
-    hasMore = Boolean(json.page_context?.has_more_page);
+    const json = await request<ZohoEnvelope & { customerpayments?: ZohoCustomerPayment[]; page_context?: { has_more_page?: boolean } }>(`/customerpayments?${query}`);
+    const hasMorePage = json.page_context?.has_more_page;
+    if (!Array.isArray(json.customerpayments) || typeof hasMorePage !== "boolean" || json.customerpayments.some(payment => typeof payment?.payment_id !== "string" || !payment.payment_id)) {
+      throw new Error("Zoho customer payment lookup returned an incomplete page. Retry before recording or changing a payment.");
+    }
+    payments.push(...json.customerpayments);
+    hasMore = hasMorePage;
     page += 1;
   }
   if (hasMore) throw new Error("Zoho customer payment lookup exceeded the safe page limit");

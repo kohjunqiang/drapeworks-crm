@@ -57,16 +57,28 @@ type RecordedUpdate = {
 
 type Write = RecordedInsert | RecordedUpdate;
 
-function setupOrder(currentStatus = "deposit_received", measurements: Record<string, unknown>[] = []) {
+function setupOrder(
+  currentStatus = "deposit_received",
+  measurements: Record<string, unknown>[] = [],
+  paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null },
+) {
   const writes: Write[] = [];
+  const lockedTables: string[] = [];
   const trx = {
     selectFrom: (table: string) => {
       const chain: Record<string, unknown> = {
         select: () => chain,
         where: () => chain,
-        forUpdate: () => chain,
+        forUpdate: () => {
+          lockedTables.push(table);
+          return chain;
+        },
         executeTakeFirst: async () =>
-          table === "orders" ? { current_status: currentStatus } : undefined,
+          table === "orders"
+            ? { current_status: currentStatus }
+            : table === "order_invoice_ledger"
+              ? paymentLedger ?? undefined
+              : undefined,
         execute: async () => table === "manufacture_measurements" ? measurements : [],
       };
       return chain;
@@ -133,7 +145,7 @@ function setupOrder(currentStatus = "deposit_received", measurements: Record<str
   mocks.transaction.mockReturnValue({
     execute: async (callback: (tx: typeof trx) => unknown) => callback(trx),
   });
-  return { writes, trx };
+  return { writes, trx, lockedTables };
 }
 
 function windowLine(
@@ -488,6 +500,22 @@ describe("confirmManufactureMeasurements refusals", () => {
       confirmManufactureMeasurements(payloadFor(lines)),
     ).rejects.toThrow(/can only be confirmed from "Deposit Received"/);
     expect(writes).toEqual([]);
+  });
+
+  it.each([
+    ["a held payment claim", { payment_state: "idle", claim_token: "claim-1", claim_kind: "payment" }],
+    ["a pending payment", { payment_state: "pending", claim_token: null, claim_kind: null }],
+    ["an uncertain payment", { payment_state: "uncertain", claim_token: null, claim_kind: null }],
+  ])("rejects confirmation with %s before reading measurements", async (_label, paymentLedger) => {
+    const lines = [windowLine(windowId1)];
+    const { writes, lockedTables } = setupOrder("deposit_received", [], paymentLedger);
+
+    await expect(
+      confirmManufactureMeasurements(payloadFor(lines)),
+    ).rejects.toThrow("Open the invoice workspace and reconcile the payment first.");
+    expect(writes).toEqual([]);
+    expect(mocks.loadManufactureLines).not.toHaveBeenCalled();
+    expect(lockedTables).toEqual(["orders", "order_invoice_ledger"]);
   });
 
   it("rejects a payload whose line set does not match the order", async () => {

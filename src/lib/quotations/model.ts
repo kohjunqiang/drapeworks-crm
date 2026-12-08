@@ -1,4 +1,5 @@
 import type { QuotationLineInput } from "@/lib/validation/quotation";
+import { percentLineCents } from "./line-amounts";
 
 export const DEFAULT_QUOTATION_TERMS = "Payment Terms: 50% deposit of total amount in quote to be paid on order confirmation, with the remaining 50% to be paid upon installation.\n\nInstallation date and time will be provided at a later date within 3-4 weeks from order confirmation.";
 
@@ -13,8 +14,16 @@ export function quotationDateOnly(value: Date | string | null): string | null {
 
 export function quotationTotalCents(lines: readonly QuotationLineInput[]): number {
   return lines.reduce((sum, line) => {
-    const gross = line.rateCents * line.quantity;
-    return sum + Math.round(gross * (1 - line.discountPercent / 100));
+    try {
+      return sum + percentLineCents({
+        rateCents: line.rateCents,
+        quantity: line.quantity,
+        percent: line.discountPercent,
+      }).netCents;
+    } catch {
+      const gross = line.rateCents * line.quantity;
+      return sum + Math.round(gross * (1 - line.discountPercent / 100));
+    }
   }, 0);
 }
 

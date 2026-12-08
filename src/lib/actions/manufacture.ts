@@ -10,6 +10,10 @@ import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
 import { userMessage } from "@/lib/errors";
 import {
+  depositPaymentInFlight,
+  PAYMENT_IN_FLIGHT_MESSAGE,
+} from "@/lib/invoices/payment-guard";
+import {
   applyAllowance,
   applyTrackAllowance,
   effectiveAllowance,
@@ -146,8 +150,12 @@ export async function confirmManufactureMeasurements(
         .selectFrom("orders")
         .select("current_status")
         .where("id", "=", parsed.orderId)
+        .forUpdate()
         .executeTakeFirst();
       if (!order) throw new AuthoredError("Order not found");
+      if (await depositPaymentInFlight(trx, parsed.orderId)) {
+        throw new AuthoredError(PAYMENT_IN_FLIGHT_MESSAGE);
+      }
 
       // Read through the transaction, so the lines that are checked are exactly
       // the lines that get written — not a snapshot from a second ago.

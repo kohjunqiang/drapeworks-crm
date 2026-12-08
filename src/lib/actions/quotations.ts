@@ -18,7 +18,6 @@ import {
   saveQuotationSchema,
   sendQuotationSchema,
   importZohoQuotationSchema,
-  quotationLineSchema,
   reviewedZohoQuotationSchema,
   type QuotationLineInput,
 } from "@/lib/validation/quotation";
@@ -36,7 +35,7 @@ import {
   markZohoEstimateSent,
   syncZohoEstimate,
 } from "@/lib/zoho/books";
-import { estimateSnapshotHash, zohoAdoptionFingerprint } from "@/lib/quotations/hash";
+import { estimateSnapshotHash, quotationContentHash, zohoAdoptionFingerprint } from "@/lib/quotations/hash";
 import { hasZohoInvoice, invoiceFinancialDifferences, invoiceFingerprint, invoiceReconciliationIssues, optionalMoneyCents, orderReconciliationFingerprint } from "@/lib/quotations/invoice-reconciliation";
 import type { ZohoEstimate, ZohoInvoice } from "@/lib/zoho/books";
 import { assertEstimateEditable, assertQuotationStage, crmKeyConflicts, hasZohoDrift, QUOTATION_INVOICED_MESSAGE, quotationBreakdown } from "@/lib/quotations/lifecycle";
@@ -195,6 +194,30 @@ export async function saveQuotation(input: unknown): Promise<{ id: string }> {
     if (current && parsed.expectedUpdatedAt && new Date(current.updated_at).toISOString() !== parsed.expectedUpdatedAt) {
       throw new UserFacingError("This quotation was edited elsewhere. Refresh before saving.");
     }
+    const keepLinkedStatus = current?.zoho_estimate_id
+      ? (current.status === "zoho_draft" || current.status === "sent")
+        && quotationContentHash({
+          issueDate: current.issue_date,
+          expiryDate: current.expiry_date,
+          lines: linesOf(current),
+          notes: current.notes ?? "",
+          terms: current.terms ?? "",
+        }) === quotationContentHash({
+          issueDate: parsed.issueDate,
+          expiryDate: parsed.expiryDate,
+          lines: parsed.lines,
+          notes: parsed.notes,
+          terms: parsed.terms,
+        })
+      : false;
+    if (current && keepLinkedStatus) {
+      await trx.updateTable("order_quotations").set({
+        customer_message: parsed.customerMessage,
+        sync_error: null,
+        updated_by: session.user.id,
+      }).where("id", "=", current.id).execute();
+      return { id: current.id };
+    }
     const values = {
       issue_date: parsed.issueDate, expiry_date: parsed.expiryDate, lines: JSON.stringify(parsed.lines) as Json,
       quoted_total_cents: total, customer_message: parsed.customerMessage, notes: parsed.notes || null,
@@ -217,6 +240,18 @@ export async function saveQuotation(input: unknown): Promise<{ id: string }> {
 
 function linesOf(row: Pick<Selectable<OrderQuotations>, "lines">): QuotationLineInput[] {
   return row.lines as unknown as QuotationLineInput[];
+}
+
+function sameQuotationLines(left: readonly QuotationLineInput[], right: readonly QuotationLineInput[]): boolean {
+  return left.length === right.length && left.every((line, index) => {
+    const other = right[index];
+    return line.zohoItemId === other.zohoItemId
+      && line.name === other.name
+      && line.description === other.description
+      && line.quantity === other.quantity
+      && line.rateCents === other.rateCents
+      && line.discountPercent === other.discountPercent;
+  });
 }
 
 async function crmKeyOf(estimate: { custom_fields?: Array<{ customfield_id?: string; api_name?: string; value?: unknown; label?: string }> }): Promise<unknown> {
@@ -598,6 +633,15 @@ export async function adoptZohoQuotation(input: unknown) {
     const totalCents = zohoRemoteTotalCents(remote);
     const issueDate = remote.date;
     const expiryDate = remote.expiry_date || null;
+    const unchangedAdoption = sameQuotationLines(linesOf(seed), lines)
+      && seed.quoted_total_cents === totalCents
+      && quotationDateOnly(seed.issue_date) === issueDate
+      && quotationDateOnly(seed.expiry_date) === expiryDate
+      && (seed.notes ?? "") === (remote.notes ?? "")
+      && (seed.terms ?? "") === (remote.terms ?? "");
+    const auditDetail = unchangedAdoption
+      ? `re-linked to the unchanged Zoho quotation (Zoho status: ${remote.status})`
+      : `used the Zoho details — the CRM draft was replaced from Zoho Books (Zoho status: ${remote.status})`;
     const pdf = await storePdf({ ...seed, zoho_estimate_id: remote.estimate_id });
     // Re-read before finalizing: if Zoho moved between the preview-bound fetch
     // and the PDF download, the stored PDF must not describe a different
@@ -638,7 +682,7 @@ export async function adoptZohoQuotation(input: unknown) {
       }
       await trx.insertInto("order_status_events").values({
         order_id: seed.order_id, status: locked.current_status,
-        note: `Quotation ${remote.estimate_number ?? ""}: used the Zoho details — the CRM draft was replaced from Zoho Books (Zoho status: ${remote.status})`.trim(),
+        note: `Quotation ${remote.estimate_number ?? ""}: ${auditDetail}`.trim(),
         created_by: session.user.id,
       }).execute();
       return done;
@@ -818,19 +862,15 @@ async function importExistingZohoQuotationInternal(input: unknown) {
   if (remote.customer_id !== link.zoho_contact_id) throw new UserFacingError("The Zoho quotation belongs to a different customer");
   if (remote.currency_code !== "SGD") throw new UserFacingError("Only SGD quotations can be imported");
   if (remote.status !== "draft" && remote.status !== "sent") throw new UserFacingError(`Zoho quotation is already ${remote.status}`);
-  if (!remote.date || (remote.expiry_date && remote.expiry_date < remote.date)) throw new UserFacingError("The Zoho quotation dates are incomplete");
+  if (!isValidZohoDate(remote.date) || (remote.expiry_date && (!isValidZohoDate(remote.expiry_date) || remote.expiry_date < remote.date))) throw new UserFacingError("The Zoho quotation dates are incomplete");
+  const adoptionIssues = zohoAdoptionIssues(remote);
+  if (adoptionIssues.length > 0) throw new UserFacingError(`The Zoho quotation cannot be imported because ${adoptionIssues.join("; ")}.`);
+  const lines = zohoValidatedLines(remote);
+  if (lines.length === 0) throw new UserFacingError("The Zoho quotation lines cannot be represented in the CRM; check line names, quantities, rates and discounts");
+  if (!adoptedTotalMatches(lines, remote)) throw new UserFacingError("The Zoho line items do not add up to the Zoho total; reconcile it in Zoho Books first");
   const importedIssueDate = remote.date;
   const importedExpiryDate = remote.expiry_date || null;
-  const totalCents = Math.round(Number(remote.total) * 100);
-  if (!Number.isFinite(totalCents) || totalCents < 0) throw new UserFacingError("The Zoho quotation total is invalid");
-  const lines = quotationLineSchema.array().min(1).parse((remote.line_items ?? []).map((line) => ({
-    zohoItemId: line.item_id || null,
-    name: line.name || "Zoho item",
-    description: line.description ?? "",
-    quantity: Number(line.quantity),
-    rateCents: Math.round(Number(line.rate) * 100),
-    discountPercent: Number.parseFloat(String(line.discount ?? 0)) || 0,
-  })));
+  const totalCents = zohoRemoteTotalCents(remote);
   const alreadyLinked = await db.selectFrom("order_quotations").select("order_id").where("zoho_estimate_id", "=", remote.estimate_id).executeTakeFirst();
   if (alreadyLinked) throw new UserFacingError("That Zoho quotation is already linked to another CRM order");
   const remoteKey = await crmKeyOf(remote);

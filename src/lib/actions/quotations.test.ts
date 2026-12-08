@@ -143,8 +143,8 @@ function makeRemote(patch: Record<string, unknown> = {}) {
     total: 2010,
     invoice_ids: [],
     line_items: [
-      { name: "Curtains and blinds", description: "", quantity: 1, rate: 1200, discount: 0 },
-      { item_id: "item-9", description: "day curtain", quantity: 2, rate: 450, discount: 10 },
+      { name: "Curtains and blinds", description: "", quantity: 1, rate: 1200, discount: "0%" },
+      { item_id: "item-9", description: "day curtain", quantity: 2, rate: 450, discount: "10%" },
     ],
     custom_fields: [{ label: "CRM Quote Key", value: "dw:o-1:v1:q-1" }],
     ...patch,
@@ -423,6 +423,79 @@ describe("importExistingZohoQuotation with an optional expiry", () => {
     expect(result).toEqual({ ok: false, error: "The Zoho quotation dates are incomplete" });
     expect(setCalls).toHaveLength(0);
   });
+
+  it.each(["5%", "5.00%"])("imports the explicit percent discount %s", async (discount) => {
+    setupQuoteFlow({
+      quotationReads: [quoteFlowDraftRow(), undefined, quoteFlowZohoDraftRow(null)],
+      remote: makeRemote({
+        estimate_number: "QT-677815",
+        date: "2026-09-19",
+        expiry_date: "",
+        total: 2055,
+        line_items: [
+          { name: "Curtains and blinds", description: "", quantity: 1, rate: 1200, discount: "0%" },
+          { item_id: "item-9", name: "Sheer", description: "day curtain", quantity: 2, rate: 450, discount },
+        ],
+      }),
+    });
+
+    const result = await importExistingZohoQuotation(importInput);
+
+    expect(result).toEqual({ ok: true });
+    const stored = setCalls.find((values) => "customer_message" in values);
+    expect(stored).toMatchObject({ quoted_total_cents: 205_500 });
+    const lines = JSON.parse(String(stored?.lines)) as Array<{ discountPercent: number }>;
+    expect(lines[1].discountPercent).toBe(5);
+  });
+
+  it("rejects a flat line discount without writing anything", async () => {
+    setupQuoteFlow({
+      quotationReads: [quoteFlowDraftRow(), undefined, quoteFlowZohoDraftRow(null)],
+      remote: makeRemote({
+        estimate_number: "QT-677815",
+        line_items: [
+          { name: "Curtains and blinds", description: "", quantity: 1, rate: 1200, discount: "0%" },
+          { item_id: "item-9", name: "Sheer", description: "day curtain", quantity: 2, rate: 450, discount: 50 },
+        ],
+      }),
+    });
+
+    const result = await importExistingZohoQuotation(importInput);
+
+    expect(result.ok).toBe(false);
+    expect(result.ok ? "" : result.error).toContain("The Zoho quotation cannot be imported");
+    expect(setCalls).toHaveLength(0);
+  });
+
+  it.each([
+    ["a document-level discount", { discount: "5%" }],
+    ["tax", { tax_total: 25 }],
+    ["an adjustment", { adjustment: 5 }],
+    ["shipping", { shipping_charge: 12 }],
+  ])("rejects %s without writing anything", async (_case, patch) => {
+    setupQuoteFlow({
+      quotationReads: [quoteFlowDraftRow(), undefined, quoteFlowZohoDraftRow(null)],
+      remote: makeRemote({ estimate_number: "QT-677815", ...patch }),
+    });
+
+    const result = await importExistingZohoQuotation(importInput);
+
+    expect(result.ok).toBe(false);
+    expect(result.ok ? "" : result.error).toContain("The Zoho quotation cannot be imported");
+    expect(setCalls).toHaveLength(0);
+  });
+
+  it("rejects a Zoho total that does not reconcile to the valid lines", async () => {
+    setupQuoteFlow({
+      quotationReads: [quoteFlowDraftRow(), undefined, quoteFlowZohoDraftRow(null)],
+      remote: makeRemote({ estimate_number: "QT-677815", total: 2000 }),
+    });
+
+    const result = await importExistingZohoQuotation(importInput);
+
+    expect(result).toEqual({ ok: false, error: "The Zoho line items do not add up to the Zoho total; reconcile it in Zoho Books first" });
+    expect(setCalls).toHaveLength(0);
+  });
 });
 
 describe("createQuotationRevision", () => {
@@ -514,6 +587,17 @@ describe("saveQuotation on a sent quotation", () => {
     orderId: ORDER_ID, quotationId, expectedUpdatedAt: updatedAt, issueDate: "2026-09-24", expiryDate: null,
     lines: LINES, customerMessage: "", notes: "", terms: "",
   });
+  const matchingSaveInput = (quotationId: string, updatedAt: string) => ({
+    orderId: ORDER_ID,
+    quotationId,
+    expectedUpdatedAt: updatedAt,
+    issueDate: "2026-09-10",
+    expiryDate: "2026-09-17",
+    lines: LINES,
+    customerMessage: "updated customer message",
+    notes: "leave with maid",
+    terms: "50% deposit",
+  });
 
   function setupSave(orderStatus: string, current: Record<string, unknown>) {
     const order = { id: ORDER_ID, display_id: "DW-1", order_reference: "DW-1", current_status: orderStatus, consultant_id: "consult-1", customer_id: "cust-1", customer_name: "Jamie Tan", customer_email: null, customer_mobile: null, consultant_name: "Kenny" };
@@ -525,6 +609,7 @@ describe("saveQuotation on a sent quotation", () => {
       getExecutor,
     };
     mocks.transaction.mockReturnValue({ execute: async (cb: (tx: typeof trx) => unknown) => cb(trx) });
+    mocks.updateTable.mockImplementation(() => builder({ id: QUOTE_ID }));
   }
 
   it.each([{ invoice_sync_state: "pending" }, { invoice_sync_state: "uncertain" }, { payment_sync_state: "pending" }, { payment_sync_state: "uncertain" }])("does not edit during a financial claim %j", async patch => {
@@ -545,6 +630,46 @@ describe("saveQuotation on a sent quotation", () => {
     expect(saved?.lines).toBe(JSON.stringify(LINES));
     expect(saved).not.toHaveProperty("sent_at");
     expect(saved).not.toHaveProperty("sent_by");
+  });
+
+  it.each(["zoho_draft", "sent"])("keeps %s and all Zoho/PDF/sent state on a message-only save", async (status) => {
+    const updatedAt = new Date("2026-09-22T04:03:36.347Z");
+    setupSave("quotation_sent", {
+      ...makeQuote(CANONICAL_HASH),
+      status,
+      sent_at: status === "sent" ? updatedAt : null,
+      customer_message: "old customer message",
+      pdf_storage_path: "quotes/o/q/h.pdf",
+      pdf_sha256: "sha",
+      updated_at: updatedAt,
+    });
+
+    await saveQuotation(matchingSaveInput(QUOTE_ID, updatedAt.toISOString()));
+
+    expect(setCalls).toEqual([{ customer_message: "updated customer message", sync_error: null, updated_by: "ops-user" }]);
+  });
+
+  it.each([
+    ["line", { lines: [{ ...LINES[0], rateCents: 100_000 }, LINES[1]] }],
+    ["date", { issueDate: "2026-09-11" }],
+    ["note", { notes: "changed note" }],
+    ["term", { terms: "changed terms" }],
+  ])("demotes a linked quotation when a Zoho %s changes", async (_case, patch) => {
+    const updatedAt = new Date("2026-09-22T04:03:36.347Z");
+    setupSave("quotation_sent", { ...makeQuote(CANONICAL_HASH), status: "zoho_draft", updated_at: updatedAt });
+
+    await saveQuotation({ ...matchingSaveInput(QUOTE_ID, updatedAt.toISOString()), ...patch });
+
+    expect(setCalls.find((values) => values.status === "local_draft")).toBeTruthy();
+  });
+
+  it("keeps an unchanged linked local_draft quotation on the ordinary save path", async () => {
+    const updatedAt = new Date("2026-09-22T04:03:36.347Z");
+    setupSave("quotation_sent", { ...makeQuote(CANONICAL_HASH), status: "local_draft", updated_at: updatedAt });
+
+    await saveQuotation(matchingSaveInput(QUOTE_ID, updatedAt.toISOString()));
+
+    expect(setCalls.find((values) => values.status === "local_draft")).toBeTruthy();
   });
 
   it("refuses once the deposit is recorded", async () => {
@@ -612,7 +737,7 @@ describe("syncQuotation for a previously-sent quotation", () => {
   // makeRemote(...) builds a Zoho estimate matching the CRM row; pass the
   // edited lines so the post-sync snapshot and total match.
   const remoteFor = (status: string, lines = EDITED_LINES, modified = "t1") =>
-    makeRemote({ status, last_modified_time: modified, total: lines.reduce((sum, line) => sum + line.rateCents * line.quantity, 0) / 100, line_items: lines.map((line) => ({ item_id: line.zohoItemId ?? undefined, name: line.name, description: line.description, quantity: line.quantity, rate: line.rateCents / 100, discount: line.discountPercent })) });
+    makeRemote({ status, last_modified_time: modified, total: lines.reduce((sum, line) => sum + line.rateCents * line.quantity, 0) / 100, line_items: lines.map((line) => ({ item_id: line.zohoItemId ?? undefined, name: line.name, description: line.description, quantity: line.quantity, rate: line.rateCents / 100, discount: `${line.discountPercent}%` })) });
 
   it("updates the same Zoho estimate, returns to sent and writes a version snapshot", async () => {
     setupSync(editedSentRow(), remoteFor("sent", LINES), [remoteFor("sent", EDITED_LINES, "t2")]);
@@ -841,6 +966,21 @@ function reviewRemote(patch: Record<string, unknown> = {}) {
   });
 }
 
+function remoteMatchingReviewRow(patch: Record<string, unknown> = {}) {
+  return reviewRemote({
+    date: "2026-09-10",
+    expiry_date: "2026-09-17",
+    notes: "leave with maid",
+    terms: "50% deposit",
+    total: 2010,
+    line_items: [
+      { name: "Curtains and blinds", description: "", quantity: 1, rate: 1200, discount: "0%" },
+      { item_id: "item-9", name: "Sheer", description: "day curtain", quantity: 2, rate: 450, discount: "10%" },
+    ],
+    ...patch,
+  });
+}
+
 function setupReview(row: Record<string, unknown>, remote: Record<string, unknown>) {
   const dbResults: Record<string, unknown[]> = {
     order_quotations: [row],
@@ -976,6 +1116,35 @@ describe("adoptZohoQuotation", () => {
     // The unsent quote is not marked sent — Confirm quotation sent is still required.
     expect(setCalls.find((values) => values.status === "sent")).toBeUndefined();
     expect(insertCalls.find((values) => "version" in values)).toBeUndefined();
+  });
+
+  it("restores an unchanged conflicted link to zoho_draft without any Zoho write", async () => {
+    const row = reviewRow({ status: "conflict" });
+    const remote = remoteMatchingReviewRow();
+    setupReview(row, remote);
+
+    await adoptZohoQuotation(reviewInput(row, remote));
+
+    expect(mocks.syncZohoEstimate).not.toHaveBeenCalled();
+    expect(mocks.markZohoEstimateSent).not.toHaveBeenCalled();
+    expect(setCalls.find((values) => values.status === "zoho_draft")).toBeTruthy();
+    const audit = insertCalls.find((values) => "note" in values);
+    expect(String(audit?.note)).toContain("re-linked to the unchanged Zoho quotation");
+    expect(String(audit?.note)).toContain("Zoho status: sent");
+  });
+
+  it("restores an unchanged sync_failed sent quotation to sent without any Zoho write", async () => {
+    const row = reviewRow({ status: "sync_failed", sent_at: new Date("2026-09-20T00:00:00Z"), sent_by: "consult-1", sent_channel: "WhatsApp" });
+    const remote = remoteMatchingReviewRow();
+    setupReview(row, remote);
+
+    await adoptZohoQuotation(reviewInput(row, remote));
+
+    expect(mocks.syncZohoEstimate).not.toHaveBeenCalled();
+    expect(mocks.markZohoEstimateSent).not.toHaveBeenCalled();
+    expect(setCalls.find((values) => values.status === "sent")).toBeTruthy();
+    const audit = insertCalls.find((values) => "note" in values);
+    expect(String(audit?.note)).toContain("re-linked to the unchanged Zoho quotation");
   });
 
   it("refreshes a generated customer message when price and dates change", async () => {

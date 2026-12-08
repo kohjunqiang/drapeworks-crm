@@ -6,6 +6,7 @@ import {
   estimateSnapshotHash,
   matchesLegacySyncedEstimate,
   matchesStoredZohoEstimate,
+  quotationContentHash,
   quotePayloadHash,
 } from "./hash";
 import { toLegacyZohoEstimatePayload, toZohoEstimatePayload } from "./model";
@@ -121,6 +122,41 @@ describe("estimateSnapshotHash", () => {
       line_items: [{ name: "Curtains", description: "", quantity: 1, rate: 6150, discount: "15%" }],
     };
     expect(estimateSnapshotHash(remote)).toBe(estimateSnapshotHash(payload));
+  });
+});
+
+describe("quotationContentHash", () => {
+  const contentInput = {
+    issueDate: "2026-09-10",
+    expiryDate: "2026-09-17" as string | null,
+    lines: legacyInput.lines,
+    notes: "leave with maid",
+    terms: "50% deposit",
+  };
+
+  it("ignores the CRM-only customer message", () => {
+    const first = { ...contentInput, customerMessage: "first message" };
+    const second = { ...contentInput, customerMessage: "rewritten message" };
+
+    expect(quotationContentHash(first)).toBe(quotationContentHash(second));
+  });
+
+  it("is stable between Date objects and YYYY-MM-DD strings", () => {
+    expect(quotationContentHash({
+      ...contentInput,
+      issueDate: new Date("2026-09-10T00:00:00+08:00"),
+      expiryDate: new Date("2026-09-17T00:00:00+08:00"),
+    })).toBe(quotationContentHash(contentInput));
+  });
+
+  it("treats null and empty optional content as the same empty Zoho value", () => {
+    expect(quotationContentHash({ ...contentInput, expiryDate: null, notes: null, terms: null })).toBe(
+      quotationContentHash({ ...contentInput, expiryDate: "", notes: "", terms: "" }),
+    );
+  });
+
+  it("changes when Zoho-visible content changes", () => {
+    expect(quotationContentHash({ ...contentInput, notes: "changed" })).not.toBe(quotationContentHash(contentInput));
   });
 });
 

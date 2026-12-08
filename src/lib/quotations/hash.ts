@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
-import { stableJson } from "./model";
+import type { QuotationLineInput } from "@/lib/validation/quotation";
+import { quotationDateOnly, stableJson, toZohoEstimatePayload } from "./model";
 
 export function quotePayloadHash(payload: unknown): string {
   return createHash("sha256").update(stableJson(payload)).digest("hex");
@@ -28,6 +29,26 @@ export function comparableEstimate(value: Record<string, unknown>) {
 
 export function estimateSnapshotHash(value: Record<string, unknown>): string {
   return quotePayloadHash(comparableEstimate(value));
+}
+
+export function quotationContentHash(input: {
+  issueDate: Date | string;
+  expiryDate: Date | string | null | undefined;
+  lines: readonly QuotationLineInput[];
+  notes?: string | null;
+  terms?: string | null;
+}): string {
+  return estimateSnapshotHash(toZohoEstimatePayload({
+    contactId: "",
+    referenceNumber: "",
+    issueDate: quotationDateOnly(input.issueDate),
+    expiryDate: quotationDateOnly(input.expiryDate ?? null),
+    lines: input.lines,
+    notes: input.notes ?? "",
+    terms: input.terms ?? "",
+    salespersonName: null,
+    templateId: null,
+  }));
 }
 
 // Fingerprint binding a review-and-apply preview to one remote state. Unlike

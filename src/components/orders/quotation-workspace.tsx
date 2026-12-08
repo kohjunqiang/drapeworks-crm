@@ -265,7 +265,25 @@ export function QuotationWorkspace(props: Props) {
   const processing = props.quote?.status === "syncing" || props.quote?.status === "sending";
   const invoiced = Boolean(props.quote?.hasZohoInvoice || quoteCheck?.invoiced);
   const unsynced = dirty || (previouslySent && props.quote?.status === "local_draft") || props.quote?.status === "sync_failed";
-  const statusText = checkError ? "Zoho check failed" : checkingZoho ? "Checking Zoho…" : quoteCheck?.identical ? "Quotation synced" : invoiced ? processing ? "Checking invoiced quotation…" : "Invoiced in Zoho · editing locked" : sent && !dirty ? "Sent quotation"
+  const restorableZohoStatus = ["local_draft", "conflict", "sync_failed"].includes(props.quote?.status ?? "");
+  const matchesZohoInRestorableStatus = Boolean(
+    !invoiced
+    && !checkingZoho
+    && quoteCheck
+    && quoteCheck.identical
+    && props.quote?.hasZohoEstimate
+    && restorableZohoStatus,
+  );
+  const showRestoreZohoSync = Boolean(
+    props.canReviewZoho
+    && matchesZohoInRestorableStatus
+    && quoteCheck
+    && !dirty
+    && !processing
+    && !props.quotationStageComplete
+    && quoteCheck.adoptIssues.length === 0,
+  );
+  const statusText = checkError ? "Zoho check failed" : checkingZoho ? "Checking Zoho…" : matchesZohoInRestorableStatus ? "Matches Zoho · restore sync to continue" : quoteCheck?.identical ? "Quotation synced" : invoiced ? processing ? "Checking invoiced quotation…" : "Invoiced in Zoho · editing locked" : sent && !dirty ? "Sent quotation"
     : previouslySent && unsynced ? "Sent · changes not synced to Zoho"
     : props.quote?.status === "zoho_draft" && !dirty ? "Zoho draft ready"
     : props.quote?.status === "syncing" ? "Syncing with Zoho"
@@ -356,9 +374,19 @@ export function QuotationWorkspace(props: Props) {
       <FormActionBar className="-mx-4 mt-5 flex flex-col gap-2 border-t bg-white px-4 py-3 sm:-mx-6 sm:flex-row sm:flex-wrap sm:px-6">
         {props.canManage && !processing && !invoiced && !checkingZoho && <Button className="h-11" variant="outline" disabled={pending} onClick={() => run(save, "Local quotation saved", true)}>Save draft</Button>}
         {props.canManage && props.quote && !props.quote.hasZohoEstimate && (!sent || dirty) && !processing && !invoiced && props.quote.status !== "conflict" && <Button className="h-11" disabled={pending || !props.configured || !linkedContactId} onClick={() => run(async () => { if (dirty) await save(); unwrap(await syncQuotationUi(props.quote!.id)); }, previouslySent ? "Zoho quotation updated" : synced ? "Zoho draft refreshed" : "Zoho draft created", true)}>{pending ? <RefreshCw className="animate-spin" /> : <ExternalLink />} {previouslySent ? "Update Zoho & refresh PDF" : props.quote.estimateNumber ? "Update Zoho draft & refresh PDF" : "Create Zoho draft & preview"}</Button>}
-        {props.canManage && props.quote && !props.quote.hasZohoEstimate && !sent && !previouslySent && !processing && !invoiced && <Button className="h-11" variant="outline" disabled={pending || !props.configured || !linkedContactId} onClick={() => setImportOpen(true)}>Use existing Zoho quote</Button>}
+        {props.canManage && props.quote && props.quote.status === "local_draft" && props.currentOrderStatus === "order_recorded" && !props.quote.hasZohoEstimate && !sent && !previouslySent && !processing && !invoiced && <Button className="h-11" variant="outline" disabled={pending || !props.configured || !linkedContactId} onClick={() => setImportOpen(true)}>Use existing Zoho quote</Button>}
         {!invoiced && props.quote?.hasPdf && !dirty && synced && <><Button className="h-11" variant="outline" onClick={() => openPdf(false)}><ExternalLink /> Preview official quotation</Button><Button aria-label="Download official quotation" className="h-11 w-11" variant="outline" onClick={() => openPdf(true)}><Download /></Button><Button aria-label="Share official quotation" className="h-11 w-11" variant="outline" onClick={sharePdf}><Share2 /></Button></>}
         {props.canManage && !invoiced && !checkingZoho && (!quoteCheck || quoteCheck.identical) && props.quote?.status === "zoho_draft" && !dirty && !previouslySent && <Button className="h-11" onClick={() => setSendOpen(true)}>Confirm quotation sent</Button>}
+        {quoteCheck && showRestoreZohoSync && props.quote && <div className="flex w-full flex-col gap-2 sm:w-auto sm:max-w-xl">
+          <Button className="h-11" disabled={pending || !props.configured} onClick={() => run(async () => {
+            unwrap(await adoptZohoQuotationUi({
+              quotationId: props.quote!.id,
+              expectedUpdatedAt: quoteCheck.crmRevision,
+              remoteFingerprint: quoteCheck.remoteFingerprint,
+            }));
+          }, "Zoho sync restored", true)}><RefreshCw /> Restore Zoho sync</Button>
+          {quoteCheck.warnings.map((warning) => <p key={warning} className="text-xs text-slate-700">{warning}</p>)}
+        </div>}
         {props.canManage && props.quote?.status === "conflict" && !props.quote.hasZohoEstimate && <Button className="h-11" variant="destructive" onClick={() => run(async () => unwrap(await reconcileUncertainQuotationUi(props.quote!.id)), "Zoho checked for the interrupted quotation")}>Check Zoho before retrying creation</Button>}
         {props.canReviewZoho && !invoiced && !checkingZoho && quoteCheck && !quoteCheck.identical && !props.quotationStageComplete && props.quote?.hasZohoEstimate && <Button className="h-11" variant="outline" disabled={pending || dirty || !props.configured} title={dirty ? "Save or discard your draft changes before reviewing" : undefined} onClick={openZohoReview}>Resolve quotation differences</Button>}
         {dirty && props.quote?.hasZohoEstimate && !processing && !invoiced && <p className="w-full text-xs text-slate-700">Save or discard your draft changes before reviewing the Zoho quotation.</p>}

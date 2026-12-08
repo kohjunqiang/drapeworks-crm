@@ -39,6 +39,7 @@ const WHITE = "col-white";
 const BRONZE = "col-bronze";
 
 const BOOK: MeshPriceBook = {
+  doubleDrawUpliftBps: 6000,
   rates: {
     [AIR]: {
       costRmbCentsPerSqm: 4000,
@@ -64,8 +65,8 @@ const BOOK: MeshPriceBook = {
     { maxWidthCm: 760, singleSystem: "System 68", doubleSystem: "System 55" },
   ],
   doubleSurcharges: {
-    "system 55": { costRmbCents: 4000, saleSgdCents: 6000 },
-    "system 68": { costRmbCents: 5000, saleSgdCents: 7500 },
+    "system 55": { costRmbCents: 4000 },
+    "system 68": { costRmbCents: 5000 },
   },
   // AirGuard floors at 1 m² per leaf on System 68 (the band every width in
   // these tests resolves to for a single draw); MaxGuard at 2 m² on System 55.
@@ -199,8 +200,9 @@ describe("panelQuote", () => {
     expect(big.saleSgdCents).toBe(24_000 + 3500);
   });
 
-  it("adds the system's double-draw surcharge, flat, on a double only", () => {
-    // 100 × 150 resolves to System 55 on a double: +¥40 / +S$60 per panel.
+  it("adds the system's double-draw hardware cost, flat, on a double only", () => {
+    // 100 × 150 resolves to System 55 on a double: +¥40 vendor cost per panel.
+    // The retired flat sale surcharge contributes nothing to the customer price.
     const single = panelQuote(panel({ draw: "Single Left" }), BOOK);
     const double = panelQuote(panel({ draw: "Double" }), BOOK);
 
@@ -210,18 +212,18 @@ describe("panelQuote", () => {
     });
     expect(double).toEqual({
       costRmbCents: COST_15000 + 4000,
-      saleSgdCents: SALE_15000 + 6000,
+      saleSgdCents: SALE_15000,
     });
   });
 
-  it("does not scale the double surcharge by area", () => {
+  it("does not scale the double hardware cost by area", () => {
     const small = panelQuote(panel({ draw: "Double" }), BOOK);
     const big = panelQuote(
       panel({ draw: "Double", widthCm: 200, heightCm: 150 }),
       BOOK,
     );
-    // Twice the area, identical surcharge.
-    expect(big.saleSgdCents - 24_000).toBe(small.saleSgdCents - SALE_15000);
+    // Twice the area, identical vendor hardware charge.
+    expect(big.costRmbCents - 12_000).toBe(small.costRmbCents - COST_15000);
   });
 
   it("charges nothing when the system has no surcharge configured", () => {
@@ -241,11 +243,11 @@ describe("panelQuote", () => {
     expect(q.saleSgdCents).toBe(scaleByArea(900 * 150, 8000));
   });
 
-  it("stacks the colour and double surcharges", () => {
+  it("stacks the colour surcharge with the cost-only double hardware charge", () => {
     const q = panelQuote(panel({ draw: "Double", colourId: BRONZE }), BOOK);
     expect(q).toEqual({
       costRmbCents: COST_15000 + 2000 + 4000,
-      saleSgdCents: SALE_15000 + 3500 + 6000,
+      saleSgdCents: SALE_15000 + 3500,
     });
   });
 
@@ -319,7 +321,7 @@ describe("computeMeshQuote — cost breakdown by room", () => {
 });
 
 describe("computeMeshQuote", () => {
-  it("prices the reported four-panel order as 8.2 m² × S$190 = S$1,558", () => {
+  it("prices the reported four-panel order on measured customer area", () => {
     const book: MeshPriceBook = {
       ...BOOK,
       rates: {
@@ -340,9 +342,9 @@ describe("computeMeshQuote", () => {
 
     const q = computeMeshQuote(panels, book, ASSUMPTIONS, "sea");
 
-    // 2.1472 m² bills as 2.2; each remaining double panel takes the
-    // two-leaf 2.0 m² minimum: 2.2 + 2 + 2 + 2 = 8.2 m².
-    expect(q.saleSgdCents).toBe(155_800);
+    // Customer area is measured only: 2.1472 → 2.2 m² and each 1.6192 → 1.7 m²,
+    // so 2.2 + 1.7 + 1.7 + 1.7 = 7.3 m². The vendor minimum remains cost-side.
+    expect(q.saleSgdCents).toBe(138_700);
   });
 
   it("charges install per measured panel and bills freight on full panel COGS", () => {
@@ -579,14 +581,15 @@ describe("panelQuote — manufacturing dimensions", () => {
       panel({ ...over, costWidthCm: 95, costHeightCm: 146 }),
       BOOK,
     );
-    // Only the area-scaled part moves; both surcharges are unchanged.
+    // Only the area-scaled cost moves; the colour surcharge and the customer
+    // price are unchanged, and the vendor hardware charge stays flat.
     expect(plain).toEqual({
       costRmbCents: COST_15000 + 2000 + 4000,
-      saleSgdCents: SALE_15000 + 3500 + 6000,
+      saleSgdCents: SALE_15000 + 3500,
     });
     expect(made).toEqual({
       costRmbCents: scaleByArea(13_870, 4000) + 2000 + 4000,
-      saleSgdCents: SALE_15000 + 3500 + 6000,
+      saleSgdCents: SALE_15000 + 3500,
     });
   });
 
@@ -638,26 +641,26 @@ describe("panelQuote — manufacturing dimensions", () => {
   });
 });
 
-describe("panelQuote — minimum billable area", () => {
-  it("prices a floored panel on the minimum, not the measurement", () => {
-    const small = panel({ widthCm: 60, heightCm: 100 }); // 0.6 m² → floored to 1
+describe("panelQuote — vendor minimum area", () => {
+  it("charges the customer on measured area even below the vendor minimum", () => {
+    const small = panel({ widthCm: 60, heightCm: 100 }); // exactly 0.6 m²
     const q = panelQuote(small, BOOK);
-    expect(q.saleSgdCents).toBe(scaleByArea(10_000, 8000));
+    expect(q.saleSgdCents).toBe(scaleByArea(6_000, 8000));
   });
 
-  it("floors COST as well as SALE, so the margin stays honest", () => {
-    // Flooring the sale alone would report a margin that climbs on every
-    // under-minimum panel -- flattering, and wrong.
+  it("floors COST at the vendor minimum without flooring SALE", () => {
     const small = panel({ widthCm: 60, heightCm: 100 });
     expect(panelQuote(small, BOOK)).toEqual({
       costRmbCents: scaleByArea(10_000, 4000),
-      saleSgdCents: scaleByArea(10_000, 8000),
+      saleSgdCents: scaleByArea(6_000, 8000),
     });
   });
 
-  it("charges a small panel the same as one exactly at the minimum", () => {
+  it("keeps tiny panels distinct on sale while cost stays at the vendor floor", () => {
     const tiny = panelQuote(panel({ widthCm: 40, heightCm: 50 }), BOOK);
-    const atFloor = panelQuote(panel({ widthCm: 100, heightCm: 100 }), BOOK);
-    expect(tiny).toEqual(atFloor);
+    expect(tiny).toEqual({
+      costRmbCents: scaleByArea(10_000, 4000),
+      saleSgdCents: scaleByArea(2_000, 8000),
+    });
   });
 });

@@ -15,7 +15,8 @@ import {
   type MeshSystemSpec,
 } from "@/lib/orders/mesh-system";
 import {
-  panelBillableArea,
+  doubleDrawUpliftBps,
+  panelSaleArea,
   type MeshPriceBook,
 } from "@/lib/pricing/mesh-calculator";
 import type { MeshCatalogueOption } from "@/lib/pricing/order-quote";
@@ -105,27 +106,24 @@ export function MeshPanelFields({
   const drop = resolveMeshDrop(panel, systemBands, systemSpecs);
 
   // Shown beside the measurements so a consultant can sanity-check the size
-  // that drives the price without doing the sum on a phone — and, when a
-  // minimum kicks in, so they can explain the price on site rather than have
-  // the customer find it in the quote.
-  const areaSqm = width > 0 && height > 0 ? (width * height) / 10_000 : null;
-  const billable =
-    categoryId && width > 0 && height > 0
-      ? panelBillableArea(
-          {
-            categoryId,
-            colourId: colourId ?? null,
-            widthCm: width,
-            heightCm: height,
-            draw: draw ?? null,
-          },
-          priceBook,
-        )
+  // that drives the customer price without doing the sum on a phone. There is
+  // no customer-side minimum anymore; the only adjustment visible here is the
+  // 0.1 m² rounding and the double-draw uplift.
+  const pricingPanel = {
+    categoryId: categoryId ?? null,
+    colourId: colourId ?? null,
+    widthCm: width > 0 ? width : null,
+    heightCm: height > 0 ? height : null,
+    draw: draw ?? null,
+  };
+  const saleArea = panelSaleArea(pricingPanel);
+  const areaSqm = saleArea ? saleArea.actualCm2 / 10_000 : null;
+  const billedSqm =
+    saleArea && Math.abs(saleArea.billedCm2 - saleArea.actualCm2) > 1e-9
+      ? saleArea.billedCm2 / 10_000
       : null;
-  const flooredSqm =
-    billable && billable.billableCm2 > billable.actualCm2
-      ? billable.billableCm2 / 10_000
-      : null;
+  const upliftBps = doubleDrawUpliftBps(pricingPanel, priceBook);
+  const upliftPct = upliftBps > 0 ? upliftBps / 100 : null;
 
   return (
     <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 sm:gap-3">
@@ -182,10 +180,16 @@ export function MeshPanelFields({
             <span className="text-slate-400">
               {width} × {height} = {areaSqm.toFixed(2)} m²
             </span>
-            {flooredSqm != null && (
-              <span className="text-amber-700">
+            {billedSqm != null && (
+              <span className="text-slate-500">
                 {" "}
-                → billed {flooredSqm.toFixed(2)} m² (minimum)
+                → billed {billedSqm.toFixed(1)} m²
+              </span>
+            )}
+            {upliftPct != null && (
+              <span className="text-teal-700">
+                {" "}
+                · double draw +{upliftPct}%
               </span>
             )}
           </p>

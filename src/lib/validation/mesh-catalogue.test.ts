@@ -7,6 +7,7 @@ const UUID = "11111111-1111-4111-8111-111111111111";
 const category = (over: Record<string, unknown> = {}) => ({
   isNew: true,
   name: "AirGuard",
+  double_draw_uplift: false,
   ...over,
 });
 
@@ -21,6 +22,12 @@ describe("meshCategorySchema", () => {
       }),
     );
     expect(r.success).toBe(true);
+  });
+
+  it("accepts the double-draw uplift flag", () => {
+    const r = meshCategorySchema.safeParse(category({ double_draw_uplift: true }));
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.double_draw_uplift).toBe(true);
   });
 
   it("accepts a category with no rates — created before it is priced", () => {

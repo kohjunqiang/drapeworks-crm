@@ -21,12 +21,13 @@ const data: QuickQuoteData = {
     packageType: "single", baseTier: "essential", priceSgd: "800.00", tier2UpgradeSgd: "100.00", roomTier2UpgradeSgd: "100.00", roomTier2DowngradeSgd: "100.00", isActive: true }],
   combos: [], mesh: {
     assumptions: { ...assumptions, handymanMeshSgdCents: 6000 }, minMarginBps: 3500, minMarginCarousellBps: 3000,
-    categories: [{ id: "air", name: "AirGuard", selectable: true }, { id: "max", name: "MaxGuard", selectable: true }],
+    categories: [{ id: "air", name: "AirGuard", selectable: true }, { id: "max", name: "MaxGuard", selectable: true }, { id: "home", name: "HomeGuard", selectable: true }],
     colours: [{ id: "black", name: "Black", selectable: true }],
-    book: { rates: { air: { costRmbCentsPerSqm: 17800, saleSgdCentsPerSqm: 20000, minimumOrderSgdCents: 55000 }, max: { costRmbCentsPerSqm: 37800, saleSgdCentsPerSqm: 30000, minimumOrderSgdCents: 65000 } },
+    book: { doubleDrawUpliftBps: 6000,
+      rates: { air: { costRmbCentsPerSqm: 17800, saleSgdCentsPerSqm: 20000, minimumOrderSgdCents: 55000 }, max: { costRmbCentsPerSqm: 37800, saleSgdCentsPerSqm: 30000, minimumOrderSgdCents: 65000 }, home: { costRmbCentsPerSqm: 23800, saleSgdCentsPerSqm: 24000, minimumOrderSgdCents: 60000, doubleDrawUplift: true } },
       colours: { black: { costRmbCents: null, saleSgdCents: null } },
       bands: [{ maxWidthCm: 380, singleSystem: "55", doubleSystem: "55" }, { maxWidthCm: 760, singleSystem: null, doubleSystem: "80" }],
-      doubleSurcharges: { "55": { costRmbCents: 1000, saleSgdCents: 1500 } }, minimumAreas: { "air:55": 10000, "max:55": 20000 } },
+      doubleSurcharges: { "55": { costRmbCents: 1000 } }, minimumAreas: { "air:55": 10000, "max:55": 20000, "home:55": 10000 } },
   },
 };
 const meshWindow = (patch: Partial<CalculatorWindow> = {}): CalculatorWindow => ({ ...newCalculatorWindow("mesh", "mesh"), active: true, width: "100", height: "150", meshCategoryId: "air", meshColourId: "black", meshDraw: "Single Left", ...patch });
@@ -46,12 +47,19 @@ describe("mesh and mixed worksheet quotes", () => {
     const config = structuredClone(data); config.mesh!.book.rates.air.minimumOrderSgdCents = 0;
     expect(quickQuote(input(meshWindow()), config).quote.saleSgdCents).toBe(30000);
   });
-  it("charges double hardware and per-leaf minimum, but installs one panel", () => {
+  it("charges a double on measured customer area and still installs one panel", () => {
     const result = quickQuote(input(meshWindow({ height: "100", meshDraw: "Double" })), data);
-    expect(result.items[0].subtotalCents).toBe(41500); // 2 × 1m² plus one hardware charge
+    expect(result.items[0].subtotalCents).toBe(20000); // measured 1.0 m²; vendor floor and hardware are cost-side only
     expect(result.meshInstallCount).toBe(1); expect(result.quote.automaticInstallSgdCents).toBe(6000);
     const two = quickQuote(input(meshWindow(), meshWindow({ id: "second" })), data);
     expect(two.meshInstallCount).toBe(2); expect(two.quote.automaticInstallSgdCents).toBe(12000);
+  });
+
+  it("A14: prices HomeGuard 300×100 double at the configured uplift without a hardware warning", () => {
+    const result = quickQuote(input(meshWindow({ width: "300", height: "100", meshCategoryId: "home", meshDraw: "Double" })), data);
+    expect(result.items[0].subtotalCents).toBe(115200);
+    expect(result.issues.some((issue) => issue.message === "Double-draw hardware has no cost configured.")).toBe(false);
+    expect(result.complete).toBe(true);
   });
   it("no installation removes only the panel handyman charge", () => {
     const before = quickQuote(input(meshWindow()), data); const after = quickQuote(input(meshWindow({ noInstallation: true })), data);
@@ -105,16 +113,18 @@ describe("mesh and mixed worksheet quotes", () => {
     expect(result.complete).toBe(false); expect(result.issues.some((issue) => issue.severity === "error")).toBe(true);
     expect(result.items[0].subtotalCents).toBeNull();
   });
-  it("detects missing category and charged colour/hardware costs without rejecting free standard colours", () => {
+  it("detects missing category and charged colour costs without rejecting free standard colours or double hardware", () => {
     expect(quickQuote(input(meshWindow()), data).complete).toBe(true);
     const category = structuredClone(data); category.mesh!.book.rates.air.costRmbCentsPerSqm = null;
     const colour = structuredClone(data); colour.mesh!.book.colours.black.saleSgdCents = 500;
-    const hardware = structuredClone(data); hardware.mesh!.book.doubleSurcharges["55"].costRmbCents = null;
-    for (const config of [category, colour, hardware]) {
+    for (const config of [category, colour]) {
       const result = quickQuote(input(meshWindow({ meshDraw: "Double" })), config);
       expect(result.issues.some((issue) => issue.kind === "missing_cost")).toBe(true);
       expect(result.complete).toBe(false);
     }
+    const hardware = structuredClone(data); hardware.mesh!.book.doubleSurcharges["55"].costRmbCents = null;
+    const result = quickQuote(input(meshWindow({ meshDraw: "Double" })), hardware);
+    expect(result.issues.some((issue) => issue.kind === "missing_cost")).toBe(false);
   });
   it("ignores untouched preset rows around mesh and clears incompatible selections when type changes", () => {
     const values = newWorksheet(data.options); values.rooms[0].windows = [meshWindow()];

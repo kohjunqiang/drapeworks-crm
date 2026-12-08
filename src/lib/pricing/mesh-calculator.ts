@@ -1,16 +1,18 @@
 // Mesh pricing — the product-specific front end for window mesh panels.
 //
-// Where curtains price by width × a per-metre rate, mesh prices BY AREA: the
-// panel's billable area in square metres × the category's per-m² rate, plus
-// the colour's
-// flat surcharge. Everything downstream — freight, other cost, GST, RMB→SGD,
-// install, the order discount, margin, groupbuy — is shared with curtains via
-// finaliseQuote.
+// Where curtains price by width × a per-metre rate, mesh prices BY AREA. The
+// customer is charged on the measured area, rounded UP to 0.1 m² per panel,
+// × the category's per-m² rate. A double draw on a category flagged for it adds
+// the configurable percentage uplift to that area charge only; the colour's flat
+// surcharge is added afterwards and is never uplifted. The vendor cost is a
+// separate calculation: the same rounding over the area the vendor bills us
+// (floored at the per-leaf minimum), plus colour and double-draw hardware costs.
+// Everything downstream — freight, other cost, GST, RMB→SGD, install, the order
+// discount, margin, groupbuy — is shared with curtains via finaliseQuote.
 //
 // Money is integer cents throughout (RMB cost cents, SGD sale cents), and rates
-// are integer cents per m² (S$80.00/m² = 8000). Area is integer cm². Each
-// panel's billable area is rounded UP to 0.1 m² before applying its rate, matching
-// the supplier-facing mesh calculation.
+// are integer cents per m² (S$80.00/m² = 8000). Area is integer cm². Each side
+// rounds money to the cent once per panel, so the printed lines sum to the total.
 //
 // See docs/specs/phase-11-mesh-product-line.md §6.
 
@@ -66,6 +68,8 @@ export type MeshPanel = BreakdownIdentity & {
 export type MeshRate = {
   costRmbCentsPerSqm: number | null; // null = cost not configured (margin unreliable)
   saleSgdCentsPerSqm: number | null; // null = not yet priced
+  /** True when a double draw in this category gets the sale uplift. Absent = off. */
+  doubleDrawUplift?: boolean;
   /** Minimum for an order containing this category. */
   minimumOrderSgdCents?: number;
 };
@@ -81,16 +85,26 @@ export type MeshPriceBook = {
   rates: Record<string, MeshRate>; // key: categoryId
   colours: Record<string, MeshColourSurcharge>;
   /**
+   * The double-draw sale uplift in basis points. It is global pricing state,
+   * while each category's flag decides whether it applies.
+   */
+  doubleDrawUpliftBps: number;
+  /**
    * The track-system matrix, carried here only because a double draw's
-   * surcharge is keyed on the system a panel resolves to. Pricing does not
-   * otherwise care which system gets built.
+   * hardware cost and vendor minimum are keyed on the system a panel resolves
+   * to. Pricing does not otherwise care which system gets built.
    */
   bands: MeshSystemBand[];
-  /** Per-panel double-draw surcharge, keyed by lower-cased system name. */
-  doubleSurcharges: Record<string, MeshColourSurcharge>;
   /**
-   * Minimum billable area PER LEAF in cm², keyed
-   * `${categoryId}:${lower-cased system name}`. Absent = no minimum.
+   * Per-panel double-draw hardware COST, keyed by lower-cased system name.
+   * There is deliberately no sale half: the customer pays the measured-area
+   * uplift instead of the retired flat double-draw surcharge.
+   */
+  doubleSurcharges: Record<string, { costRmbCents: number | null }>;
+  /**
+   * Vendor minimum billable area PER LEAF in cm², keyed
+   * `${categoryId}:${lower-cased system name}`. Absent = no minimum. Cost only:
+   * the customer area is always the measured area.
    */
   minimumAreas: Record<string, number>;
 };
@@ -136,6 +150,43 @@ export function rateFor(p: MeshPanel, book: MeshPriceBook): MeshRate | null {
   return book.rates[p.categoryId as string] ?? null;
 }
 
+export type MeshSaleArea = {
+  /** What was measured. */
+  actualCm2: number;
+  /** What the customer is charged on: measured area rounded UP to 0.1 m². */
+  billedCm2: number;
+};
+
+/**
+ * The CUSTOMER area: measured width × height, rounded up to 0.1 m², with no
+ * vendor minimum applied. Displays use the same helper as pricing so neither
+ * re-implements the rounding inline.
+ */
+export function panelSaleArea(p: MeshPanel): MeshSaleArea | null {
+  const actualCm2 = panelAreaCm2(p);
+  if (actualCm2 == null) return null;
+  return {
+    actualCm2,
+    billedCm2:
+      Math.ceil(actualCm2 / BILLABLE_AREA_STEP_CM2) * BILLABLE_AREA_STEP_CM2,
+  };
+}
+
+/**
+ * The sale uplift for this panel in basis points. It is a double-draw uplift on
+ * flagged categories only: a single draw, an unflagged category, or a zero
+ * configured uplift all price exactly as before.
+ */
+export function doubleDrawUpliftBps(
+  p: MeshPanel,
+  book: MeshPriceBook,
+): number {
+  if (!isDoubleDraw(p.draw ?? undefined)) return 0;
+  return rateFor(p, book)?.doubleDrawUplift === true
+    ? book.doubleDrawUpliftBps
+    : 0;
+}
+
 /**
  * Area × rate, with billable area rounded UP to 0.1 m² per panel and money
  * rounded to the nearest cent once.
@@ -144,8 +195,8 @@ export function rateFor(p: MeshPanel, book: MeshPriceBook): MeshRate | null {
  * a line item the customer can see, so the printed lines must sum to the printed
  * total.
  *
- * Takes the area it is given. Applying the minimum is `panelBillableArea`'s job,
- * so this stays a pure conversion.
+ * Takes the area it is given. Applying the vendor minimum is
+ * `panelBillableArea`'s job, so this stays a pure conversion.
  */
 export function scaleByArea(areaCm2: number, ratePerSqm: number): number {
   if (areaCm2 <= 0 || ratePerSqm <= 0) return 0;
@@ -164,49 +215,50 @@ type Money = { costRmbCents: number; saleSgdCents: number };
 const ZERO: Money = { costRmbCents: 0, saleSgdCents: 0 };
 
 /**
- * The double-draw surcharge for this panel, or zero.
+ * The double-draw hardware COST for this panel, or zero.
  *
- * Charged per panel, not per m²: it is one extra roller-and-handle set
- * whatever the panel's size. Keyed on the system the panel resolves to, since
- * heavier systems carry costlier hardware. A single draw, an unresolvable
- * system, or a system with no surcharge configured all contribute nothing.
+ * Charged per panel, not per m²: it is one extra roller-and-handle set whatever
+ * the panel's size. Keyed on the system the panel resolves to, since heavier
+ * systems carry costlier hardware. A single draw, an unresolvable system, or a
+ * system with no cost configured all contribute nothing.
+ *
+ * This is cost-only by design. The retired sale half of the surcharge must never
+ * reach pricing again: the customer pays the measured-area uplift instead.
  */
 export function doubleDrawSurcharge(
   p: MeshPanel,
   book: MeshPriceBook,
-): Money {
-  if (!isDoubleDraw(p.draw ?? undefined)) return ZERO;
+): number {
+  if (!isDoubleDraw(p.draw ?? undefined)) return 0;
 
   const resolved = resolveMeshSystem(
     { widthCm: p.widthCm, draw: p.draw ?? undefined },
     book.bands,
   );
-  if (resolved.status !== "resolved") return ZERO;
+  if (resolved.status !== "resolved") return 0;
 
-  const s = book.doubleSurcharges[resolved.system.trim().toLowerCase()];
-  return {
-    costRmbCents: s?.costRmbCents ?? 0,
-    saleSgdCents: s?.saleSgdCents ?? 0,
-  };
+  return book.doubleSurcharges[resolved.system.trim().toLowerCase()]
+    ?.costRmbCents ?? 0;
 }
 
 export type MeshBillableArea = {
   /** What was measured. */
   actualCm2: number;
-  /** The floor for this panel — 0 when none is configured. */
+  /** The vendor floor for this panel — 0 when none is configured. */
   minimumCm2: number;
-  /** What the price is actually calculated on. */
+  /** What the VENDOR cost is calculated on. Never the customer sale area. */
   billableCm2: number;
 };
 
 /**
- * The area a panel is charged on: the larger of what was measured and the
- * minimum for its category and system.
+ * The VENDOR floor for a panel: the larger of what was measured and the minimum
+ * for its category and system. Despite the historical name, this is cost-side
+ * only — the customer is charged on `panelSaleArea`, with no minimum.
  *
  * The floor is stored per leaf, so a double draw takes it twice — a double is
  * two leaves and each carries its own minimum. A panel whose system does not
- * resolve, or whose (category, system) cell is empty, has no floor and bills at
- * what was measured.
+ * resolve, or whose (category, system) cell is empty, has no floor and bills the
+ * vendor at what was measured.
  */
 export function panelBillableArea(
   p: MeshPanel,
@@ -259,12 +311,12 @@ export function panelCostAreaCm2(p: MeshPanel): number | null {
 /**
  * The area the COST side is charged on.
  *
- * The floor is the same one the sale side gets — it is resolved from the
- * MEASURED width, because the band picks a physical track system for the
- * opening, a survey decision about the window rather than a property of the
- * fabric being cut (spec §11.2). Each side then clears that floor on its own
- * area, so a panel above it as measured and below it as made is floored on the
- * cost side alone.
+ * The vendor floor is resolved from the MEASURED width, because the band picks a
+ * physical track system for the opening, a survey decision about the window
+ * rather than a property of the fabric being cut (spec §11.2). The cost side
+ * then clears that floor with what is actually being cut, so a panel above the
+ * floor as measured and below it as made is still floored on cost. None of this
+ * reaches the customer sale area.
  */
 export function panelCostBillableArea(
   p: MeshPanel,
@@ -283,34 +335,42 @@ export function panelCostBillableArea(
   };
 }
 
-// The category's per-m² rate scaled by this panel's rounded billable area, plus
-// flat surcharge and — on a double draw — the system's flat surcharge. Neither
-// surcharge is scaled: both are per-panel charges, not per-m² ones.
+// Sale and cost deliberately part ways here. The customer pays the measured
+// area × the category rate, uplifted only when the category and draw call for
+// it, plus the flat colour surcharge. The vendor still bills us on the floored
+// cost area, plus flat colour and double-draw hardware costs. The uplift never
+// reaches cost, and neither flat surcharge is scaled by it.
 export function panelQuote(p: MeshPanel, book: MeshPriceBook): Money {
   const rate = rateFor(p, book);
   if (!rate) return ZERO;
 
-  // The floored area, not the measured one — and the SAME FLOOR on both sides,
-  // so a minimum never flatters the margin. The two sides differ only in the
-  // area they clear it with: the sale on what was measured and quoted, the cost
-  // on what is actually being cut.
-  const billable = panelBillableArea(p, book);
-  if (billable == null) return ZERO;
-  const saleArea = billable.billableCm2;
-  const costArea = panelCostBillableArea(p, book)?.billableCm2 ?? saleArea;
+  const sale = panelSaleArea(p);
+  const vendorMeasured = panelBillableArea(p, book);
+  if (sale == null || vendorMeasured == null) return ZERO;
+
+  // The fallback is the vendor's FLOORED measured area, never the customer area:
+  // a missing cost measurement means "cut as measured", not "cut without the
+  // supplier minimum".
+  const costArea =
+    panelCostBillableArea(p, book)?.billableCm2 ?? vendorMeasured.billableCm2;
 
   const colour = p.colourId ? book.colours[p.colourId] : undefined;
-  const double = doubleDrawSurcharge(p, book);
+  const doubleCostRmbCents = doubleDrawSurcharge(p, book);
+  const upliftBps = doubleDrawUpliftBps(p, book);
+  const saleRate = rate.saleSgdCentsPerSqm ?? 0;
 
   return {
     costRmbCents:
       scaleByArea(costArea, rate.costRmbCentsPerSqm ?? 0) +
       (colour?.costRmbCents ?? 0) +
-      double.costRmbCents,
+      doubleCostRmbCents,
+    // cm² × cents/m² × bps needs both 10,000 cm²/m² and the 10,000-bps whole in
+    // the denominator. `sale.billedCm2` is already rounded, so this is the one
+    // money rounding on the sale side; at zero uplift it is exactly scaleByArea.
     saleSgdCents:
-      scaleByArea(saleArea, rate.saleSgdCentsPerSqm ?? 0) +
-      (colour?.saleSgdCents ?? 0) +
-      double.saleSgdCents,
+      Math.round(
+        (sale.billedCm2 * saleRate * (10_000 + upliftBps)) / 100_000_000,
+      ) + (colour?.saleSgdCents ?? 0),
   };
 }
 

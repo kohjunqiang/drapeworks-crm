@@ -47,6 +47,7 @@ const BLANK: MeshCategoryInput = {
   vendor_id: undefined,
   cost_rmb_per_sqm: "",
   sale_sgd_per_sqm: "",
+  double_draw_uplift: false,
 };
 
 // centsToDisplay(null) is "0.00", which would turn "not priced" into a zero
@@ -207,6 +208,30 @@ function CategoryDialog({
               />
             </div>
 
+            <FormField
+              name="double_draw_uplift"
+              control={form.control}
+              render={({ field }) => (
+                <FormItem>
+                  <label className="flex items-start gap-2 text-xs font-medium text-slate-700">
+                    <FormControl>
+                      <input
+                        type="checkbox"
+                        checked={field.value === true}
+                        onChange={(event) => field.onChange(event.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+                      />
+                    </FormControl>
+                    <span>
+                      Double draw uplift — charge the Pricing-settings uplift on
+                      double draws
+                    </span>
+                  </label>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
             <DialogActionBar className="flex items-center justify-end gap-2 pt-2">
               <Button
                 type="button"
@@ -264,6 +289,7 @@ export function MeshCategoriesTable({
         vendor_id: editing.vendor_id ?? undefined,
         cost_rmb_per_sqm: rateField(editing.cost_rmb_cents_per_sqm),
         sale_sgd_per_sqm: rateField(editing.sale_sgd_cents_per_sqm),
+        double_draw_uplift: editing.double_draw_uplift,
       }
     : undefined;
 
@@ -296,7 +322,14 @@ export function MeshCategoriesTable({
             {categories.map((c) => (
               <tr key={c.id} className="hover:bg-slate-50">
                 <td className="px-4 py-3 font-medium text-slate-900">
-                  {c.name}
+                  <span className="inline-flex items-center gap-2">
+                    {c.name}
+                    {c.double_draw_uplift && (
+                      <span className="inline-block px-2 py-0.5 rounded text-xs font-medium bg-teal-50 text-teal-700">
+                        Double +uplift
+                      </span>
+                    )}
+                  </span>
                 </td>
                 <td className="px-4 py-3 text-slate-500">
                   {c.description ?? "—"}

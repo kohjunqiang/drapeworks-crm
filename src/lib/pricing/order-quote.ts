@@ -152,7 +152,7 @@ const uniq = (xs: string[]): string[] => [...new Set(xs)];
 // Neither query filters on is_active: an archived category or colour must keep
 // resolving to the rate an existing order was quoted at (§9).
 export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
-  const [categoryRows, colourRows, bandRows, systemRows, minimumRows] =
+  const [categoryRows, colourRows, bandRows, systemRows, minimumRows, assumptionsRow] =
     await Promise.all([
     db
       .selectFrom("mesh_categories")
@@ -161,6 +161,7 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
         "name",
         "cost_rmb_cents_per_sqm",
         "sale_sgd_cents_per_sqm",
+        "double_draw_uplift",
       ])
       .execute(),
     db
@@ -177,7 +178,7 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
       .execute(),
     db
       .selectFrom("mesh_systems")
-      .select(["name", "double_cost_rmb_cents", "double_sale_sgd_cents"])
+      .select(["name", "double_cost_rmb_cents"])
       .where("is_active", "=", true)
       .execute(),
     // Joined to resolve the system name the grid is keyed on. Not filtered on
@@ -192,6 +193,11 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
         "mesh_minimum_areas.min_area_cm2_per_leaf as min_area_cm2_per_leaf",
       ])
       .execute(),
+    db
+      .selectFrom("pricing_assumptions")
+      .select("mesh_double_draw_uplift_bps")
+      .where("singleton", "=", true)
+      .executeTakeFirst(),
   ]);
 
   const rates: MeshPriceBook["rates"] = {};
@@ -199,6 +205,7 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
     rates[r.id] = {
       costRmbCentsPerSqm: r.cost_rmb_cents_per_sqm,
       saleSgdCentsPerSqm: r.sale_sgd_cents_per_sqm,
+      doubleDrawUplift: r.double_draw_uplift,
       minimumOrderSgdCents: meshCategoryMinimumSgdCents(r.name),
     };
   }
@@ -215,7 +222,6 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
   for (const r of systemRows) {
     doubleSurcharges[r.name.trim().toLowerCase()] = {
       costRmbCents: r.double_cost_rmb_cents,
-      saleSgdCents: r.double_sale_sgd_cents,
     };
   }
 
@@ -228,6 +234,7 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
   return {
     rates,
     colours,
+    doubleDrawUpliftBps: assumptionsRow?.mesh_double_draw_uplift_bps ?? 0,
     minimumAreas,
     bands: bandRows.map((b) => ({
       maxWidthCm: b.max_width_cm,

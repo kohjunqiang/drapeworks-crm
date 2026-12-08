@@ -36,6 +36,7 @@ export async function upsertMeshCategory(input: unknown) {
     // Cents per m². The whole of mesh pricing is these two numbers × area.
     cost_rmb_cents_per_sqm: money(parsed.cost_rmb_per_sqm),
     sale_sgd_cents_per_sqm: money(parsed.sale_sgd_per_sqm),
+    double_draw_uplift: parsed.double_draw_uplift,
   };
 
   try {
@@ -178,7 +179,8 @@ export async function upsertMeshSystem(input: unknown) {
     track_depth_mm: cmToMm(parsed.track_depth_cm),
     inset_deduction_mm: cmToMm(parsed.inset_deduction_cm),
     double_cost_rmb_cents: money(parsed.double_cost_rmb),
-    double_sale_sgd_cents: money(parsed.double_sale_sgd),
+    // double_sale_sgd_cents deliberately omitted: the flat customer surcharge is
+    // retired. The column remains for historical data but must not be rewritten.
   };
 
   try {

@@ -24,7 +24,6 @@ import {
   resolveMeshSystem,
   resolveMeshTrack,
 } from "@/lib/orders/mesh-system";
-import { panelBillableArea } from "@/lib/pricing/mesh-calculator";
 import { loadMeshPriceBook } from "@/lib/pricing/order-quote";
 import { statusIndex } from "@/lib/status-flow";
 
@@ -229,20 +228,6 @@ export async function loadRoomSummaries(order: {
     const resolved = resolveMeshSystem(key, systemBands);
     const track = resolveMeshTrack(key, systemBands, systemSpecs);
     const drop = resolveMeshDrop(key, systemBands, systemSpecs);
-    // Only set when a minimum actually floors the panel, so the column shows
-    // the uplift rather than repeating the measured area.
-    const billable = meshBook
-      ? panelBillableArea(
-          {
-            categoryId: p.category_id,
-            colourId: p.colour_id,
-            widthCm: p.width_cm,
-            heightCm: p.height_cm,
-            draw: p.draw ?? null,
-          },
-          meshBook,
-        )
-      : null;
     const frozen = installationByLine.get(p.id);
     const o = openingOverride(installationDetails, p.id);
     const size = resolveInstallationSize(
@@ -265,10 +250,6 @@ export async function loadRoomSummaries(order: {
       trackCm:
         track.status === "resolved" ? formatMmAsCm(track.trackMm) : null,
       dropCm: drop.status === "resolved" ? formatMmAsCm(drop.dropMm) : null,
-      billedSqm:
-        billable && billable.billableCm2 > billable.actualCm2
-          ? (billable.billableCm2 / 10_000).toFixed(2)
-          : null,
     });
     panelsByRoom.set(p.room_id, list);
   }

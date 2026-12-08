@@ -28,6 +28,7 @@ const ASSUMPTIONS: MeshCalcAssumptions = {
 const CAT = "cat-airguard";
 
 const MESH_BOOK: MeshPriceBook = {
+  doubleDrawUpliftBps: 0,
   rates: {
     [CAT]: { costRmbCentsPerSqm: 4000, saleSgdCentsPerSqm: 8000 },
   },

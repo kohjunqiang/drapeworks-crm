@@ -41,7 +41,10 @@ import {
 import { todayInSingapore } from "@/lib/leads/sg-date";
 import { formatSGD } from "@/lib/money";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
-import { panelBillableArea } from "@/lib/pricing/mesh-calculator";
+import {
+  doubleDrawUpliftBps,
+  panelSaleArea,
+} from "@/lib/pricing/mesh-calculator";
 import { computeOrderQuote } from "@/lib/pricing/order-quote";
 import { isZohoBooksConfigured } from "@/lib/zoho/books";
 import type { QuotationLineInput } from "@/lib/validation/quotation";
@@ -149,27 +152,26 @@ export default async function OrderDetailPage({
   const meshAreaBreakdown =
     isMesh && meshBook
       ? meshPanels.flatMap((panel) => {
-          const area = panelBillableArea(
-            {
-              categoryId: panel.category_id,
-              colourId: panel.colour_id,
-              widthCm: panel.width_cm,
-              heightCm: panel.height_cm,
-              draw: panel.draw ?? null,
-            },
-            meshBook,
-          );
+          const calculatorPanel = {
+            categoryId: panel.category_id,
+            colourId: panel.colour_id,
+            widthCm: panel.width_cm,
+            heightCm: panel.height_cm,
+            draw: panel.draw ?? null,
+          };
+          const area = panelSaleArea(calculatorPanel);
           if (!area || panel.width_cm == null || panel.height_cm == null) {
             return [];
           }
+          const upliftBps = doubleDrawUpliftBps(calculatorPanel, meshBook);
           return [{
             label: `${roomLabels.get(panel.room_id) ?? "Room"} · Panel ${panel.position + 1}`,
             dimensions: `${panel.width_cm} × ${panel.height_cm} cm`,
             measuredSqm: area.actualCm2 / 10_000,
-            // Mesh pricing rounds every panel up to the next 0.1 m², so the
-            // displayed total must use the same per-panel rounding as the
-            // recommendation rather than rounding only after summing.
-            billableSqm: Math.ceil(area.billableCm2 / 1_000) / 10,
+            // Customer area: measured, rounded up per panel to 0.1 m². The
+            // vendor minimum stays on the cost side and is not shown here.
+            billableSqm: area.billedCm2 / 10_000,
+            upliftPct: upliftBps > 0 ? upliftBps / 100 : null,
           }];
         })
       : undefined;

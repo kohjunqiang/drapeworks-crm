@@ -26,6 +26,7 @@ export function QuoteCard({
     dimensions: string;
     measuredSqm: number;
     billableSqm: number;
+    upliftPct: number | null;
   }>;
 }) {
   // The margin that matters is the one against the price actually quoted. This
@@ -218,6 +219,11 @@ export function QuoteCard({
                         {areaAdjusted && (
                           <span className="block font-normal text-slate-400">
                             measured {item.measuredSqm.toFixed(2)} m²
+                          </span>
+                        )}
+                        {item.upliftPct != null && (
+                          <span className="block font-normal text-teal-700">
+                            double draw +{item.upliftPct}%
                           </span>
                         )}
                       </dd>

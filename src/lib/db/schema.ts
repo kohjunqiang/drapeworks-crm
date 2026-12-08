@@ -886,6 +886,7 @@ export interface MeshCategories {
   created_at: Generated<Timestamp>;
   created_by: string | null;
   description: string | null;
+  double_draw_uplift: Generated<boolean>;
   id: Generated<string>;
   is_active: Generated<boolean>;
   name: string;
@@ -1167,6 +1168,7 @@ export interface PricingAssumptions {
   handyman_double_sgd_cents: Generated<number>;
   handyman_mesh_sgd_cents: Generated<number>;
   handyman_single_sgd_cents: Generated<number>;
+  mesh_double_draw_uplift_bps: Generated<number>;
   min_margin_bps: number;
   min_margin_carousell_bps: number;
   other_cost_bps: number;

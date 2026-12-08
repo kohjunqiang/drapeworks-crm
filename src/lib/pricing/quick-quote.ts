@@ -146,10 +146,6 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
         if (!window.meshDraw) issue("missing_selection", "Select a mesh draw to calculate.", "pending");
         const system = resolveMeshSystem({ widthCm, draw: window.meshDraw || undefined }, mesh?.book.bands ?? []);
         if (system.status === "not-possible") issue("unbuildable_mesh", "This width and draw cannot be built. Change the width or draw.");
-        if (system.status === "resolved" && window.meshDraw === "Double") {
-          const surcharge = mesh?.book.doubleSurcharges[system.system.trim().toLowerCase()];
-          if (surcharge?.costRmbCents == null && (surcharge?.saleSgdCents ?? 0) > 0) issue("missing_cost", "Double-draw hardware has no cost configured.");
-        }
         if (!mesh) issue("unavailable_selection", "Mesh pricing is unavailable.");
         panels.push({ roomIndex, roomLabel: room.label, itemLabel: `Panel ${originalIndex + 1}`, itemDetail: category?.name,
           categoryId: window.meshCategoryId || null, colourId: window.meshColourId || null, widthCm, heightCm,

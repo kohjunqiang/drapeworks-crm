@@ -33,6 +33,10 @@ export const meshCategorySchema = z.object({
   // Blank sale = not yet priced; blank cost = margin unreliable.
   cost_rmb_per_sqm: priceField,
   sale_sgd_per_sqm: priceField,
+  // Whether a double draw gets the Pricing-settings uplift. Off by default —
+  // this is a deliberate commercial choice per category, not a property to infer
+  // from the name.
+  double_draw_uplift: z.boolean(),
 });
 
 export const meshColourSchema = z.object({
@@ -77,10 +81,10 @@ export const meshSystemSchema = z.object({
   track_depth_cm: mmField,
   // Clearance taken off the track when the opening is inset horizontally.
   inset_deduction_cm: mmField,
-  // Flat per-panel surcharge for a double draw — one extra roller-and-handle
-  // set, not scaled by area. Blank = no surcharge.
+  // Flat per-panel vendor charge for a double draw — one extra roller-and-handle
+  // set, not scaled by area. Blank = no vendor charge. The customer-side uplift
+  // lives on pricing settings and the category flag instead.
   double_cost_rmb: priceField,
-  double_sale_sgd: priceField,
 });
 
 /** cm as typed → integer mm. "6.5" → 65. */

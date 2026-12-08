@@ -49,7 +49,6 @@ const BLANK: MeshSystemInput = {
   track_depth_cm: "",
   inset_deduction_cm: "",
   double_cost_rmb: "",
-  double_sale_sgd: "",
 };
 
 const FIELDS = [
@@ -148,52 +147,32 @@ function SystemDialog({
 
             <div className="pt-1">
               <p className="text-xs font-medium text-slate-700">
-                Double-draw surcharge
+                Vendor double-draw charge
               </p>
               <p className="text-xs text-slate-500 mt-0.5">
                 Flat per panel — a double draw carries a second roller and
-                handle. Leave blank if there&rsquo;s no extra charge.
+                handle. Leave blank if the vendor doesn&rsquo;t charge extra.
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <FormField
-                name="double_cost_rmb"
-                control={form.control}
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Cost (¥)</FormLabel>
-                    <FormControl>
-                      <Input
-                        inputMode="decimal"
-                        placeholder="0.00"
-                        {...field}
-                        value={field.value ?? ""}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-              <FormField
-                name="double_sale_sgd"
-                control={form.control}
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>Sale (S$)</FormLabel>
-                    <FormControl>
-                      <Input
-                        inputMode="decimal"
-                        placeholder="0.00"
-                        {...field}
-                        value={field.value ?? ""}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            </div>
+            <FormField
+              name="double_cost_rmb"
+              control={form.control}
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>Vendor double-draw charge (RMB)</FormLabel>
+                  <FormControl>
+                    <Input
+                      inputMode="decimal"
+                      placeholder="0.00"
+                      {...field}
+                      value={field.value ?? ""}
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
 
             <DialogActionBar className="flex items-center justify-end gap-2 pt-2">
               <Button
@@ -250,10 +229,6 @@ export function MeshSystemsTable({ systems }: { systems: MeshSystemRow[] }) {
           editing.double_cost_rmb_cents == null
             ? ""
             : centsToDisplay(editing.double_cost_rmb_cents),
-        double_sale_sgd:
-          editing.double_sale_sgd_cents == null
-            ? ""
-            : centsToDisplay(editing.double_sale_sgd_cents),
       }
     : undefined;
 
@@ -280,7 +255,7 @@ export function MeshSystemsTable({ systems }: { systems: MeshSystemRow[] }) {
               <th className="text-right px-4 py-3 font-medium">Track h × d</th>
               <th className="text-right px-4 py-3 font-medium">Inset −</th>
               <th className="text-right px-4 py-3 font-medium">
-                Double +¥ / +S$
+                Vendor double +¥
               </th>
               <th className="text-left px-4 py-3 font-medium w-24">Status</th>
               <th className="text-right px-4 py-3 font-medium w-40">Actions</th>
@@ -309,18 +284,9 @@ export function MeshSystemsTable({ systems }: { systems: MeshSystemRow[] }) {
                   {formatMmAsCm(s.inset_deduction_mm)}
                 </td>
                 <td className="px-4 py-3 text-right tabular-nums text-slate-700">
-                  {s.double_cost_rmb_cents == null &&
-                  s.double_sale_sgd_cents == null
+                  {s.double_cost_rmb_cents == null
                     ? "—"
-                    : `${
-                        s.double_cost_rmb_cents == null
-                          ? "—"
-                          : centsToDisplay(s.double_cost_rmb_cents)
-                      } / ${
-                        s.double_sale_sgd_cents == null
-                          ? "—"
-                          : centsToDisplay(s.double_sale_sgd_cents)
-                      }`}
+                    : centsToDisplay(s.double_cost_rmb_cents)}
                 </td>
                 <td className="px-4 py-3">
                   <StatusBadge active={s.is_active} />

@@ -72,7 +72,7 @@ Established during design; these are decisions, not assumptions.
 | Can one order contain both curtains and mesh? | **No.** A mesh job never shares a quote with a curtain job. |
 | Pricing basis | **Per square metre** — each panel's billable area rounds up to 0.1 m², then multiplies by the category rate. |
 | What varies the price | **Category** (its rate), **area** and **colour**. Draw does *not* affect price. |
-| Rate structure | **One rate per category**, the same S$/m² at every size, with the configured minimum billable area applied first. |
+| Rate structure | **One rate per category**, the same S$/m² at every measured size; vendor minimums floor cost only, and flagged double draws take the configured uplift. |
 | Supply chain | **Same China pipeline as curtains** — RMB cost → freight + other cost + GST → FX → SGD. |
 | Fulfilment | **Same six statuses**, unchanged. |
 | Installation | **A cost, not a customer line item** — reduces margin, never appears on the quote. |
@@ -349,12 +349,14 @@ the measurement it came from, so it reads as a check rather than a formula:
 matrix stores the system as free text an admin types. A name with no `mesh_systems`
 row yields "no dimensions set", never a silently wrong length.
 
-**The double-draw surcharge is the one place the system touches price.** A double
+**The vendor double-draw charge is the one place the system touches cost.** A double
 carries a second roller and handle, charged flat per panel — one extra hardware set
 whatever the size, the same shape as the colour surcharge, and explicitly not scaled
 by area. It lives on the system rather than as one global figure because the hardware
-differs per system and the matrix pushes wider panels onto heavier ones. This is why
-`MeshPanel` carries `draw` into pricing at all.
+differs per system and the matrix pushes wider panels onto heavier ones. The legacy
+`double_sale_sgd_cents` column remains only as historical data: customer pricing now
+uses the percentage uplift in §6.1 instead, and admin no longer edits the flat sale
+surcharge. This is why `MeshPanel` carries `draw` into pricing at all.
 
 ## 6. Pricing
 
@@ -363,40 +365,54 @@ end differs.
 
 | | Curtain | Mesh |
 |---|---|---|
-| Front end | width × per-metre rate × style multiplier, + S-fold / slim-track add-ons, + track cost | billable area rounded up to 0.1 m² × the category's per-m² rate, + colour surcharge, + the system's double-draw surcharge (§5.9) |
+| Front end | width × per-metre rate × style multiplier, + S-fold / slim-track add-ons, + track cost | measured customer area rounded up to 0.1 m² × the category's per-m² rate, with the configured uplift on flagged double draws, + colour surcharge; vendor cost still uses the floored vendor area and system hardware charge (§5.9) |
 | Freight base | curtain-only COGS (excludes add-ons and tracks) | full panel COGS |
 | Back half | freight → other cost → GST → FX → install → discount → margin → groupbuy | identical |
 
 ### 6.1 Panel quote
 
 ```
-area_cm2          = width_cm × height_cm
-billable_cm2      = max(area_cm2, minimum × leaves)
-rounded_area_cm2  = ceil(billable_cm2 / 1000) × 1000
-rate              = mesh_categories[category_id]
-cost     = round(rounded_area_cm2 × rate.cost_rmb_cents_per_sqm / 10000)
+area_cm2             = width_cm × height_cm
+sale_area_cm2        = ceil(area_cm2 / 1000) × 1000
+vendor_area_cm2      = ceil(max(cost_area_cm2, minimum × leaves) / 1000) × 1000
+rate                 = mesh_categories[category_id]
+uplift_bps           = mesh_double_draw_uplift_bps
+                         when draw is double and rate.double_draw_uplift,
+                         otherwise 0
+cost     = round(vendor_area_cm2 × rate.cost_rmb_cents_per_sqm / 10000)
              + (colour.surcharge_rmb_cents ?? 0)
-sale     = round(rounded_area_cm2 × rate.sale_sgd_cents_per_sqm / 10000)
+             + (system.double_cost_rmb_cents ?? 0 on a double)
+sale     = round(sale_area_cm2 × rate.sale_sgd_cents_per_sqm
+                    × (10000 + uplift_bps) / 100000000)
              + (colour.surcharge_sgd_cents ?? 0)
 ```
 
-**Area rounds upward once per panel, not once per order.** A 2.1472 m² panel is
-billed as 2.2 m²; an exact 2.0 m² stays 2.0. Money then rounds to the nearest
-cent, so the visible line items sum to the total.
+`cost_area_cm2` is the manufacturing width × height once those measurements are
+confirmed, falling back to the measured opening size before then. The customer area
+is always the measured opening size. **Each side rounds upward once per panel, not
+once per order.** A 2.1472 m² panel is billed to the customer as 2.2 m²; an exact
+2.0 m² stays 2.0. Money then rounds to the nearest cent, so the visible line items
+sum to the total.
+
+The uplift is a percentage of the area × sale-rate charge only. It never applies to
+the colour surcharge, install, order minimum, freight, or vendor cost. A category is
+flagged for it in the mesh catalogue (`double_draw_uplift`); the percentage itself is
+the pricing assumption `mesh_double_draw_uplift_bps`, edited as a percent on Pricing
+settings. At 0%, or on an unflagged category, a double prices exactly like the same
+area as a single.
 
 ### Minimum billable area
 
 A small panel still costs a full frame, a full trip and a minimum order from the
-supplier, so each one bills at no less than a floor area:
+supplier. That minimum is a **vendor cost floor only**; it no longer raises the
+customer's area. Customer sale area is measured width × height, rounded upward to
+0.1 m², however small the panel:
 
 ```
-billable = max(measured area, minimum × leaves)
+customer sale area = ceil(measured area / 0.1 m²) × 0.1 m²
+vendor cost area   = max(measured or manufacturing area, minimum × leaves),
+                     rounded upward to 0.1 m²
 ```
-
-The **area** is floored, not the price — the panel is charged as though it were
-exactly that size, rounded upward to 0.1 m² at the category's usual per-m² rate,
-with the colour and
-double-draw surcharges added on top unchanged.
 
 The floor is stored **per leaf** in `mesh_minimum_areas`, keyed by
 (category, system), and multiplied by the number of leaves: a single draw takes it
@@ -410,18 +426,14 @@ HomeGuard hold the same floor whatever system they land on. Stored as an explici
 of cells rather than a default with overrides, so there is no hidden fallback to reason
 about when a number looks wrong. An empty cell means no floor.
 
-**It floors cost as well as sale.** Flooring the sale alone would report a margin that
-climbs on every under-minimum panel — exactly the flattering error that gets found in a
-P&L rather than on screen.
-
 Because the system comes from the width, widening a panel can move it to a heavier
-system and raise its minimum again. The consultation form shows the uplift as it
-happens — `2.96 m² → billed 4.00 m² (minimum)` — so a consultant can explain the price
-on site rather than have the customer find it in the quote.
+system and raise its vendor-cost minimum again. Customer-facing forms show the measured
+area and its 0.1 m² rounding, plus the double-draw uplift when it applies; installers
+never see the supplier billing floor.
 
-The colour surcharge is added *after* the area scaling and is **not** scaled:
-a colour premium is a per-panel charge. The same applies to the double-draw
-surcharge (§5.9), which is added on top for a double draw only.
+The colour surcharge is added *after* the area scaling and is **not** scaled or
+uplifted: a colour premium is a per-panel charge. The vendor hardware charge (§5.9)
+is likewise flat and cost-side only.
 
 A panel with a null width or height, no category, or a category with no sale rate
 contributes zero to the quote, matching how `windowQuote` treats an unpriced curtain

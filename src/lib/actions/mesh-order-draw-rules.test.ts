@@ -113,7 +113,11 @@ function setupTransaction({
         executeTakeFirst: async () =>
           table === "orders" ? order : undefined,
         execute: async () =>
-          table === "mesh_panels" ? savedPanels : [],
+          table === "rooms"
+            ? [{ id: ROOM_ID }]
+            : table === "mesh_panels"
+              ? savedPanels
+              : [],
       };
       return chain;
     },

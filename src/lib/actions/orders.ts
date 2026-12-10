@@ -590,6 +590,31 @@ export async function updateOrder(
       );
     }
 
+    // Payload ids are untrusted and RLS is not enforced, so verify ownership before any write.
+    const ownedRooms = await trx
+      .selectFrom("rooms")
+      .select("id")
+      .where("order_id", "=", orderId)
+      .execute();
+    const ownedWindows = await trx
+      .selectFrom("windows")
+      .innerJoin("rooms", "rooms.id", "windows.room_id")
+      .select("windows.id as id")
+      .where("rooms.order_id", "=", orderId)
+      .execute();
+    const ownedRoomIds = new Set(ownedRooms.map((room) => room.id));
+    const ownedWindowIds = new Set(ownedWindows.map((window) => window.id));
+    for (const room of parsed.rooms) {
+      if (room.id && !ownedRoomIds.has(room.id)) {
+        throw new Error("Room does not belong to this order");
+      }
+      for (const window of room.windows) {
+        if (window.id && !ownedWindowIds.has(window.id)) {
+          throw new Error("Window does not belong to this order");
+        }
+      }
+    }
+
     // After the order's row lock: the catalogue SHARE lock plus the persisted
     // window snapshot are read inside this transaction, so a reconcile or a
     // concurrent save cannot change what "archived" or "already on this

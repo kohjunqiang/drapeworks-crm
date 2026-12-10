@@ -373,6 +373,31 @@ export async function updateMeshOrder(
       await assertBuildable(roomsForRuleCheck, trx);
     }
 
+    // Payload ids are untrusted and RLS is not enforced, so verify ownership before any write.
+    const ownedRooms = await trx
+      .selectFrom("rooms")
+      .select("id")
+      .where("order_id", "=", orderId)
+      .execute();
+    const ownedPanels = await trx
+      .selectFrom("mesh_panels")
+      .innerJoin("rooms", "rooms.id", "mesh_panels.room_id")
+      .select("mesh_panels.id as id")
+      .where("rooms.order_id", "=", orderId)
+      .execute();
+    const ownedRoomIds = new Set(ownedRooms.map((room) => room.id));
+    const ownedPanelIds = new Set(ownedPanels.map((panel) => panel.id));
+    for (const room of parsed.rooms) {
+      if (room.id && !ownedRoomIds.has(room.id)) {
+        throw new Error("Room does not belong to this order");
+      }
+      for (const panel of room.panels) {
+        if (panel.id && !ownedPanelIds.has(panel.id)) {
+          throw new Error("Panel does not belong to this order");
+        }
+      }
+    }
+
     await trx
       .updateTable("customers")
       .set({

@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 
-import { meshCategorySchema, meshColourSchema } from "./mesh-catalogue";
+import {
+  meshCategoryDrawRulesSchema,
+  meshCategorySchema,
+  meshColourSchema,
+} from "./mesh-catalogue";
 
 const UUID = "11111111-1111-4111-8111-111111111111";
 
 const category = (over: Record<string, unknown> = {}) => ({
   isNew: true,
   name: "AirGuard",
-  double_draw_uplift: false,
   ...over,
 });
 
@@ -22,12 +25,6 @@ describe("meshCategorySchema", () => {
       }),
     );
     expect(r.success).toBe(true);
-  });
-
-  it("accepts the double-draw uplift flag", () => {
-    const r = meshCategorySchema.safeParse(category({ double_draw_uplift: true }));
-    expect(r.success).toBe(true);
-    if (r.success) expect(r.data.double_draw_uplift).toBe(true);
   });
 
   it("accepts a category with no rates — created before it is priced", () => {
@@ -64,6 +61,46 @@ describe("meshCategorySchema", () => {
     expect(meshCategorySchema.safeParse(category({ name: "  " })).success).toBe(
       false,
     );
+  });
+});
+
+describe("meshCategoryDrawRulesSchema", () => {
+  const drawRules = (over: Record<string, unknown> = {}) => ({
+    id: UUID,
+    double_draw_surcharge_pct: "60",
+    single_draw_max_m: "3",
+    double_draw_max_m: "6",
+    over_limit_action: "block",
+    allows_sliding_door: true,
+    allows_l_shape: true,
+    ...over,
+  });
+
+  it("accepts blank limits as no limit", () => {
+    const r = meshCategoryDrawRulesSchema.safeParse(
+      drawRules({ single_draw_max_m: "", double_draw_max_m: "" }),
+    );
+    expect(r.success).toBe(true);
+  });
+
+  it("rejects a double max below the single max", () => {
+    const r = meshCategoryDrawRulesSchema.safeParse(
+      drawRules({ single_draw_max_m: "3", double_draw_max_m: "2.99" }),
+    );
+    expect(r.success).toBe(false);
+    if (!r.success) {
+      expect(r.error.issues[0].message).toBe(
+        "Double-draw max must be at least the single-draw max.",
+      );
+    }
+  });
+
+  it("rejects a fractional surcharge percentage", () => {
+    expect(
+      meshCategoryDrawRulesSchema.safeParse(
+        drawRules({ double_draw_surcharge_pct: "60.5" }),
+      ).success,
+    ).toBe(false);
   });
 });
 

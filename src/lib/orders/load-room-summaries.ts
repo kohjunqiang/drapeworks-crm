@@ -18,8 +18,10 @@ import {
   resolveInstallationSize,
   roomNote,
 } from "@/lib/fulfilment/installation-details";
+import { checkMeshPanelRules, meshOpeningTypeOf } from "@/lib/orders/mesh-draw-rules";
 import {
   formatMmAsCm,
+  meshVendorDecidesMessage,
   resolveMeshDrop,
   resolveMeshSystem,
   resolveMeshTrack,
@@ -153,6 +155,9 @@ export async function loadRoomSummaries(order: {
             "mesh_panels.draw as draw",
             "mesh_panels.split_left_cm as split_left_cm",
             "mesh_panels.split_right_cm as split_right_cm",
+            "mesh_panels.opening_type as opening_type",
+            "mesh_panels.is_l_shape as is_l_shape",
+            "mesh_panels.draw_rules_exempt as draw_rules_exempt",
             "mesh_panels.notes as notes",
             "mc.name as category_name",
             "mcol.name as colour_name",
@@ -218,6 +223,7 @@ export async function loadRoomSummaries(order: {
   const panelsByRoom = new Map<string, MeshPanelSummary[]>();
   for (const p of meshPanels) {
     const list = panelsByRoom.get(p.room_id) ?? [];
+    const openingType = meshOpeningTypeOf(p.opening_type);
     const key = {
       widthCm: p.width_cm,
       heightCm: p.height_cm,
@@ -225,9 +231,36 @@ export async function loadRoomSummaries(order: {
       hasInsetHorizontal: p.has_inset_horizontal,
       hasInsetVertical: p.has_inset_vertical,
     };
-    const resolved = resolveMeshSystem(key, systemBands);
+    const rulePanel = {
+      ...key,
+      categoryId: p.category_id,
+      splitLeftCm: p.split_left_cm,
+      splitRightCm: p.split_right_cm,
+      openingType,
+      isLShape: p.is_l_shape,
+      exempt: p.draw_rules_exempt,
+    };
+    const categoryRules = p.category_id
+      ? meshBook?.rules[p.category_id]
+      : undefined;
+    const resolved = resolveMeshSystem(
+      key,
+      systemBands,
+      categoryRules?.overLimitAction ?? "block",
+    );
     const track = resolveMeshTrack(key, systemBands, systemSpecs);
     const drop = resolveMeshDrop(key, systemBands, systemSpecs);
+    const ruleNotices = checkMeshPanelRules(rulePanel, meshBook?.rules ?? {})
+      .filter((issue) => issue.level !== "block")
+      .map((issue) => issue.message);
+    if (resolved.status === "vendor-decides") {
+      ruleNotices.push(
+        meshVendorDecidesMessage(
+          categoryRules?.name ?? "This category",
+          resolved,
+        ),
+      );
+    }
     const frozen = installationByLine.get(p.id);
     const o = openingOverride(installationDetails, p.id);
     const size = resolveInstallationSize(
@@ -247,6 +280,9 @@ export async function loadRoomSummaries(order: {
       frozen_width_cm: frozen?.mfg_width_cm ?? null,
       frozen_height_cm: frozen?.mfg_height_cm ?? null,
       system: resolved.status === "resolved" ? resolved.system : null,
+      system_vendor_decides: resolved.status === "vendor-decides",
+      opening_type: openingType,
+      rule_notices: ruleNotices,
       trackCm:
         track.status === "resolved" ? formatMmAsCm(track.trackMm) : null,
       dropCm: drop.status === "resolved" ? formatMmAsCm(drop.dropMm) : null,

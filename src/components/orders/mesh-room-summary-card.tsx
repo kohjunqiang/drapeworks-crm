@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import { meshMountSurface } from "@/lib/orders/mesh-panel-values";
 import type { RoomType } from "@/lib/db/schema";
@@ -28,6 +28,12 @@ export type MeshPanelSummary = {
   draw: string | null;
   /** Derived from width and draw at render time, never stored (§5.9). */
   system: string | null;
+  /** Beyond the priced matrix on a warn category: the vendor chooses hardware. */
+  system_vendor_decides?: boolean;
+  opening_type?: "window" | "sliding_door";
+  is_l_shape?: boolean;
+  /** Non-blocking category-rule and vendor notes for internal order display. */
+  rule_notices?: string[];
   /** Cut sizes after the hardware, in cm. Derived alongside the system. */
   trackCm: string | null;
   dropCm: string | null;
@@ -44,6 +50,8 @@ type Props = {
   /** Ops room-level installation note saved on the booking. */
   roomNote?: string | null;
   orderControls?: ReactNode;
+  /** Internal pages show priced-range/grandfather notices; installer output does not. */
+  showRuleNotices?: boolean;
 };
 
 const cm = (v: number | null): string => (v == null ? "—" : `${v}`);
@@ -85,7 +93,7 @@ function split(p: MeshPanelSummary): string {
   return `${cm(p.split_left_cm)} + ${cm(p.split_right_cm)}`;
 }
 
-export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, orderControls }: Props) {
+export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, orderControls, showRuleNotices = true }: Props) {
   const hasInstallation = panels.some(
     (panel) =>
       panel.installation_width_cm != null ||
@@ -136,10 +144,25 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
           </thead>
           <tbody className="divide-y divide-slate-100">
             {panels.map((p, i) => (
-              <tr key={p.position}>
+              <Fragment key={p.id}>
+              <tr>
                 <td className="px-4 py-2 text-slate-500">{i + 1}</td>
                 <td className="px-4 py-2 text-slate-900">
-                  {p.category_name ?? "—"}
+                  <span className="block">{p.category_name ?? "—"}</span>
+                  {(p.opening_type === "sliding_door" || p.is_l_shape) && (
+                    <span className="mt-1 flex flex-wrap gap-1">
+                      {p.opening_type === "sliding_door" && (
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                          Sliding door
+                        </span>
+                      )}
+                      {p.is_l_shape && (
+                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                          L shape
+                        </span>
+                      )}
+                    </span>
+                  )}
                 </td>
                 <td className="px-4 py-2 text-slate-600">
                   {p.colour_name ?? "—"}
@@ -187,7 +210,13 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                 </td>
                 <td className="px-4 py-2 text-slate-600">{p.draw ?? "—"}</td>
                 <td className="px-4 py-2 font-medium text-slate-900">
-                  {p.system ?? "—"}
+                  {p.system_vendor_decides ? (
+                    <span className="inline-block rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
+                      Track system: decided by vendor
+                    </span>
+                  ) : (
+                    p.system ?? "—"
+                  )}
                 </td>
                 {/* The mesh's cut size. The two belong together — they are
                     what the factory works to — so they share a column rather
@@ -200,6 +229,18 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                 <td className="px-4 py-2 text-slate-600">{split(p)}</td>
                 <td className="px-4 py-2 text-slate-500">{p.notes ?? "—"}</td>
               </tr>
+              {showRuleNotices && (p.rule_notices?.length ?? 0) > 0 && (
+                <tr className="bg-amber-50/70">
+                  <td colSpan={hasInstallation ? 12 : 11} className="px-4 py-2">
+                    <ul className="space-y-0.5 text-xs text-amber-900">
+                      {p.rule_notices!.map((notice) => (
+                        <li key={notice}>{notice}</li>
+                      ))}
+                    </ul>
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             ))}
           </tbody>
         </table>

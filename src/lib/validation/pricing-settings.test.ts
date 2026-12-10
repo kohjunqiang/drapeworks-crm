@@ -18,7 +18,6 @@ const EXCEL_ROW: AssumptionsRow = {
   handyman_double_sgd_cents: 10000,
   handyman_blinds_sgd_cents: 8000,
   handyman_mesh_sgd_cents: 4500,
-  mesh_double_draw_uplift_bps: 6000,
   sea_freight_rmb_cents_per_m3: 40000,
   air_freight_rate_bps: 6000,
   air_freight_floor_rmb_cents: 50000,
@@ -40,7 +39,6 @@ describe("assumptions conversion", () => {
     expect(h.handymanDoubleSgd).toBe(100);
     expect(h.handymanBlindsSgd).toBe(80);
     expect(h.handymanMeshSgd).toBe(45);
-    expect(h.meshDoubleDrawUpliftPct).toBe(60);
     expect(h.seaFreightRmb).toBe(400);
     expect(h.airFreightRatePct).toBe(60);
     expect(h.airFreightFloorRmb).toBe(500);
@@ -65,7 +63,6 @@ describe("assumptions conversion", () => {
       handymanDoubleSgd: "100",
       handymanBlindsSgd: "80",
       handymanMeshSgd: "45",
-      meshDoubleDrawUpliftPct: "60",
       seaFreightRmb: "400",
       airFreightRatePct: "60",
       airFreightFloorRmb: "500",

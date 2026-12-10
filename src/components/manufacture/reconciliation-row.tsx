@@ -14,13 +14,21 @@
 // state, the summary and the confirm dialog; keeping the row here means neither
 // file has to be read in full to change the other.
 
-import { scaleDoubleDrawSplit } from "@/lib/manufacture/double-draw-split";
+import {
+  mfgConstrainingLeaf,
+  scaleDoubleDrawSplit,
+} from "@/lib/manufacture/double-draw-split";
 import {
   beadShapeFor,
   defaultBeads,
   parseBeadCount,
 } from "@/lib/manufacture/sfold-beads";
 import type { DrawDirection } from "@/lib/db/schema";
+import {
+  checkMeshPanelRules,
+  type MeshDrawRulesByCategory,
+} from "@/lib/orders/mesh-draw-rules";
+import type { MeshDraw, MeshOpeningType } from "@/lib/validation/mesh";
 
 /** A line item with its computed manufacturing candidate, from the server. */
 export type ReconLine = {
@@ -39,9 +47,18 @@ export type ReconLine = {
   /** The allowance applied. May be ≤ 0, which is a state a human must resolve. */
   mfgWidthCm: number;
   mfgHeightCm: number | null;
-  /** Measured left/right allocation for an off-centre double draw. */
+  /** Measured left/right allocation for an off-centre double draw — windows only. */
   splitLeftCm?: number | null;
   splitRightCm?: number | null;
+  /** Measured mesh leaf allocation, used only for the draw-rule check. */
+  meshSplitLeftCm?: number | null;
+  meshSplitRightCm?: number | null;
+  /** Mesh draw-rule inputs, present only on mesh panels. */
+  meshCategoryId?: string | null;
+  meshDraw?: MeshDraw | null;
+  openingType?: MeshOpeningType | null;
+  isLShape?: boolean;
+  drawRulesExempt?: boolean;
   /** Whether this curtain takes S-fold runners — false on blinds and panels. */
   sFold: boolean;
   /** The window's draw direction; decides one bead count or a left/right pair. */
@@ -68,6 +85,13 @@ export type RowDraft = {
   reason: string;
 };
 
+/** Whether this line uses the curtain PO-split inputs. Mesh never does. */
+export function expectsPoSplit(
+  line: Pick<ReconLine, "splitLeftCm" | "splitRightCm">,
+): boolean {
+  return line.splitLeftCm != null && line.splitRightCm != null;
+}
+
 export type RowState = {
   widthCm: number | null;
   heightCm: number | null;
@@ -88,6 +112,8 @@ export type RowState = {
   beadLeft: number | null;
   beadRight: number | null;
   errors: string[];
+  /** Non-blocking category-rule notices — priced-range and grandfathered rows. */
+  warnings: string[];
 };
 
 export function draftFor(line: ReconLine): RowDraft {
@@ -223,7 +249,11 @@ function dimError(
   return `Manufacturing ${axis} must be a positive number with up to 2 decimal places.`;
 }
 
-export function evaluateRow(line: ReconLine, draft: RowDraft): RowState {
+export function evaluateRow(
+  line: ReconLine,
+  draft: RowDraft,
+  meshRules: MeshDrawRulesByCategory = {},
+): RowState {
   const widthCm = parseCm(draft.width);
   const heightCm = parseCm(draft.height);
   // A track-only rail confirms on width alone — the height column is absent,
@@ -235,7 +265,7 @@ export function evaluateRow(line: ReconLine, draft: RowDraft): RowState {
   const widthDeltaInvalid = parseDelta(draft.widthDelta) == null;
   const heightDeltaInvalid =
     !heightless && parseDelta(draft.heightDelta) == null;
-  const expectsSplit = line.splitLeftCm != null && line.splitRightCm != null;
+  const expectsSplit = expectsPoSplit(line);
   const splitLeftCm = expectsSplit ? parseCm(draft.splitLeft) : null;
   const splitRightCm = expectsSplit ? parseCm(draft.splitRight) : null;
   const defaultSplit = scaleDoubleDrawSplit(
@@ -277,6 +307,7 @@ export function evaluateRow(line: ReconLine, draft: RowDraft): RowState {
     widthOverridden || heightOverridden || splitOverridden || beadsOverridden;
 
   const errors: string[] = [];
+  const warnings: string[] = [];
   if (widthDeltaInvalid) {
     errors.push("The width allowance must be a whole number of centimetres.");
   }
@@ -291,6 +322,35 @@ export function evaluateRow(line: ReconLine, draft: RowDraft): RowState {
       dimError("height", draft.height, line.mfgHeightCm ?? Number.NaN),
     );
   }
+
+  // The server applies category rules to the manufacturing width. Mirror that
+  // here so the Confirm button is never enabled for a row the action will reject.
+  if (line.kind === "mesh_panel") {
+    const leafOverride = mfgConstrainingLeaf(
+      line.sourceWidthCm,
+      widthCm,
+      line.meshSplitLeftCm,
+      line.meshSplitRightCm,
+    );
+    for (const issue of checkMeshPanelRules(
+      {
+        categoryId: line.meshCategoryId ?? null,
+        widthCm,
+        draw: line.meshDraw ?? null,
+        splitLeftCm: null,
+        splitRightCm: null,
+        openingType: line.openingType ?? "window",
+        isLShape: line.isLShape ?? false,
+        exempt: line.drawRulesExempt ?? false,
+      },
+      meshRules,
+      { leafOverride },
+    )) {
+      if (issue.level === "block") errors.push(issue.message);
+      else warnings.push(issue.message);
+    }
+  }
+
   if (expectsSplit && (splitLeftCm == null || splitRightCm == null)) {
     errors.push("Enter positive centimetres with up to 2 decimal places for both PO split widths.");
   } else if (
@@ -342,6 +402,7 @@ export function evaluateRow(line: ReconLine, draft: RowDraft): RowState {
     beadLeft,
     beadRight,
     errors,
+    warnings,
   };
 }
 
@@ -505,7 +566,7 @@ export function ReconciliationRow({
         ? "bg-amber-50/50"
         : "";
   const piece = `${roomLabel} ${line.label}`;
-  const hasSplit = line.splitLeftCm != null && line.splitRightCm != null;
+  const hasSplit = expectsPoSplit(line);
   const splitTotal = state.splitLeftCm != null && state.splitRightCm != null
     ? state.splitLeftCm + state.splitRightCm
     : null;
@@ -764,6 +825,14 @@ export function ReconciliationRow({
             className="w-full px-3 py-2 border border-amber-300 rounded text-base sm:text-sm bg-white focus:outline-none focus:border-amber-500"
           />
         </div>
+      )}
+
+      {state.warnings.length > 0 && (
+        <ul className="mt-2 space-y-0.5 rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          {state.warnings.map((warning) => (
+            <li key={warning}>{warning}</li>
+          ))}
+        </ul>
       )}
 
       {state.errors.length > 0 && (

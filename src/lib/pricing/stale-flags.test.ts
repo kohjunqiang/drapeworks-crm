@@ -28,7 +28,17 @@ const ASSUMPTIONS: MeshCalcAssumptions = {
 const CAT = "cat-airguard";
 
 const MESH_BOOK: MeshPriceBook = {
-  doubleDrawUpliftBps: 0,
+  rules: {
+    [CAT]: {
+      name: "AirGuard",
+      doubleDrawSurchargeBps: 0,
+      singleDrawMaxCm: null,
+      doubleDrawMaxCm: null,
+      overLimitAction: "block",
+      allowsSlidingDoor: true,
+      allowsLShape: true,
+    },
+  },
   rates: {
     [CAT]: { costRmbCentsPerSqm: 4000, saleSgdCentsPerSqm: 8000 },
   },

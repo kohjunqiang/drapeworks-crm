@@ -14,7 +14,12 @@
 //
 // See docs/specs/phase-11-mesh-product-line.md §5.9.
 
-import type { MeshDraw } from "@/lib/validation/mesh";
+import {
+  checkMeshPanelRules,
+  type MeshDrawRuleIssueLevel,
+  type MeshDrawRulesByCategory,
+} from "@/lib/orders/mesh-draw-rules";
+import type { MeshDraw, MeshOpeningType } from "@/lib/validation/mesh";
 
 export type MeshSystemBand = {
   maxWidthCm: number;
@@ -27,6 +32,13 @@ export type MeshSystemPanel = {
   /** Only the drop needs it; the system itself is decided by width and draw. */
   heightCm?: number | null;
   draw: MeshDraw | undefined;
+  /** Category-rule inputs. Absent on legacy callers means no category rules apply. */
+  categoryId?: string | null;
+  splitLeftCm?: number | null;
+  splitRightCm?: number | null;
+  openingType?: MeshOpeningType | null;
+  isLShape?: boolean | null;
+  exempt?: boolean | null;
   /**
    * Wall to the left and right of the opening. The track is cut short by the
    * system's clearance so the panel can be tilted into place. A VERTICAL inset
@@ -89,7 +101,19 @@ export type MeshSystemResult =
   /** Not enough entered yet to decide. Not an error. */
   | { status: "incomplete" }
   /** No system covers this width and draw. A blocking error. */
-  | { status: "not-possible"; widthCm: number; isDouble: boolean };
+  | { status: "not-possible"; widthCm: number; isDouble: boolean }
+  /**
+   * Beyond the configured matrix for a category whose over-limit action is
+   * warn. The order may save, but the vendor chooses the hardware; cost-side
+   * system minimums and double-draw hardware stay at zero until then.
+   */
+  | {
+      status: "vendor-decides";
+      widthCm: number;
+      isDouble: boolean;
+      singleLimitCm: number;
+      doubleLimitCm: number;
+    };
 
 /**
  * A double draw splits the opening into two leaves; every other draw carries
@@ -112,6 +136,7 @@ export function isDoubleDraw(draw: MeshDraw | undefined): boolean {
 export function resolveMeshSystem(
   panel: MeshSystemPanel,
   bands: MeshSystemBand[],
+  overLimitAction: "block" | "warn" = "block",
 ): MeshSystemResult {
   const { widthCm, draw } = panel;
 
@@ -130,9 +155,58 @@ export function resolveMeshSystem(
       : band.singleSystem
     : null;
 
-  return system
-    ? { status: "resolved", system }
-    : { status: "not-possible", widthCm, isDouble };
+  if (system) return { status: "resolved", system };
+
+  const limits = meshSystemBandLimits(bands);
+  const drawLimitCm = isDouble ? limits.doubleCm : limits.singleCm;
+  if (
+    overLimitAction === "warn" &&
+    drawLimitCm > 0 &&
+    widthCm > drawLimitCm
+  ) {
+    return {
+      status: "vendor-decides",
+      widthCm,
+      isDouble,
+      singleLimitCm: limits.singleCm,
+      doubleLimitCm: limits.doubleCm,
+    };
+  }
+
+  return { status: "not-possible", widthCm, isDouble };
+}
+
+/**
+ * The widest opening each draw can take under the matrix. These are derived
+ * from the bands rather than repeated as constants: an admin editing the last
+ * band changes the vendor-decides boundary everywhere at once.
+ */
+export function meshSystemBandLimits(bands: MeshSystemBand[]): {
+  singleCm: number;
+  doubleCm: number;
+} {
+  return {
+    singleCm: Math.max(
+      0,
+      ...bands.filter((b) => b.singleSystem != null).map((b) => b.maxWidthCm),
+    ),
+    doubleCm: Math.max(
+      0,
+      ...bands.filter((b) => b.doubleSystem != null).map((b) => b.maxWidthCm),
+    ),
+  };
+}
+
+function formatBandLimitMetres(cm: number): string {
+  return String(Number((cm / 100).toFixed(2)));
+}
+
+/** The customer-safe wording for a warn-category panel beyond the matrix. */
+export function meshVendorDecidesMessage(
+  categoryName: string,
+  result: Extract<MeshSystemResult, { status: "vendor-decides" }>,
+): string {
+  return `Track system to be decided by vendor — ${categoryName} over ${formatBandLimitMetres(result.singleLimitCm)} m single / ${formatBandLimitMetres(result.doubleLimitCm)} m double.`;
 }
 
 /**
@@ -325,33 +399,87 @@ export function meshSystemErrorMessage(
 export type MeshSystemProblem = {
   roomIndex: number;
   panelIndex: number;
+  level: MeshDrawRuleIssueLevel;
+  code:
+    | "sliding-door"
+    | "l-shape"
+    | "single-width"
+    | "double-width"
+    | "leaf-width"
+    | "system-not-possible"
+    | "system-vendor-decides";
   message: string;
 };
 
 /**
- * Every panel across the order that cannot be built. Unlike the mesh pricing
- * warnings this is a BLOCKING check — an unbuildable panel must not reach the
- * factory — so the server actions reject on a non-empty result and the form
- * refuses to submit.
+ * Every category-rule and system-resolution issue across the order. Blocks,
+ * priced-range warnings and vendor-decides notes are all returned so the form
+ * can render them together; callers that enforce use meshSystemProblems.
  */
-export function meshSystemProblems(
+export function meshPanelIssues(
   rooms: { panels: MeshSystemPanel[] }[],
   bands: MeshSystemBand[],
+  rules: MeshDrawRulesByCategory = {},
 ): MeshSystemProblem[] {
   const problems: MeshSystemProblem[] = [];
 
   rooms.forEach((room, roomIndex) => {
     room.panels.forEach((panel, panelIndex) => {
-      const r = resolveMeshSystem(panel, bands);
-      if (r.status === "not-possible") {
+      for (const issue of checkMeshPanelRules(panel, rules)) {
         problems.push({
           roomIndex,
           panelIndex,
-          message: meshSystemErrorMessage(r),
+          level: issue.level,
+          code: issue.code,
+          message: issue.message,
+        });
+      }
+
+      const category = panel.categoryId ? rules[panel.categoryId] : undefined;
+      const resolved = resolveMeshSystem(
+        panel,
+        bands,
+        category?.overLimitAction ?? "block",
+      );
+      if (resolved.status === "not-possible") {
+        problems.push({
+          roomIndex,
+          panelIndex,
+          level: "block",
+          code: "system-not-possible",
+          message: meshSystemErrorMessage(resolved),
+        });
+      } else if (resolved.status === "vendor-decides") {
+        problems.push({
+          roomIndex,
+          panelIndex,
+          level: "vendor",
+          code: "system-vendor-decides",
+          message: meshVendorDecidesMessage(
+            category?.name ?? "This category",
+            resolved,
+          ),
         });
       }
     });
   });
 
   return problems;
+}
+
+/**
+ * Every panel across the order that cannot be built or submitted. Unlike the
+ * mesh pricing warnings this is a BLOCKING check — an unbuildable panel must
+ * not reach the factory — so the server actions reject on a non-empty result
+ * and the form refuses to submit. Warnings remain visible through
+ * meshPanelIssues but never block.
+ */
+export function meshSystemProblems(
+  rooms: { panels: MeshSystemPanel[] }[],
+  bands: MeshSystemBand[],
+  rules: MeshDrawRulesByCategory = {},
+): MeshSystemProblem[] {
+  return meshPanelIssues(rooms, bands, rules).filter(
+    (problem) => problem.level === "block",
+  );
 }

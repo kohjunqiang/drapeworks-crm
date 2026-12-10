@@ -23,7 +23,6 @@ export async function loadAssumptions(): Promise<AssumptionsRow | null> {
     handyman_double_sgd_cents: r.handyman_double_sgd_cents,
     handyman_blinds_sgd_cents: r.handyman_blinds_sgd_cents,
     handyman_mesh_sgd_cents: r.handyman_mesh_sgd_cents,
-    mesh_double_draw_uplift_bps: r.mesh_double_draw_uplift_bps,
     sea_freight_rmb_cents_per_m3: r.sea_freight_rmb_cents_per_m3,
     air_freight_rate_bps: r.air_freight_rate_bps,
     air_freight_floor_rmb_cents: r.air_freight_floor_rmb_cents,

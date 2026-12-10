@@ -21,6 +21,7 @@ import {
 } from "./mesh-calculator";
 import { meshCategoryMinimumSgdCents } from "./order-minimums";
 import type { MeshDraw } from "@/lib/validation/mesh";
+import { meshOverLimitActionOf, type MeshDrawRulesByCategory } from "@/lib/orders/mesh-draw-rules";
 
 import { quoteStaleness } from "./quote-staleness";
 import { computeStaleFlags } from "./stale-flags";
@@ -152,7 +153,7 @@ const uniq = (xs: string[]): string[] => [...new Set(xs)];
 // Neither query filters on is_active: an archived category or colour must keep
 // resolving to the rate an existing order was quoted at (§9).
 export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
-  const [categoryRows, colourRows, bandRows, systemRows, minimumRows, assumptionsRow] =
+  const [categoryRows, colourRows, bandRows, systemRows, minimumRows] =
     await Promise.all([
     db
       .selectFrom("mesh_categories")
@@ -161,7 +162,12 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
         "name",
         "cost_rmb_cents_per_sqm",
         "sale_sgd_cents_per_sqm",
-        "double_draw_uplift",
+        "double_draw_surcharge_bps",
+        "single_draw_max_cm",
+        "double_draw_max_cm",
+        "over_limit_action",
+        "allows_sliding_door",
+        "allows_l_shape",
       ])
       .execute(),
     db
@@ -193,20 +199,24 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
         "mesh_minimum_areas.min_area_cm2_per_leaf as min_area_cm2_per_leaf",
       ])
       .execute(),
-    db
-      .selectFrom("pricing_assumptions")
-      .select("mesh_double_draw_uplift_bps")
-      .where("singleton", "=", true)
-      .executeTakeFirst(),
   ]);
 
   const rates: MeshPriceBook["rates"] = {};
+  const rules: MeshDrawRulesByCategory = {};
   for (const r of categoryRows) {
     rates[r.id] = {
       costRmbCentsPerSqm: r.cost_rmb_cents_per_sqm,
       saleSgdCentsPerSqm: r.sale_sgd_cents_per_sqm,
-      doubleDrawUplift: r.double_draw_uplift,
       minimumOrderSgdCents: meshCategoryMinimumSgdCents(r.name),
+    };
+    rules[r.id] = {
+      name: r.name,
+      doubleDrawSurchargeBps: r.double_draw_surcharge_bps,
+      singleDrawMaxCm: r.single_draw_max_cm,
+      doubleDrawMaxCm: r.double_draw_max_cm,
+      overLimitAction: meshOverLimitActionOf(r.over_limit_action),
+      allowsSlidingDoor: r.allows_sliding_door,
+      allowsLShape: r.allows_l_shape,
     };
   }
 
@@ -234,7 +244,7 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
   return {
     rates,
     colours,
-    doubleDrawUpliftBps: assumptionsRow?.mesh_double_draw_uplift_bps ?? 0,
+    rules,
     minimumAreas,
     bands: bandRows.map((b) => ({
       maxWidthCm: b.max_width_cm,

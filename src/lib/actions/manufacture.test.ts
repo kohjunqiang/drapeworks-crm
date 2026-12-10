@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   revalidatePath: vi.fn(),
   loadManufactureLines: vi.fn(),
   loadAllowanceBook: vi.fn(),
+  loadMeshDrawRules: vi.fn(),
   materializeShipmentManifest: vi.fn(),
   generateOrderPos: vi.fn(),
 }));
@@ -19,6 +20,9 @@ vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction } }));
 vi.mock("@/lib/manufacture/load", () => ({
   loadManufactureLines: mocks.loadManufactureLines,
   loadAllowanceBook: mocks.loadAllowanceBook,
+}));
+vi.mock("@/lib/db/mesh-catalogue", () => ({
+  loadMeshDrawRules: mocks.loadMeshDrawRules,
 }));
 vi.mock("@/lib/logistics/load", () => ({
   materializeShipmentManifest: mocks.materializeShipmentManifest,
@@ -172,7 +176,11 @@ function windowLine(
   };
 }
 
-function meshLine(lineId: string, position = 0): ManufactureLine {
+function meshLine(
+  lineId: string,
+  position = 0,
+  over: Partial<ManufactureLine> = {},
+): ManufactureLine {
   return {
     lineId,
     kind: "mesh_panel",
@@ -185,9 +193,17 @@ function meshLine(lineId: string, position = 0): ManufactureLine {
     heightCm: 240,
     splitLeftCm: null,
     splitRightCm: null,
+    meshSplitLeftCm: null,
+    meshSplitRightCm: null,
+    meshCategoryId: "air",
+    meshDraw: "Single Left",
+    openingType: "window",
+    isLShape: false,
+    drawRulesExempt: false,
     draw: null,
     sFold: false,
     curtainHeightPreference: null,
+    ...over,
   };
 }
 
@@ -195,6 +211,18 @@ const allowanceBook = {
   curtain: { widthDeltaCm: 10, heightDeltaCm: -5 },
   blind: { widthDeltaCm: 2, heightDeltaCm: 2 },
   mesh: { widthDeltaCm: 0, heightDeltaCm: 0 },
+};
+
+const meshRules = {
+  air: {
+    name: "AirGuard",
+    doubleDrawSurchargeBps: 0,
+    singleDrawMaxCm: 150,
+    doubleDrawMaxCm: 300,
+    overLimitAction: "block" as const,
+    allowsSlidingDoor: false,
+    allowsLShape: false,
+  },
 };
 
 function payloadFor(lines: ManufactureLine[]) {
@@ -214,6 +242,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" } });
   mocks.loadAllowanceBook.mockResolvedValue(allowanceBook);
+  mocks.loadMeshDrawRules.mockResolvedValue({});
 });
 
 describe("confirmManufactureMeasurements re-confirmation upsert", () => {
@@ -361,6 +390,121 @@ describe("confirmManufactureMeasurements re-confirmation upsert", () => {
     );
     expect(eventIndex).toBeGreaterThan(-1);
     expect(supersedeIndex).toBeLessThan(eventIndex);
+  });
+});
+
+describe("confirmManufactureMeasurements mesh draw rules", () => {
+  it("confirms a mesh Double with measured splits while writing null PO-split columns", async () => {
+    const lines = [
+      meshLine(panelId, 0, {
+        widthCm: 225,
+        meshDraw: "Double",
+        meshSplitLeftCm: 150,
+        meshSplitRightCm: 75,
+      }),
+    ];
+    mocks.loadManufactureLines.mockResolvedValue(lines);
+    const { writes } = setupOrder();
+
+    await confirmManufactureMeasurements(payloadFor(lines));
+
+    const rows = measurementInserts(writes)[0]
+      .values as Record<string, unknown>[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      window_id: null,
+      mesh_panel_id: panelId,
+      mfg_width_cm: 225,
+      mfg_split_left_cm: null,
+      mfg_split_right_cm: null,
+      is_overridden: false,
+    });
+  });
+
+  it("rejects PO split fields injected onto a mesh line", async () => {
+    const lines = [
+      meshLine(panelId, 0, {
+        widthCm: 225,
+        meshDraw: "Double",
+        meshSplitLeftCm: 150,
+        meshSplitRightCm: 75,
+      }),
+    ];
+    mocks.loadManufactureLines.mockResolvedValue(lines);
+    const { writes } = setupOrder();
+
+    await expect(
+      confirmManufactureMeasurements({
+        orderId,
+        lines: [
+          {
+            lineId: panelId,
+            kind: "mesh_panel",
+            mfgSplitLeftCm: 150,
+            mfgSplitRightCm: 75,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/does not use PO split widths/);
+    expect(writes).toEqual([]);
+  });
+
+  it("rejects a manufacturing width whose scaled measured leaf exceeds the single-draw max", async () => {
+    const lines = [
+      meshLine(panelId, 0, {
+        widthCm: 225,
+        meshDraw: "Double",
+        meshSplitLeftCm: 150,
+        meshSplitRightCm: 75,
+      }),
+    ];
+    mocks.loadManufactureLines.mockResolvedValue(lines);
+    mocks.loadMeshDrawRules.mockResolvedValue(meshRules);
+    const { writes } = setupOrder();
+
+    await expect(
+      confirmManufactureMeasurements({
+        orderId,
+        lines: [{ lineId: panelId, kind: "mesh_panel", overrideWidthCm: 240 }],
+      }),
+    ).rejects.toThrow(
+      "Balcony Panel 1: Left leaf 1.60 m is over the 1.5 m leaf max.",
+    );
+    expect(writes).toEqual([]);
+  });
+
+  it("rejects a manufacturing-width override that takes a non-exempt AirGuard panel over its single-draw max", async () => {
+    const lines = [meshLine(panelId, 0, { widthCm: 149 })];
+    mocks.loadManufactureLines.mockResolvedValue(lines);
+    mocks.loadMeshDrawRules.mockResolvedValue(meshRules);
+    const { writes } = setupOrder();
+
+    await expect(
+      confirmManufactureMeasurements({
+        orderId,
+        lines: [{ lineId: panelId, kind: "mesh_panel", overrideWidthCm: 151 }],
+      }),
+    ).rejects.toThrow(/AirGuard single draw is max 1\.5 m/);
+    expect(writes).toEqual([]);
+  });
+
+  it("confirms the same override on an exempt grandfathered panel", async () => {
+    const lines = [meshLine(panelId, 0, { widthCm: 149, drawRulesExempt: true })];
+    mocks.loadManufactureLines.mockResolvedValue(lines);
+    mocks.loadMeshDrawRules.mockResolvedValue(meshRules);
+    const { writes } = setupOrder();
+
+    await confirmManufactureMeasurements({
+      orderId,
+      lines: [{ lineId: panelId, kind: "mesh_panel", overrideWidthCm: 151 }],
+    });
+
+    const rows = measurementInserts(writes)[0]
+      .values as Record<string, unknown>[];
+    expect(rows[0]).toMatchObject({
+      mesh_panel_id: panelId,
+      mfg_width_cm: 151,
+    });
   });
 });
 
@@ -667,6 +811,116 @@ describe("confirmManufactureMeasurements — track-only rails", () => {
       height_delta_cm: 0,
       curtain_height_preference: "sweep",
     });
+  });
+});
+
+describe("amendManufactureMeasurements mesh draw rules", () => {
+  const storedMesh = {
+    id: "stored-mesh",
+    window_id: null,
+    mesh_panel_id: panelId,
+    source_width_cm: 149,
+    source_height_cm: 240,
+    mfg_split_left_cm: null,
+    mfg_split_right_cm: null,
+  };
+
+  const amendMesh = (drawRulesExempt = false) => {
+    mocks.loadManufactureLines.mockResolvedValue([
+      meshLine(panelId, 0, { widthCm: 149, drawRulesExempt }),
+    ]);
+    mocks.loadMeshDrawRules.mockResolvedValue(meshRules);
+    return setupOrder("po_ready", [storedMesh]);
+  };
+
+  it("applies the same over-limit block when an amendment widens a non-exempt AirGuard panel", async () => {
+    const { writes } = amendMesh(false);
+
+    await expect(
+      amendManufactureMeasurements({
+        orderId,
+        reason: "site re-measure",
+        lines: [{ lineId: panelId, mfgWidthCm: 151, mfgHeightCm: 240 }],
+      }),
+    ).rejects.toThrow(/AirGuard single draw is max 1\.5 m/);
+    expect(writes).toEqual([]);
+    expect(mocks.generateOrderPos).not.toHaveBeenCalled();
+  });
+
+  it("lets the same amendment through on an exempt grandfathered panel", async () => {
+    const { writes } = amendMesh(true);
+
+    await amendManufactureMeasurements({
+      orderId,
+      reason: "site re-measure",
+      lines: [{ lineId: panelId, mfgWidthCm: 151, mfgHeightCm: 240 }],
+    });
+
+    expect(writes).toContainEqual(
+      expect.objectContaining({
+        kind: "update",
+        table: "manufacture_measurements",
+        set: expect.objectContaining({ mfg_width_cm: 151 }),
+      }),
+    );
+    expect(mocks.generateOrderPos).toHaveBeenCalledWith(orderId);
+  });
+
+  const storedDoubleMesh = {
+    ...storedMesh,
+    source_width_cm: 225,
+  };
+
+  const doubleMeshLine = (drawRulesExempt: boolean) =>
+    meshLine(panelId, 0, {
+      widthCm: 225,
+      meshDraw: "Double",
+      meshSplitLeftCm: 150,
+      meshSplitRightCm: 75,
+      drawRulesExempt,
+    });
+
+  it("blocks an amendment when the scaled measured leaf exceeds the single-draw max", async () => {
+    mocks.loadManufactureLines.mockResolvedValue([doubleMeshLine(false)]);
+    mocks.loadMeshDrawRules.mockResolvedValue(meshRules);
+    const { writes } = setupOrder("po_ready", [storedDoubleMesh]);
+
+    await expect(
+      amendManufactureMeasurements({
+        orderId,
+        reason: "site re-measure",
+        lines: [{ lineId: panelId, mfgWidthCm: 240, mfgHeightCm: 240 }],
+      }),
+    ).rejects.toThrow(
+      "Balcony Panel 1: Left leaf 1.60 m is over the 1.5 m leaf max.",
+    );
+    expect(writes).toEqual([]);
+    expect(mocks.generateOrderPos).not.toHaveBeenCalled();
+  });
+
+  it("lets the same scaled leaf amendment through on an exempt panel", async () => {
+    mocks.loadManufactureLines.mockResolvedValue([doubleMeshLine(true)]);
+    mocks.loadMeshDrawRules.mockResolvedValue(meshRules);
+    const { writes } = setupOrder("po_ready", [storedDoubleMesh]);
+
+    await amendManufactureMeasurements({
+      orderId,
+      reason: "site re-measure",
+      lines: [{ lineId: panelId, mfgWidthCm: 240, mfgHeightCm: 240 }],
+    });
+
+    expect(writes).toContainEqual(
+      expect.objectContaining({
+        kind: "update",
+        table: "manufacture_measurements",
+        set: expect.objectContaining({
+          mfg_width_cm: 240,
+          mfg_split_left_cm: null,
+          mfg_split_right_cm: null,
+        }),
+      }),
+    );
+    expect(mocks.generateOrderPos).toHaveBeenCalledWith(orderId);
   });
 });
 

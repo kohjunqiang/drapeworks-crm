@@ -53,12 +53,14 @@ export function QuoteSummary(props: SummaryProps) {
   const { quote, complete } = result;
   const issues = visibleIssues(result);
   const errors = issues.filter((issue) => issue.severity === "error");
+  const warnings = issues.filter((issue) => issue.severity === "warning");
   const pending = issues.filter((issue) => issue.severity === "pending");
   const rows = [["Standard", quote.saleSgdCents], ["Groupbuy", quote.groupbuySgdCents], ["Discounted", quote.discountedSaleSgdCents]] as const;
   return <div className="min-w-0 space-y-4">
     <div><h2 className="text-lg font-semibold">Quote summary</h2><p className="mt-1 text-sm text-slate-500">{result.roomCount} rooms · {result.coveringCount} coverings</p></div>
 
     {errors.length > 0 && <div role="status" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700"><p className="font-medium">Estimate incomplete</p><ul className="mt-1 space-y-1">{errors.map((issue, i) => <li key={i}>{issue.message}</li>)}</ul></div>}
+    {warnings.length > 0 && <div role="status" className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p className="font-medium">Confirm with the vendor</p><ul className="mt-1 space-y-1">{warnings.map((issue, i) => <li key={i}>{issue.message}</li>)}</ul></div>}
     {pending.length > 0 && <ul className="space-y-1 text-sm text-slate-500" aria-label="Inputs needed to calculate">{pending.map((issue, i) => <li key={i}>{issue.message}</li>)}</ul>}
     {result.roomCount === 0 && issues.length === 0 && <p className="text-sm text-slate-500">Enter a room width to see your quote.</p>}
     <div><h3 className="mb-2 text-sm font-semibold">Price comparison</h3><table className="w-full table-fixed text-right text-xs sm:text-sm"><thead><tr className="border-b border-slate-200 bg-slate-50"><th className="w-[28%] py-2 text-left"><span className="sr-only">Price type</span></th><th className="py-2">Price (S$)</th><th className="py-2">Profit (S$)</th><th className="py-2">Margin</th></tr></thead><tbody>{rows.map(([label, sale]) => <tr key={label} className="border-b border-slate-100"><th scope="row" className="py-3 text-left font-medium">{label}</th><td>{complete ? (sale / 100).toFixed(2) : "—"}</td><td>{complete ? ((sale - quote.netCostSgdCents) / 100).toFixed(2) : "—"}</td><td>{complete ? pct(marginBps(quote.netCostSgdCents, sale)) : "—"}</td></tr>)}</tbody></table>{values.packageId && <p className="mt-2 text-xs text-slate-500">Package pricing already includes its groupbuy offer; no additional groupbuy discount applies.</p>}</div>

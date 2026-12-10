@@ -14,8 +14,10 @@ import { formatCurtainOptionLabel } from "@/lib/curtain-types/series";
 import { db } from "@/lib/db/kysely";
 import type { DB, DrawDirection } from "@/lib/db/schema";
 import type { AllowanceBook, AllowanceLine } from "@/lib/manufacture/allowance";
+import { meshOpeningTypeOf } from "@/lib/orders/mesh-draw-rules";
 import { resolveTrackOptions } from "@/lib/po/track-options";
 import { ALLOWANCE_LINES } from "@/lib/validation/manufacture";
+import type { MeshDraw, MeshOpeningType } from "@/lib/validation/mesh";
 
 // Matches the precedent in lib/actions/order-shared.ts: callers pass either the
 // pooled db or an open transaction, so the confirm action can read the same
@@ -39,9 +41,21 @@ export type ManufactureLine = {
   description: string | null;
   widthCm: number | null;
   heightCm: number | null;
-  /** Optional measured allocation for an off-centre double draw. */
+  /** Optional measured allocation for an off-centre double draw — windows only. */
   splitLeftCm?: number | null;
   splitRightCm?: number | null;
+  /**
+   * Measured mesh leaf allocation, carried separately because mesh panels do
+   * not use the curtain PO-split workflow or its mfg_split columns.
+   */
+  meshSplitLeftCm?: number | null;
+  meshSplitRightCm?: number | null;
+  /** Mesh rule inputs. Present only when kind is "mesh_panel". */
+  meshCategoryId?: string | null;
+  meshDraw?: MeshDraw | null;
+  openingType?: MeshOpeningType | null;
+  isLShape?: boolean;
+  drawRulesExempt?: boolean;
   /**
    * windows.draw — authoritative. The confirm action decides the bead shape
    * (single count, or left/right per leaf) from this, not from the payload.
@@ -104,6 +118,13 @@ export async function loadManufactureLines(
         "mesh_panels.position as position",
         "mesh_panels.width_cm as width_cm",
         "mesh_panels.height_cm as height_cm",
+        "mesh_panels.category_id as category_id",
+        "mesh_panels.draw as draw",
+        "mesh_panels.split_left_cm as split_left_cm",
+        "mesh_panels.split_right_cm as split_right_cm",
+        "mesh_panels.opening_type as opening_type",
+        "mesh_panels.is_l_shape as is_l_shape",
+        "mesh_panels.draw_rules_exempt as draw_rules_exempt",
         "rooms.label as room_label",
         "rooms.position as room_position",
         "mc.name as category_name",
@@ -127,6 +148,13 @@ export async function loadManufactureLines(
       heightCm: p.height_cm,
       splitLeftCm: null,
       splitRightCm: null,
+      meshSplitLeftCm: p.split_left_cm,
+      meshSplitRightCm: p.split_right_cm,
+      meshCategoryId: p.category_id,
+      meshDraw: p.draw,
+      openingType: meshOpeningTypeOf(p.opening_type),
+      isLShape: p.is_l_shape,
+      drawRulesExempt: p.draw_rules_exempt,
       draw: null,
       sFold: false,
       curtainHeightPreference: null,

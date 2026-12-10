@@ -20,6 +20,10 @@ import {
 } from "@/lib/db/mesh-catalogue";
 import { signRoomPhotoUrls, signWindowPhotoUrls } from "@/lib/db/photos";
 import { loadWindowAddonIds } from "@/lib/db/window-addons";
+import {
+  meshOpeningTypeOf,
+  type MeshPanelRuleSnapshot,
+} from "@/lib/orders/mesh-draw-rules";
 import { isLocked } from "@/lib/status-flow";
 import {
   isToiletRoom,
@@ -236,6 +240,9 @@ export default async function EditOrderPage({
               "draw",
               "split_left_cm",
               "split_right_cm",
+              "opening_type",
+              "is_l_shape",
+              "draw_rules_exempt",
               "notes",
             ])
             .where("room_id", "in", roomIds)
@@ -308,10 +315,29 @@ export default async function EditOrderPage({
           draw: p.draw ?? undefined,
           split_left_cm: p.split_left_cm ?? null,
           split_right_cm: p.split_right_cm ?? null,
+          opening_type: meshOpeningTypeOf(p.opening_type),
+          is_l_shape: p.is_l_shape,
           notes: p.notes ?? "",
         })),
       })),
     };
+
+    const meshPanelSnapshots: Record<string, MeshPanelRuleSnapshot> =
+      Object.fromEntries(
+        panels.map((p) => [
+          p.id,
+          {
+            exempt: p.draw_rules_exempt,
+            categoryId: p.category_id,
+            widthCm: p.width_cm,
+            draw: p.draw,
+            splitLeftCm: p.draw === "Double" ? p.split_left_cm : null,
+            splitRightCm: p.draw === "Double" ? p.split_right_cm : null,
+            openingType: meshOpeningTypeOf(p.opening_type),
+            isLShape: p.is_l_shape,
+          },
+        ]),
+      );
 
     return (
       <EditShell order={order}>
@@ -324,6 +350,7 @@ export default async function EditOrderPage({
             systemSpecs={meshSystemSpecs}
             promotions={meshPromotions}
             defaultValues={meshDefaults}
+            panelRuleSnapshots={meshPanelSnapshots}
             roomPhotos={roomPhotos}
           />
         ) : (

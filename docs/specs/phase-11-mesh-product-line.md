@@ -32,8 +32,8 @@ gel. Three grades:
 | **MaxGuard** | Child-safety / child-locked mesh |
 
 Recorded per panel: category, colour, width, height, what the frame fixes to, whether
-the opening is inset, draw configuration, and — for a double draw — the left/right leaf
-split.
+the opening is inset, draw configuration, opening type (window or sliding door), whether
+the opening is an L shape, and — for a double draw — the left/right leaf split.
 
 **Fixing surface.** The mesh frame is screwed to the **window grille**. That is the
 standard installation and the default. The only exception is an opening with no window
@@ -71,8 +71,8 @@ Established during design; these are decisions, not assumptions.
 |---|---|
 | Can one order contain both curtains and mesh? | **No.** A mesh job never shares a quote with a curtain job. |
 | Pricing basis | **Per square metre** — each panel's billable area rounds up to 0.1 m², then multiplies by the category rate. |
-| What varies the price | **Category** (its rate), **area** and **colour**. Draw does *not* affect price. |
-| Rate structure | **One rate per category**, the same S$/m² at every measured size; vendor minimums floor cost only, and flagged double draws take the configured uplift. |
+| What varies the price | **Category** (its rate), **area**, **colour** and — only through the category's configured percentage — a **double draw**. |
+| Rate structure | **One rate per category**, the same S$/m² at every measured size; vendor minimums floor cost only, and a double draw takes that category's configured surcharge. |
 | Supply chain | **Same China pipeline as curtains** — RMB cost → freight + other cost + GST → FX → SGD. |
 | Fulfilment | **Same six statuses**, unchanged. |
 | Installation | **A cost, not a customer line item** — reduces margin, never appears on the quote. |
@@ -145,6 +145,12 @@ mesh_categories
   vendor_id                uuid references vendors(id)
   cost_rmb_cents_per_sqm   int             -- nullable = cost not configured
   sale_sgd_cents_per_sqm   int             -- nullable = not yet priced
+  double_draw_surcharge_bps int not null default 0
+  single_draw_max_cm       int             -- null = no single-draw width limit
+  double_draw_max_cm       int             -- null = no double-draw width limit
+  over_limit_action        text not null default 'block'  -- block | warn
+  allows_sliding_door      boolean not null default true
+  allows_l_shape           boolean not null default true
   position                 int not null default 0
   is_active                boolean not null default true
   created_by, created_at, updated_at
@@ -194,13 +200,17 @@ mesh_panels
   position        int not null
   category_id     uuid references mesh_categories(id)
   colour_id       uuid references mesh_colours(id)
-  width_cm        int
-  height_cm       int
+  width_cm        float8
+  height_cm       float8
   has_window      boolean not null default true   -- false = fix to the wall
-  has_inset       boolean not null default false  -- true = make to size, no overhang
+  has_inset_horizontal boolean not null default false
+  has_inset_vertical   boolean not null default false
   draw            mesh_draw_direction
-  split_left_cm   int
-  split_right_cm  int
+  split_left_cm   float8
+  split_right_cm  float8
+  opening_type    text not null default 'window'  -- window | sliding_door
+  is_l_shape      boolean not null default false
+  draw_rules_exempt boolean not null default false -- migration grandfathering only
   notes           text
   created_at
 
@@ -211,10 +221,10 @@ The index is composite, matching `windows_room_idx` (`initial.ts:495-499`) — p
 always read ordered by position within a room.
 
 All product columns are nullable so a draft consultation can be saved half-finished —
-except the two booleans, which are not null with defaults. A measurement has a
-meaningful "not taken yet"; a mount surface and an inset flag do not, and defaulting a
-half-finished draft to the normal installation with no inset is more useful than a third
-unknown state on each.
+except the boolean flags and opening type, which are not null with defaults. A
+measurement has a meaningful "not taken yet"; mount, inset, opening-shape and
+grandfathering flags do not, and defaulting a half-finished draft to the normal
+installation with no inset is more useful than a third unknown state on each.
 
 There is deliberately no `updated_at`, matching `windows`.
 
@@ -302,12 +312,15 @@ anything we build", which must stay an error rather than silently resolving to t
 heaviest profile. The partial unique index keeps at most one active band per upper
 bound, so resolution never depends on row order.
 
-**Not possible blocks the save.** Unlike every other mesh check — unpriced panels, the
-split mismatch — an unbuildable panel is rejected outright by `createMeshOrder` and
-`updateMeshOrder`. A quote needing attention is one thing; an order the factory cannot
-fulfil is another. This cannot live in Zod: resolution needs the matrix, which is
-database state the schema has no access to. The form performs the same check for
-immediate feedback, but the actions are the guarantee. Drafts are exempt.
+**Not possible blocks the save, except for a deliberate vendor decision.** Unlike every
+other mesh check — unpriced panels, the split mismatch — an unbuildable panel is
+rejected outright by `createMeshOrder` and `updateMeshOrder`. A quote needing attention
+is one thing; an order the factory cannot fulfil is another. This cannot live in Zod:
+resolution needs the matrix, which is database state the schema has no access to. The
+form performs the same check for immediate feedback, but the actions are the guarantee.
+Drafts are exempt. A panel in a category whose over-limit action is `warn` is the one
+exception: beyond the bands it becomes `vendor-decides` rather than `not-possible` (see
+§5.10).
 
 **Track length.** What is left after the hardware:
 
@@ -355,8 +368,59 @@ whatever the size, the same shape as the colour surcharge, and explicitly not sc
 by area. It lives on the system rather than as one global figure because the hardware
 differs per system and the matrix pushes wider panels onto heavier ones. The legacy
 `double_sale_sgd_cents` column remains only as historical data: customer pricing now
-uses the percentage uplift in §6.1 instead, and admin no longer edits the flat sale
-surcharge. This is why `MeshPanel` carries `draw` into pricing at all.
+uses the per-category percentage surcharge in §6.1 instead, and admin no longer edits
+the flat sale surcharge. This is why `MeshPanel` carries `draw` into pricing at all.
+
+### 5.10 Category draw rules
+
+Each mesh category carries its own build rules, editable in **Admin → Product → Mesh →
+Draw rules**:
+
+- `double_draw_surcharge_bps` — the customer-sale surcharge for a double draw. Vendor
+  cost is never uplifted.
+- `single_draw_max_cm` and `double_draw_max_cm` — inclusive width limits; null means no
+  limit. The double max must be at least the single max when both are set.
+- `over_limit_action` — `block` rejects the panel; `warn` allows it with an amber
+  "beyond priced range" flag.
+- `allows_sliding_door` and `allows_l_shape` — shape permissions. These always block
+  when disallowed, even on a category whose width over-limit action is `warn`.
+
+A double draw is also checked leaf by leaf against the **single-draw** max. Entered
+leaves and their complements are all considered when a split is typed; without a split
+the panel is treated as an even split. This is why AirGuard (single max 1.5 m, double
+max 3 m) allows an even 3 m double but not a 2.4 m double split 1.6 / 0.8.
+
+The same pure rule check runs in the consultation form, order create/update, pricing
+calculator, order/quote display, and manufacturing confirm/amend. The input width is
+the measured opening until manufacturing measurements exist; confirm and amend re-check
+against the effective manufacturing width, proportionally scaling any measured split
+when no manufacturing split was typed. Block-level issues stop submit/confirm. Drafts
+can still be saved. Warn-level issues never suppress a price or total.
+
+**Grandfathering is explicit and narrow.** The migration that introduced the rules set
+`mesh_panels.draw_rules_exempt = true` for panels already saved at that moment. An
+exempt panel keeps saving with an amber notice only while all six rule-relevant fields
+remain exactly unchanged: category, width, draw, split left, split right, opening type
+and L shape. Changing any one revokes the exemption. New panels and template copies are
+never exempt. Consequently, tightening a limit later does not rewrite old orders, but a
+non-exempt panel is blocked the next time it is edited and submitted.
+
+**Vendor-decides is different from warn.** When a panel is beyond the track-system
+bands and its category uses `warn`, resolution is `vendor-decides` rather than
+`not-possible`. The room summary shows "Track system: decided by vendor" instead of
+system, track and drop; the order/quote explains that vendor cost excludes track
+hardware until the vendor confirms the system; and the manufacture/PO page carries an
+amber ordering note because mesh is not yet generated onto a PO. Cost arithmetic has no
+vendor minimum-area floor and no double-draw track hardware charge for that panel,
+while the customer sale continues at the normal rate. Block-action categories and
+uncategorised panels beyond the bands remain `not-possible` and are blocked.
+
+The customer-facing surcharge is shown as a teal badge wherever a priced double draw is
+shown internally: `Surcharge +{pct}% · S${amount} included`. The amount is the panel
+sale calculated with the category surcharge minus the same expression at zero surcharge,
+excluding colour, so it always equals the price difference. It appears on the
+consultation form, quote card, order page and pricing-calculator rows. It never appears
+on the installer page or vendor-facing output.
 
 ## 6. Pricing
 
@@ -365,7 +429,7 @@ end differs.
 
 | | Curtain | Mesh |
 |---|---|---|
-| Front end | width × per-metre rate × style multiplier, + S-fold / slim-track add-ons, + track cost | measured customer area rounded up to 0.1 m² × the category's per-m² rate, with the configured uplift on flagged double draws, + colour surcharge; vendor cost still uses the floored vendor area and system hardware charge (§5.9) |
+| Front end | width × per-metre rate × style multiplier, + S-fold / slim-track add-ons, + track cost | measured customer area rounded up to 0.1 m² × the category's per-m² rate, with that category's configured surcharge on a double draw, + colour surcharge; vendor cost still uses the floored vendor area and system hardware charge (§5.9) |
 | Freight base | curtain-only COGS (excludes add-ons and tracks) | full panel COGS |
 | Back half | freight → other cost → GST → FX → install → discount → margin → groupbuy | identical |
 
@@ -376,14 +440,13 @@ area_cm2             = width_cm × height_cm
 sale_area_cm2        = ceil(area_cm2 / 1000) × 1000
 vendor_area_cm2      = ceil(max(cost_area_cm2, minimum × leaves) / 1000) × 1000
 rate                 = mesh_categories[category_id]
-uplift_bps           = mesh_double_draw_uplift_bps
-                         when draw is double and rate.double_draw_uplift,
-                         otherwise 0
+surcharge_bps        = rate.double_draw_surcharge_bps
+                         when draw is double, otherwise 0
 cost     = round(vendor_area_cm2 × rate.cost_rmb_cents_per_sqm / 10000)
              + (colour.surcharge_rmb_cents ?? 0)
              + (system.double_cost_rmb_cents ?? 0 on a double)
 sale     = round(sale_area_cm2 × rate.sale_sgd_cents_per_sqm
-                    × (10000 + uplift_bps) / 100000000)
+                    × (10000 + surcharge_bps) / 100000000)
              + (colour.surcharge_sgd_cents ?? 0)
 ```
 
@@ -394,12 +457,13 @@ once per order.** A 2.1472 m² panel is billed to the customer as 2.2 m²; an ex
 2.0 m² stays 2.0. Money then rounds to the nearest cent, so the visible line items
 sum to the total.
 
-The uplift is a percentage of the area × sale-rate charge only. It never applies to
-the colour surcharge, install, order minimum, freight, or vendor cost. A category is
-flagged for it in the mesh catalogue (`double_draw_uplift`); the percentage itself is
-the pricing assumption `mesh_double_draw_uplift_bps`, edited as a percent on Pricing
-settings. At 0%, or on an unflagged category, a double prices exactly like the same
-area as a single.
+The surcharge is a percentage of the area × sale-rate charge only. It never applies to
+the colour surcharge, install, order minimum, freight, or vendor cost. The percentage
+lives on the mesh category as `double_draw_surcharge_bps` and is edited in the Draw
+rules section of the mesh catalogue. At 0%, a double prices exactly like the same area
+as a single. The old global `pricing_assumptions.mesh_double_draw_uplift_bps` setting
+and per-category `double_draw_uplift` flag are retired: the columns remain physically
+for deploy compatibility, but runtime code neither reads nor writes them.
 
 ### Minimum billable area
 
@@ -428,8 +492,8 @@ about when a number looks wrong. An empty cell means no floor.
 
 Because the system comes from the width, widening a panel can move it to a heavier
 system and raise its vendor-cost minimum again. Customer-facing forms show the measured
-area and its 0.1 m² rounding, plus the double-draw uplift when it applies; installers
-never see the supplier billing floor.
+area and its 0.1 m² rounding, plus the teal surcharge badge when a double-draw surcharge
+applies; installers never see the supplier billing floor or the surcharge badge.
 
 The colour surcharge is added *after* the area scaling and is **not** scaled or
 uplifted: a colour premium is a per-panel charge. The vendor hardware charge (§5.9)
@@ -617,7 +681,7 @@ the floor, so nothing trips. Unlike a $0 sale, which is obvious on screen, a mis
 cost looks like unusually good news.
 
 So it gets its own `missingCostPanels` list and its own notice — "margin unreliable,
-cost not configured" — kept out of the customer-facing unpriced warning. `/admin/mesh`
+cost not configured" — kept out of the customer-facing unpriced warning. `/admin/product/mesh`
 flags the same condition in amber on the category row, where it can actually be fixed.
 
 **This deliberately does not inherit the curtain behaviour.** `calculator.ts:86` is
@@ -651,8 +715,8 @@ and it means `order.ts` really does change in exactly one way.
 
 ```ts
 meshPanelSchema        // position, category_id, colour_id, width_cm, height_cm,
-                       // has_window, has_inset, draw, split_left_cm,
-                       // split_right_cm, notes
+                       // has_window, inset flags, draw, split_left_cm,
+                       // split_right_cm, opening_type, is_l_shape, notes
 meshRoomSchema         // type, label, position, panels[]
 meshOrderCreateSchema  // { customer, order, rooms }
 meshOrderDraftSchema   // relaxed, mirrors orderDraftSchema
@@ -685,7 +749,7 @@ The Mesh card is hidden until **both** of these hold:
 The second condition matters as much as the first. That column defaults to `0`, so
 gating on price alone would let the first mesh quotes go out with zero installation
 cost and an overstated margin — exactly the failure the install-parity guard in §9 is
-meant to prevent. The `/admin/mesh` empty state names both prerequisites and links to
+meant to prevent. The `/admin/product/mesh` empty state names both prerequisites and links to
 `/admin/pricing-settings` for the second.
 
 This is a **setup gate, not a business rule**: it means "an admin has been to pricing
@@ -753,10 +817,13 @@ hook, `useQuoteAutofill(discountedSaleSgdCents)`, called by both. Same reasoning
 and a quote component, not to branch inside shared internals.
 
 `MeshPanelFields` is one new component: category select, colour select, width and height
-in cm, an "Inset" checkbox beside them, a "Fixing to" select (window grille / wall — no
-window), draw select, and —
-revealed only when draw is `Double` — the left/right cm pair with a live sum check
-against total width (amber hint on mismatch, never blocking).
+in cm, the inset checkboxes beside them, a "Fixing to" select (window grille / wall — no
+window), draw select, an opening-type select (window / sliding door), an L-shape
+checkbox, and — revealed only when draw is `Double` — the left/right cm pair with a live
+sum check against total width (amber hint on mismatch, never blocking). The panel shows
+the teal surcharge badge when its category and draw create one, red block messages for
+category rules that prevent submit, and amber messages for warn/vendor/grandfathered
+states.
 
 Follow `docs/prototype/consultation.html` for layout, classes and breakpoints.
 
@@ -776,13 +843,17 @@ Follow `docs/prototype/consultation.html` for layout, classes and breakpoints.
 
 ### 8.4 Admin
 
-New page `/admin/mesh`, admin-only, following the `/admin/vendors` pattern (server
-components + shadcn dialogs + server actions in `src/lib/actions/mesh-catalogue.ts`).
-Two sections:
+The mesh catalogue lives at **Admin → Product → Mesh**, admin-only, following the
+`/admin/vendors` pattern (server components + shadcn dialogs + server actions in
+`src/lib/actions/mesh-catalogue.ts`). Three sections:
 
 1. **Categories** — name, description, vendor, **cost ¥/m², sale S$/m²**, active
    toggle. This is where mesh pricing lives; there is no separate price screen.
-2. **Colours** — name, RMB and SGD surcharge (flat per panel), active toggle
+2. **Draw rules** — per-category double-draw surcharge, single/double max widths,
+   over-limit action, and sliding-door/L-shape permission (§5.10). The edit dialog
+   stores widths in cm, accepts blank as no limit, validates double ≥ single, and shows
+   the derived even-split and 2/3 + 1/3 leaf limits before save.
+3. **Colours** — name, RMB and SGD surcharge (flat per panel), active toggle
 
 The category row renders a null cost rate in amber when a sale rate is set — the
 `missingCostPanels` condition of §6.5, surfaced where an admin can act on it.
@@ -904,7 +975,7 @@ Order matters — step 1 is the safety gate.
    panel keep-list reconciliation and the room-photo storage sweep all fail silently if
    missed, so verify each: remove a panel on edit and confirm the row is gone; remove a
    room with photos and confirm the bucket objects are swept.
-6. Admin page `/admin/mesh` + the `handyman_mesh_sgd_cents` pricing-settings field.
+6. Admin page `/admin/product/mesh` + the `handyman_mesh_sgd_cents` pricing-settings field.
 7. `RoomShell` (with its narrow shared type) and `QuotePanel` extraction,
    `CurtainRoomCard` / `MeshRoomCard`, `MeshPanelFields`, `CurtainLiveQuote` /
    `MeshLiveQuote`, and the shared `useQuoteAutofill` hook (§8.2). Re-verify the curtain
@@ -912,13 +983,13 @@ Order matters — step 1 is the safety gate.
    the quoted-price and 50% deposit autofill still works on curtain orders.
 8. Consultation chooser, orders list filter and badge, order detail, the mesh branch in
    `edit/page.tsx`, print view.
-9. End-to-end: configure the catalogue through `/admin/mesh`, set the mesh handyman
+9. End-to-end: configure the catalogue through `/admin/product/mesh`, set the mesh handyman
    cost, create a mesh order, check the quote against a hand calculation, confirm the
    status timeline is seeded, confirm the orders list shows no false stale banner, edit
    the order, walk all six statuses, print.
 
 There is **no seed script**. The three categories with their per-m² rates and the
-colour list are all created through `/admin/mesh`, the same way vendors and series
+colour list are all created through `/admin/product/mesh`, the same way vendors and series
 pricing are managed today. Mesh is unreachable in the consultation flow until at least
 one category is priced, so no feature flag is needed.
 

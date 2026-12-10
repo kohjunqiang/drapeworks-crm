@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
+import { loadMeshDrawRules } from "@/lib/db/mesh-catalogue";
 import { userMessage } from "@/lib/errors";
 import {
   depositPaymentInFlight,
@@ -19,7 +20,10 @@ import {
   effectiveAllowance,
   resolveAllowance,
 } from "@/lib/manufacture/allowance";
-import { scaleDoubleDrawSplit } from "@/lib/manufacture/double-draw-split";
+import {
+  mfgConstrainingLeaf,
+  scaleDoubleDrawSplit,
+} from "@/lib/manufacture/double-draw-split";
 import { beadShapeFor, defaultBeads } from "@/lib/manufacture/sfold-beads";
 import {
   loadAllowanceBook,
@@ -27,6 +31,7 @@ import {
 } from "@/lib/manufacture/load";
 import { checkConfirmPreconditions } from "@/lib/manufacture/preconditions";
 import { materializeShipmentManifest } from "@/lib/logistics/load";
+import { checkMeshPanelRules } from "@/lib/orders/mesh-draw-rules";
 import { windowLabel } from "@/lib/orders/window-label";
 import { STATUS_LABELS } from "@/lib/status-flow";
 import {
@@ -161,6 +166,7 @@ export async function confirmManufactureMeasurements(
       // the lines that get written — not a snapshot from a second ago.
       const lines = await loadManufactureLines(parsed.orderId, trx);
       const book = await loadAllowanceBook(trx);
+      const meshRules = await loadMeshDrawRules(trx);
 
       const overrides = new Map(parsed.lines.map((l) => [l.lineId, l]));
 
@@ -190,6 +196,7 @@ export async function confirmManufactureMeasurements(
         book,
         order.current_status,
         overrides,
+        meshRules,
       );
       if (!check.ok) throw new AuthoredError(check.reasons.join(" "));
 
@@ -340,8 +347,10 @@ export async function confirmManufactureMeasurements(
           // on the configured allowance. Snapshotted so the frozen row still
           // explains its own delta after the window can no longer be read.
           curtain_height_preference: effective?.heightPreference ?? null,
-          mfg_split_left_cm: override?.mfgSplitLeftCm ?? null,
-          mfg_split_right_cm: override?.mfgSplitRightCm ?? null,
+          mfg_split_left_cm:
+            line.kind === "window" ? (override?.mfgSplitLeftCm ?? null) : null,
+          mfg_split_right_cm:
+            line.kind === "window" ? (override?.mfgSplitRightCm ?? null) : null,
           ...beadColumns,
           is_overridden: isOverridden,
           override_reason: isOverridden
@@ -584,6 +593,7 @@ export async function amendManufactureMeasurements(
           l,
         ]),
       );
+      const meshRules = await loadMeshDrawRules(trx);
 
       for (const line of parsed.lines) {
         const row = byLine.get(line.lineId);
@@ -599,6 +609,7 @@ export async function amendManufactureMeasurements(
         // Deltas are recomputed from the STORED source, never re-snapshotted
         // from the window: source records what the set was originally derived
         // from, and the order is locked so it cannot have moved.
+        const facts = lineFacts.get(line.lineId);
         const hasStoredSplit =
           row.mfg_split_left_cm != null && row.mfg_split_right_cm != null;
         const hasSubmittedSplit =
@@ -608,28 +619,64 @@ export async function amendManufactureMeasurements(
             "A left/right split can only be amended on a window that already has a confirmed split.",
           );
         }
-        const resizedSplit = hasSubmittedSplit
-          ? {
-              leftCm: line.mfgSplitLeftCm!,
-              rightCm: line.mfgSplitRightCm!,
-            }
-          : scaleDoubleDrawSplit(
-              line.mfgWidthCm,
-              row.mfg_split_left_cm,
-              row.mfg_split_right_cm,
-            );
+        const resizedSplit = facts?.kind === "mesh_panel"
+          ? null
+          : hasSubmittedSplit
+            ? {
+                leftCm: line.mfgSplitLeftCm!,
+                rightCm: line.mfgSplitRightCm!,
+              }
+            : scaleDoubleDrawSplit(
+                line.mfgWidthCm,
+                row.mfg_split_left_cm,
+                row.mfg_split_right_cm,
+              );
 
         // A track-only rail confirms with no height (stored 0) and amends
         // with null. Any COVERED line must carry a real height — keyed on the
         // window's actual trackOnly identity, not the stored source height,
         // so a legacy 0-height covered row can't shed its height here.
-        const isTrackRail = lineFacts.get(line.lineId)?.trackOnly === true;
+        const isTrackRail = facts?.trackOnly === true;
         if (!isTrackRail && line.mfgHeightCm == null) {
           throw new AuthoredError(
             "That line item needs a manufacturing height — only a track-only rail amends without one.",
           );
         }
         const amendedHeightCm = line.mfgHeightCm ?? 0;
+
+        // Amending width can move a mesh panel outside its category rules even
+        // though the order itself is locked. Apply the same manufacturing-width
+        // check as confirmation: the measured opening chooses the constraining
+        // leaf, then the leaf scales to the amended width. Warnings remain
+        // notes and never stop the correction.
+        if (facts?.kind === "mesh_panel") {
+          const leafOverride = mfgConstrainingLeaf(
+            row.source_width_cm,
+            line.mfgWidthCm,
+            facts.meshSplitLeftCm,
+            facts.meshSplitRightCm,
+          );
+          for (const issue of checkMeshPanelRules(
+            {
+              categoryId: facts.meshCategoryId ?? null,
+              widthCm: line.mfgWidthCm,
+              draw: facts.meshDraw ?? null,
+              splitLeftCm: null,
+              splitRightCm: null,
+              openingType: facts.openingType ?? "window",
+              isLShape: facts.isLShape ?? false,
+              exempt: facts.drawRulesExempt ?? false,
+            },
+            meshRules,
+            { leafOverride },
+          )) {
+            if (issue.level === "block") {
+              throw new AuthoredError(
+                `${facts.roomLabel} Panel ${facts.position + 1}: ${issue.message}`,
+              );
+            }
+          }
+        }
 
         // Bead fields are OPT-IN on an amendment: omitted columns are left
         // untouched, so a dimensional edit never recalculates a stored count
@@ -649,7 +696,6 @@ export async function amendManufactureMeasurements(
             }
           | Record<string, never> = {};
         if (beadsSubmitted) {
-          const facts = lineFacts.get(line.lineId);
           if (!facts?.sFold) {
             throw new AuthoredError(
               "That line item is not an S-fold curtain, so it cannot carry a bead count.",
@@ -685,8 +731,10 @@ export async function amendManufactureMeasurements(
           .set({
             mfg_width_cm: line.mfgWidthCm,
             mfg_height_cm: amendedHeightCm,
-            mfg_split_left_cm: resizedSplit?.leftCm ?? null,
-            mfg_split_right_cm: resizedSplit?.rightCm ?? null,
+            mfg_split_left_cm:
+              facts?.kind === "mesh_panel" ? null : (resizedSplit?.leftCm ?? null),
+            mfg_split_right_cm:
+              facts?.kind === "mesh_panel" ? null : (resizedSplit?.rightCm ?? null),
             width_delta_cm: line.mfgWidthCm - row.source_width_cm,
             height_delta_cm: amendedHeightCm - row.source_height_cm,
             ...beadSet,

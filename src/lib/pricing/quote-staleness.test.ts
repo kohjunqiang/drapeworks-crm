@@ -73,7 +73,17 @@ const BLIND = { costRmbCents: 4000, saleSgdCents: 7000 };
 const CAT = "cat-airguard";
 
 const MESH_BOOK: MeshPriceBook = {
-  doubleDrawUpliftBps: 0,
+  rules: {
+    [CAT]: {
+      name: "AirGuard",
+      doubleDrawSurchargeBps: 0,
+      singleDrawMaxCm: null,
+      doubleDrawMaxCm: null,
+      overLimitAction: "block",
+      allowsSlidingDoor: true,
+      allowsLShape: true,
+    },
+  },
   rates: { [CAT]: { costRmbCentsPerSqm: 4000, saleSgdCentsPerSqm: 8000 } },
   colours: { "col-bronze": { costRmbCents: 2000, saleSgdCents: 3500 } },
   bands: [

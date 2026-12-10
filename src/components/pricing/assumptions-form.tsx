@@ -72,7 +72,6 @@ const GROUPS: { title: string; fields: FieldDef[] }[] = [
       { name: "handymanDoubleSgd", label: "Double curtain (day+night)", prefix: "S$" },
       { name: "handymanBlindsSgd", label: "Blinds", prefix: "S$" },
       { name: "handymanMeshSgd", label: "Mesh panel (drill + silicone)", prefix: "S$" },
-      { name: "meshDoubleDrawUpliftPct", label: "Mesh double draw uplift", suffix: "%" },
     ],
   },
   {

@@ -3,11 +3,18 @@
 import { useFormContext, useWatch } from "react-hook-form";
 
 import { FormSelect } from "@/components/ui/app-select";
+import { MeshSurchargeBadge } from "@/components/mesh/mesh-surcharge-badge";
+import {
+  checkMeshPanelRules,
+  meshPanelMatchesRuleSnapshot,
+  type MeshPanelRuleSnapshot,
+} from "@/lib/orders/mesh-draw-rules";
 import {
   formatMmAsCm,
   meshDropSegments,
   meshSystemErrorMessage,
   meshTrackSegments,
+  meshVendorDecidesMessage,
   resolveMeshDrop,
   resolveMeshSystem,
   resolveMeshTrack,
@@ -16,6 +23,7 @@ import {
 } from "@/lib/orders/mesh-system";
 import {
   doubleDrawUpliftBps,
+  meshDoubleDrawSurchargeCents,
   panelSaleArea,
   type MeshPriceBook,
 } from "@/lib/pricing/mesh-calculator";
@@ -24,6 +32,11 @@ import {
   MESH_DRAW_VALUES,
   type MeshOrderEditInput,
 } from "@/lib/validation/mesh";
+
+const OPENING_OPTIONS = [
+  { value: "window", label: "Window" },
+  { value: "sliding_door", label: "Sliding door" },
+];
 
 const INPUT_CLS =
   "w-full px-2.5 py-2 border border-slate-200 rounded text-sm focus:outline-none focus:border-teal-500 bg-white";
@@ -36,6 +49,7 @@ type Props = {
   systemBands: MeshSystemBand[];
   systemSpecs: MeshSystemSpec[];
   priceBook: MeshPriceBook;
+  panelRuleSnapshots?: Record<string, MeshPanelRuleSnapshot>;
 };
 
 // A catalogue select. Archived rows reach us only because this order already
@@ -63,6 +77,7 @@ export function MeshPanelFields({
   systemBands,
   systemSpecs,
   priceBook,
+  panelRuleSnapshots,
 }: Props) {
   const { control, register } = useFormContext<MeshOrderEditInput>();
   const base = `rooms.${roomIndex}.panels.${panelIndex}` as const;
@@ -76,6 +91,9 @@ export function MeshPanelFields({
   const insetV = useWatch({ control, name: `${base}.has_inset_vertical` });
   const splitLeft = useWatch({ control, name: `${base}.split_left_cm` });
   const splitRight = useWatch({ control, name: `${base}.split_right_cm` });
+  const openingType = useWatch({ control, name: `${base}.opening_type` }) ?? "window";
+  const isLShape = useWatch({ control, name: `${base}.is_l_shape` }) === true;
+  const panelId = useWatch({ control, name: `${base}.id` });
 
   const isDouble = draw === "Double";
 
@@ -101,16 +119,62 @@ export function MeshPanelFields({
     hasInsetHorizontal: !!insetH,
     hasInsetVertical: !!insetV,
   };
-  const system = resolveMeshSystem(panel, systemBands);
+  const categoryRules = categoryId ? priceBook.rules[categoryId] : undefined;
+  const system = resolveMeshSystem(
+    panel,
+    systemBands,
+    categoryRules?.overLimitAction ?? "block",
+  );
   const track = resolveMeshTrack(panel, systemBands, systemSpecs);
   const drop = resolveMeshDrop(panel, systemBands, systemSpecs);
+
+  const numberOrNull = (value: unknown): number | null =>
+    value == null || value === "" ? null : Number(value);
+  const ruleShape = {
+    categoryId: categoryId || null,
+    widthCm: width > 0 ? width : null,
+    draw: draw ?? null,
+    splitLeftCm: numberOrNull(splitLeft),
+    splitRightCm: numberOrNull(splitRight),
+    openingType,
+    isLShape,
+  };
+  const exempt = meshPanelMatchesRuleSnapshot(
+    ruleShape,
+    panelId ? panelRuleSnapshots?.[panelId] : undefined,
+  );
+  const ruleIssues = checkMeshPanelRules(
+    { ...ruleShape, exempt },
+    priceBook.rules,
+  );
+  const blockMessages = [
+    ...ruleIssues
+      .filter((issue) => issue.level === "block")
+      .map((issue) => issue.message),
+    ...(system.status === "not-possible"
+      ? [meshSystemErrorMessage(system)]
+      : []),
+  ];
+  const warningMessages = [
+    ...ruleIssues
+      .filter((issue) => issue.level !== "block")
+      .map((issue) => issue.message),
+    ...(system.status === "vendor-decides"
+      ? [
+          meshVendorDecidesMessage(
+            categoryRules?.name ?? "This category",
+            system,
+          ),
+        ]
+      : []),
+  ];
 
   // Shown beside the measurements so a consultant can sanity-check the size
   // that drives the customer price without doing the sum on a phone. There is
   // no customer-side minimum anymore; the only adjustment visible here is the
-  // 0.1 m² rounding and the double-draw uplift.
+  // 0.1 m² rounding and the double-draw surcharge.
   const pricingPanel = {
-    categoryId: categoryId ?? null,
+    categoryId: categoryId || null,
     colourId: colourId ?? null,
     widthCm: width > 0 ? width : null,
     heightCm: height > 0 ? height : null,
@@ -124,6 +188,7 @@ export function MeshPanelFields({
       : null;
   const upliftBps = doubleDrawUpliftBps(pricingPanel, priceBook);
   const upliftPct = upliftBps > 0 ? upliftBps / 100 : null;
+  const surchargeCents = meshDoubleDrawSurchargeCents(pricingPanel, priceBook);
 
   return (
     <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 sm:gap-3">
@@ -187,10 +252,10 @@ export function MeshPanelFields({
               </span>
             )}
             {upliftPct != null && (
-              <span className="text-teal-700">
-                {" "}
-                · double draw +{upliftPct}%
-              </span>
+              <MeshSurchargeBadge
+                surchargePct={upliftPct}
+                surchargeCents={surchargeCents}
+              />
             )}
           </p>
         )}
@@ -226,6 +291,14 @@ export function MeshPanelFields({
               <span className="text-slate-400">— wall top &amp; bottom</span>
             </span>
           </label>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+              {...register(`${base}.is_l_shape`)}
+            />
+            <span className="text-xs text-slate-600">L shape</span>
+          </label>
         </div>
       </div>
 
@@ -257,6 +330,17 @@ export function MeshPanelFields({
           name={`${base}.draw`}
           noneLabel="— Select —"
           options={MESH_DRAW_VALUES.map((d) => ({ value: d, label: d }))}
+        />
+      </div>
+
+      <div className="col-span-2 sm:col-span-2">
+        <label className="block text-xs font-medium text-slate-600 mb-1">
+          Opening
+        </label>
+        <FormSelect
+          control={control}
+          name={`${base}.opening_type`}
+          options={OPENING_OPTIONS}
         />
       </div>
 
@@ -313,7 +397,30 @@ export function MeshPanelFields({
       {/* Closes the panel: everything above is measured, this is what those
           measurements produce. Read-only and derived — width and draw decide
           it, and the matrix in /admin/product/mesh is the single source of truth. */}
-      <div className="col-span-2 sm:col-span-6">
+      <div className="col-span-2 sm:col-span-6 space-y-2">
+        {blockMessages.length > 0 && (
+          <div className="rounded border border-red-200 bg-red-50 px-3 py-2">
+            <p className="text-xs font-medium uppercase tracking-wide text-red-500">
+              Can&apos;t be used — blocks submit
+            </p>
+            <ul className="mt-1 space-y-0.5 text-xs text-red-600">
+              {blockMessages.map((message) => (
+                <li key={message}>{message}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {warningMessages.length > 0 && (
+          <div className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+            <ul className="space-y-0.5">
+              {warningMessages.map((message) => (
+                <li key={message}>{message}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {system.status === "resolved" && (
           <div className="flex items-baseline gap-2 rounded border border-slate-200 bg-slate-50 px-3 py-2">
             <span className="text-xs font-medium uppercase tracking-wide text-slate-500">
@@ -394,7 +501,9 @@ export function MeshPanelFields({
           </p>
         )}
 
-        {system.status === "incomplete" && (
+        {system.status === "incomplete" &&
+          blockMessages.length === 0 &&
+          warningMessages.length === 0 && (
           <div className="flex items-baseline gap-2 rounded border border-dashed border-slate-200 px-3 py-2">
             <span className="text-xs font-medium uppercase tracking-wide text-slate-400">
               System
@@ -402,22 +511,6 @@ export function MeshPanelFields({
             <span className="text-sm text-slate-400">
               Enter a width and draw to see it
             </span>
-          </div>
-        )}
-
-        {system.status === "not-possible" && (
-          <div className="rounded border border-red-200 bg-red-50 px-3 py-2">
-            <div className="flex items-baseline gap-2">
-              <span className="text-xs font-medium uppercase tracking-wide text-red-500">
-                System
-              </span>
-              <span className="text-sm font-semibold text-red-700">
-                Not possible
-              </span>
-            </div>
-            <p className="mt-0.5 text-xs text-red-600">
-              {meshSystemErrorMessage(system)}
-            </p>
           </div>
         )}
       </div>

@@ -4,6 +4,7 @@ import {
   deltaTone,
   draftFor,
   evaluateRow,
+  expectsPoSplit,
   parseDelta,
   syncDraft,
   type ReconLine,
@@ -166,6 +167,57 @@ describe("double-draw split", () => {
     expect(state.errors).toContain(
       "The PO split must add up to the 255 cm manufacturing width.",
     );
+  });
+});
+
+describe("mesh measured splits", () => {
+  const meshDouble = line({
+    kind: "mesh_panel",
+    sourceWidthCm: 225,
+    mfgWidthCm: 225,
+    splitLeftCm: null,
+    splitRightCm: null,
+    meshSplitLeftCm: 150,
+    meshSplitRightCm: 75,
+    meshCategoryId: "air",
+    meshDraw: "Double",
+  });
+
+  const rules = {
+    air: {
+      name: "AirGuard",
+      doubleDrawSurchargeBps: 0,
+      singleDrawMaxCm: 150,
+      doubleDrawMaxCm: 300,
+      overLimitAction: "block" as const,
+      allowsSlidingDoor: false,
+      allowsLShape: false,
+    },
+  };
+
+  it("does not expect or seed PO split inputs", () => {
+    expect(expectsPoSplit(meshDouble)).toBe(false);
+    const draft = draftFor(meshDouble);
+    expect(draft.splitLeft).toBe("");
+    expect(draft.splitRight).toBe("");
+    const state = evaluateRow(meshDouble, draft);
+    expect(state.splitLeftCm).toBeNull();
+    expect(state.splitRightCm).toBeNull();
+    expect(state.errors).not.toContain(
+      "Enter positive centimetres with up to 2 decimal places for both PO split widths.",
+    );
+  });
+
+  it("uses the scaled measured leaf in the client-side rule check", () => {
+    const state = evaluateRow(
+      meshDouble,
+      { ...draftFor(meshDouble), width: "240" },
+      rules,
+    );
+    expect(state.errors).toContain(
+      "Left leaf 1.60 m is over the 1.5 m leaf max.",
+    );
+    expect(state.errors).toHaveLength(1);
   });
 });
 

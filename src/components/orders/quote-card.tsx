@@ -1,5 +1,6 @@
 import { CostBreakdown } from "@/components/orders/cost-breakdown";
 import { RequoteBanner } from "@/components/orders/requote-banner";
+import { MeshSurchargeBadge } from "@/components/mesh/mesh-surcharge-badge";
 import { formatSGD } from "@/lib/money";
 import { marginBps as marginOf } from "@/lib/pricing/calculator";
 import type { OrderQuote } from "@/lib/pricing/order-quote";
@@ -26,7 +27,10 @@ export function QuoteCard({
     dimensions: string;
     measuredSqm: number;
     billableSqm: number;
-    upliftPct: number | null;
+    surchargePct: number | null;
+    surchargeCents: number;
+    notices: string[];
+    vendorCostNote: boolean;
   }>;
 }) {
   // The margin that matters is the one against the price actually quoted. This
@@ -213,6 +217,16 @@ export function QuoteCard({
                           {item.label}
                         </span>
                         <span>{item.dimensions}</span>
+                        {item.notices.map((notice) => (
+                          <span key={notice} className="mt-0.5 block text-amber-700">
+                            {notice}
+                          </span>
+                        ))}
+                        {item.vendorCostNote && (
+                          <span className="mt-0.5 block text-amber-700">
+                            Vendor cost excludes track hardware until the vendor confirms the system.
+                          </span>
+                        )}
                       </dt>
                       <dd className="shrink-0 text-right font-medium text-slate-800">
                         {item.billableSqm.toFixed(1)} m²
@@ -221,10 +235,12 @@ export function QuoteCard({
                             measured {item.measuredSqm.toFixed(2)} m²
                           </span>
                         )}
-                        {item.upliftPct != null && (
-                          <span className="block font-normal text-teal-700">
-                            double draw +{item.upliftPct}%
-                          </span>
+                        {item.surchargePct != null && (
+                          <MeshSurchargeBadge
+                            surchargePct={item.surchargePct}
+                            surchargeCents={item.surchargeCents}
+                            className="mt-1"
+                          />
                         )}
                       </dd>
                     </div>

@@ -4,6 +4,7 @@ import "server-only";
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import type { Kysely, Transaction } from "kysely";
 
 import {
   completeAppointmentForOrder,
@@ -11,8 +12,16 @@ import {
 } from "@/lib/actions/order-customer";
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
-import { loadActiveMeshSystemBands } from "@/lib/db/mesh-catalogue";
-import { meshPanelValues } from "@/lib/orders/mesh-panel-values";
+import type { DB } from "@/lib/db/schema";
+import {
+  loadActiveMeshSystemBands,
+  loadMeshDrawRules,
+} from "@/lib/db/mesh-catalogue";
+import {
+  meshPanelValues,
+  type MeshPanelColumnValues,
+} from "@/lib/orders/mesh-panel-values";
+import { meshOpeningTypeOf } from "@/lib/orders/mesh-draw-rules";
 import { meshSystemProblems } from "@/lib/orders/mesh-system";
 import { isLocked } from "@/lib/status-flow";
 import {
@@ -29,6 +38,7 @@ import {
   meshOrderDraftSchema,
   meshOrderEditSchema,
   type MeshDraw,
+  type MeshOpeningType,
   type MeshOrderCreateInput,
   type MeshOrderDraftInput,
   type MeshOrderEditInput,
@@ -42,34 +52,116 @@ import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutati
 // `product_line: 'mesh'` is written here, in the insert. It appears in no Zod
 // schema anywhere, so no request can set or change it.
 
+type Executor = Kysely<DB> | Transaction<DB>;
+
+type BuildablePanel = {
+  category_id?: string | null;
+  width_cm: number | null;
+  draw?: MeshDraw;
+  split_left_cm?: number | null;
+  split_right_cm?: number | null;
+  opening_type?: MeshOpeningType | null;
+  is_l_shape?: boolean | null;
+  draw_rules_exempt?: boolean | null;
+};
+
 /**
- * Reject any panel no track system can be built for (§5.9).
+ * Reject any panel the category rules or the track-system matrix block.
  *
- * This cannot live in the Zod schema: resolution needs the system matrix, which
- * is database state the schema has no access to. So it runs here, after parse
- * and before the transaction — the form performs the same check for immediate
+ * This cannot live in the Zod schema: resolution needs catalogue state the
+ * schema has no access to. The form performs the same check for immediate
  * feedback, but the form is not the only writer and this is the guarantee.
  *
  * Deliberately blocking, unlike every other mesh check. An unpriced panel is a
- * quote that needs attention; an unbuildable one is an order the factory cannot
- * fulfil, and it must not be possible to place.
- *
- * Drafts are exempt — a half-measured panel is the normal state of a draft.
+ * quote that needs attention; an unbuildable or prohibited one is an order the
+ * factory cannot fulfil, and it must not be possible to place. Drafts skip the
+ * check entirely — a half-measured panel is the normal state of a draft.
  */
-async function assertBuildable(rooms: {
-  panels: { width_cm: number | null; draw?: MeshDraw }[];
-}[]): Promise<void> {
-  const bands = await loadActiveMeshSystemBands();
+async function assertBuildable(
+  rooms: { panels: BuildablePanel[] }[],
+  executor: Executor = db,
+): Promise<void> {
+  // Sequential on purpose: inside a transaction both queries share one pg
+  // client, and concurrent use of that client is not safe.
+  const bands = await loadActiveMeshSystemBands(executor);
+  const rules = await loadMeshDrawRules(executor);
   const problems = meshSystemProblems(
     rooms.map((r) => ({
-      panels: r.panels.map((p) => ({ widthCm: p.width_cm, draw: p.draw })),
+      panels: r.panels.map((p) => ({
+        categoryId: p.category_id ?? null,
+        widthCm: p.width_cm,
+        draw: p.draw,
+        splitLeftCm: p.split_left_cm ?? null,
+        splitRightCm: p.split_right_cm ?? null,
+        openingType: p.opening_type ?? "window",
+        isLShape: p.is_l_shape ?? false,
+        exempt: p.draw_rules_exempt ?? false,
+      })),
     })),
     bands,
+    rules,
   );
 
   if (problems.length > 0) {
     throw new Error(problems[0].message);
   }
+}
+
+type SavedPanelRuleRow = {
+  id: string;
+  position: number;
+  category_id: string | null;
+  width_cm: number | null;
+  draw: MeshDraw | null;
+  split_left_cm: number | null;
+  split_right_cm: number | null;
+  opening_type: string;
+  is_l_shape: boolean;
+  draw_rules_exempt: boolean;
+};
+
+const RULE_SHAPE_FIELDS = [
+  "category_id",
+  "width_cm",
+  "draw",
+  "split_left_cm",
+  "split_right_cm",
+  "opening_type",
+  "is_l_shape",
+] as const;
+
+function savedPanelValues(
+  saved: SavedPanelRuleRow,
+): MeshPanelColumnValues {
+  return meshPanelValues(
+    {
+      category_id: saved.category_id ?? undefined,
+      width_cm: saved.width_cm,
+      draw: saved.draw ?? undefined,
+      split_left_cm: saved.split_left_cm,
+      split_right_cm: saved.split_right_cm,
+      opening_type: meshOpeningTypeOf(saved.opening_type),
+      is_l_shape: saved.is_l_shape,
+    },
+    saved.position,
+  );
+}
+
+/**
+ * Grandfathering is panel-specific and shape-specific. The normalised mapping
+ * is compared rather than the request object so absent fields, stale splits on
+ * a non-double draw and database defaults cannot look like meaningful edits.
+ */
+function savedExemptionStillApplies(
+  panel: MeshOrderEditInput["rooms"][number]["panels"][number],
+  saved: SavedPanelRuleRow | undefined,
+): boolean {
+  if (!panel.id || !saved || saved.draw_rules_exempt !== true) return false;
+  const incoming = meshPanelValues(panel, panel.position);
+  const existing = savedPanelValues(saved);
+  return RULE_SHAPE_FIELDS.every(
+    (field) => incoming[field] === existing[field],
+  );
 }
 
 export async function createMeshOrder(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[] }> {
@@ -194,7 +286,6 @@ export async function updateMeshOrder(
 
   const session = await requireRole(["consultant", "admin"]);
   const parsed: MeshOrderEditInput = meshOrderEditSchema.parse(input);
-  await assertBuildable(parsed.rooms);
 
   const orphanStoragePaths: string[] = [];
 
@@ -230,6 +321,56 @@ export async function updateMeshOrder(
       throw new Error(
         "This order is locked — it has been sent to the vendor. Ask an admin to amend the manufacturing measurements instead.",
       );
+    }
+
+    // Grandfathering is evaluated under the order lock, before any row is
+    // rewritten. A panel keeps its exemption only while every rule-relevant
+    // field is unchanged; a copied, new or unknown panel never inherits it.
+    const savedPanels = await trx
+      .selectFrom("mesh_panels")
+      .innerJoin("rooms", "rooms.id", "mesh_panels.room_id")
+      .select([
+        "mesh_panels.id as id",
+        "mesh_panels.position as position",
+        "mesh_panels.category_id as category_id",
+        "mesh_panels.width_cm as width_cm",
+        "mesh_panels.draw as draw",
+        "mesh_panels.split_left_cm as split_left_cm",
+        "mesh_panels.split_right_cm as split_right_cm",
+        "mesh_panels.opening_type as opening_type",
+        "mesh_panels.is_l_shape as is_l_shape",
+        "mesh_panels.draw_rules_exempt as draw_rules_exempt",
+      ])
+      .where("rooms.order_id", "=", orderId)
+      .execute();
+    const savedPanelById = new Map(savedPanels.map((panel) => [panel.id, panel]));
+    const exemptionByPanel = new Map<
+      MeshOrderEditInput["rooms"][number]["panels"][number],
+      boolean
+    >();
+    for (const room of parsed.rooms) {
+      for (const panel of room.panels) {
+        exemptionByPanel.set(
+          panel,
+          savedExemptionStillApplies(
+            panel,
+            panel.id ? savedPanelById.get(panel.id) : undefined,
+          ),
+        );
+      }
+    }
+    const roomsForRuleCheck = parsed.rooms.map((room) => ({
+      panels: room.panels.map((panel) => ({
+        ...panel,
+        draw_rules_exempt: exemptionByPanel.get(panel) ?? false,
+      })),
+    }));
+    // A payload cannot talk a submitted order back into the draft bypass:
+    // the check is skipped only while the locked, saved row is still a draft
+    // AND this save keeps it one. Submitting that draft — or saving anything
+    // over a non-draft — gets the full blocking rules.
+    if (!(order.is_draft === true && parsed.order.is_draft === true)) {
+      await assertBuildable(roomsForRuleCheck, trx);
     }
 
     await trx
@@ -286,9 +427,16 @@ export async function updateMeshOrder(
       const keepPanelIds: string[] = [];
 
       for (let p = 0; p < room.panels.length; p++) {
-        const values = meshPanelValues(room.panels[p], p);
+        const panel = room.panels[p];
+        const values = meshPanelValues(
+          {
+            ...panel,
+            draw_rules_exempt: exemptionByPanel.get(panel) ?? false,
+          },
+          p,
+        );
 
-        if (room.panels[p].id) {
+        if (panel.id) {
           await trx
             .updateTable("mesh_panels")
             .set(values)

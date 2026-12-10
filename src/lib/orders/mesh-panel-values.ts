@@ -1,6 +1,10 @@
-import type { MESH_DRAW_VALUES } from "@/lib/validation/mesh";
+import type {
+  MESH_DRAW_VALUES,
+  MESH_OPENING_TYPE_VALUES,
+} from "@/lib/validation/mesh";
 
 type MeshDraw = (typeof MESH_DRAW_VALUES)[number];
+type MeshOpeningType = (typeof MESH_OPENING_TYPE_VALUES)[number];
 
 // The subset of validated-panel fields the DB mapping reads. Accepts create,
 // edit and draft panel shapes structurally so all three persistence paths share
@@ -16,6 +20,9 @@ export type MeshPanelLike = {
   draw?: MeshDraw;
   split_left_cm?: number | null;
   split_right_cm?: number | null;
+  opening_type?: MeshOpeningType;
+  is_l_shape?: boolean;
+  draw_rules_exempt?: boolean;
   notes?: string;
 };
 
@@ -31,6 +38,9 @@ export type MeshPanelColumnValues = {
   draw: MeshDraw | null;
   split_left_cm: number | null;
   split_right_cm: number | null;
+  opening_type: MeshOpeningType;
+  is_l_shape: boolean;
+  draw_rules_exempt: boolean;
   notes: string | null;
 };
 
@@ -71,6 +81,9 @@ export function meshPanelValues(
     draw: panel.draw ?? null,
     split_left_cm: isDouble ? (panel.split_left_cm ?? null) : null,
     split_right_cm: isDouble ? (panel.split_right_cm ?? null) : null,
+    opening_type: panel.opening_type ?? "window",
+    is_l_shape: panel.is_l_shape ?? false,
+    draw_rules_exempt: panel.draw_rules_exempt ?? false,
     notes: panel.notes || null,
   };
 }

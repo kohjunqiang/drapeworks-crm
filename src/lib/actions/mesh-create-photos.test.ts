@@ -6,7 +6,7 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: async () => ({ user: { id: "operator" } }) }));
 vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction } }));
-vi.mock("@/lib/db/mesh-catalogue", () => ({ loadActiveMeshSystemBands: async () => [] }));
+vi.mock("@/lib/db/mesh-catalogue", () => ({ loadActiveMeshSystemBands: async () => [], loadMeshDrawRules: async () => ({}) }));
 vi.mock("@/lib/orders/mesh-system", () => ({ meshSystemProblems: () => [] }));
 vi.mock("@/lib/actions/order-customer", () => ({ resolveOrderCustomer: async () => ({ customerId: "customer", appointmentId: null, leadId: null }), completeAppointmentForOrder: vi.fn(), updateOrderCustomerIdentity: vi.fn() }));
 vi.mock("@/lib/actions/order-shared", () => ({ SEQ_PLACEHOLDERS: {}, orderMetaColumns: () => ({}), stampQuoteBaseline: vi.fn(), cloneTemplateRoomPhotos: mocks.clone, sweepPhotoStorage: vi.fn(), collectOrphanPhotoPaths: vi.fn(), deleteDroppedRooms: vi.fn() }));

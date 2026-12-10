@@ -10,6 +10,7 @@ import {
   LineItemRow,
   RoomShell,
 } from "@/components/orders/consultation-form/room-shell";
+import type { MeshPanelRuleSnapshot } from "@/lib/orders/mesh-draw-rules";
 import type {
   MeshSystemBand,
   MeshSystemSpec,
@@ -34,6 +35,7 @@ type Props = {
   systemBands: MeshSystemBand[];
   systemSpecs: MeshSystemSpec[];
   priceBook: MeshPriceBook;
+  panelRuleSnapshots?: Record<string, MeshPanelRuleSnapshot>;
   mode: "create" | "edit";
   roomId?: string;
   photos?: UploaderPhoto[];
@@ -51,6 +53,7 @@ export function MeshRoomCard({
   systemBands,
   systemSpecs,
   priceBook,
+  panelRuleSnapshots,
   mode,
   roomId,
   photos,
@@ -79,6 +82,8 @@ export function MeshRoomCard({
       draw: undefined,
       split_left_cm: null,
       split_right_cm: null,
+      opening_type: "window",
+      is_l_shape: false,
       notes: "",
     });
   }
@@ -113,6 +118,7 @@ export function MeshRoomCard({
             systemBands={systemBands}
             systemSpecs={systemSpecs}
             priceBook={priceBook}
+            panelRuleSnapshots={panelRuleSnapshots}
           />
         </LineItemRow>
       ))}

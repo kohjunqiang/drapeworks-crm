@@ -267,9 +267,12 @@ describe("loadMeshOrderTemplate", () => {
         has_window: true,
         has_inset_horizontal: false,
         has_inset_vertical: false,
-        draw: "Left",
+        draw: "Single Left",
         split_left_cm: null,
         split_right_cm: null,
+        opening_type: "sliding_door",
+        is_l_shape: true,
+        draw_rules_exempt: true,
         notes: "",
         position: 0,
       },
@@ -279,7 +282,11 @@ describe("loadMeshOrderTemplate", () => {
     expect(template?.defaults.rooms[0].panels[0]).toMatchObject({
       width_cm: 150,
       category_id: "cat-1",
+      opening_type: "sliding_door",
+      is_l_shape: true,
     });
+    // Grandfathering belongs to the saved physical panel, never to a copy.
+    expect(template?.defaults.rooms[0].panels[0]).not.toHaveProperty("draw_rules_exempt");
   });
 
   it("returns undefined for a paid-only mesh customer", async () => {

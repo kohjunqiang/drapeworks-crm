@@ -38,8 +38,25 @@ const UNPRICED = "cat-unpriced";
 const WHITE = "col-white";
 const BRONZE = "col-bronze";
 
+const categoryRules = (
+  name: string,
+  doubleDrawSurchargeBps: number,
+): MeshPriceBook["rules"][string] => ({
+  name,
+  doubleDrawSurchargeBps,
+  singleDrawMaxCm: null,
+  doubleDrawMaxCm: null,
+  overLimitAction: "block",
+  allowsSlidingDoor: true,
+  allowsLShape: true,
+});
+
 const BOOK: MeshPriceBook = {
-  doubleDrawUpliftBps: 6000,
+  rules: {
+    [AIR]: categoryRules("AirGuard", 0),
+    [MAX]: categoryRules("MaxGuard", 6000),
+    [UNPRICED]: categoryRules("Unpriced", 0),
+  },
   rates: {
     [AIR]: {
       costRmbCentsPerSqm: 4000,

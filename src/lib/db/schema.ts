@@ -882,16 +882,22 @@ export interface ManufacturePos {
 }
 
 export interface MeshCategories {
+  allows_l_shape: Generated<boolean>;
+  allows_sliding_door: Generated<boolean>;
   cost_rmb_cents_per_sqm: number | null;
   created_at: Generated<Timestamp>;
   created_by: string | null;
   description: string | null;
+  double_draw_max_cm: Generated<number | null>;
+  double_draw_surcharge_bps: Generated<number>;
   double_draw_uplift: Generated<boolean>;
   id: Generated<string>;
   is_active: Generated<boolean>;
   name: string;
+  over_limit_action: Generated<string>;
   position: Generated<number>;
   sale_sgd_cents_per_sqm: number | null;
+  single_draw_max_cm: Generated<number | null>;
   updated_at: Generated<Timestamp>;
   vendor_id: string | null;
 }
@@ -922,12 +928,15 @@ export interface MeshPanels {
   colour_id: string | null;
   created_at: Generated<Timestamp>;
   draw: MeshDrawDirection | null;
+  draw_rules_exempt: Generated<boolean>;
   has_inset_horizontal: Generated<boolean>;
   has_inset_vertical: Generated<boolean>;
   has_window: Generated<boolean>;
   height_cm: number | null;
   id: Generated<string>;
+  is_l_shape: Generated<boolean>;
   notes: string | null;
+  opening_type: Generated<string>;
   position: number;
   room_id: string;
   split_left_cm: number | null;

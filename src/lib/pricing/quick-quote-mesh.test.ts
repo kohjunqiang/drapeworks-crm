@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { calculatorDefaults, newCalculatorWindow, type CalculatorValues, type CalculatorWindow } from "@/lib/validation/pricing-calculator";
 import { computeQuote, type CalcAssumptions } from "./calculator";
-import { computeMeshQuote } from "./mesh-calculator";
+import { computeMeshQuote, type MeshPriceBook } from "./mesh-calculator";
 import { CURTAIN_RATE_KEYS, type CurtainRates } from "./curtain-package-rules";
 import { changeCovering, finalQuoteMetrics, newWorksheet, quickQuote, type QuickQuoteData } from "./quick-quote";
 import { createQuickQuoteDraftStore } from "./quick-quote-draft";
@@ -12,6 +12,24 @@ const assumptions: CalcAssumptions = {
   seaFreightRmbCentsPerM3: 40000, airFreightRateBps: 6000, airFreightFloorRmbCents: 50000,
   airFreightCapRmbCents: 140000, trackCostRmbCentsPerM: 2500,
 };
+const meshRule = (
+  name: string,
+  doubleDrawSurchargeBps: number,
+  singleDrawMaxCm: number | null,
+  doubleDrawMaxCm: number | null,
+  overLimitAction: "block" | "warn",
+  allowsSlidingDoor: boolean,
+  allowsLShape: boolean,
+): MeshPriceBook["rules"][string] => ({
+  name,
+  doubleDrawSurchargeBps,
+  singleDrawMaxCm,
+  doubleDrawMaxCm,
+  overLimitAction,
+  allowsSlidingDoor,
+  allowsLShape,
+});
+
 const data: QuickQuoteData = {
   options: [{ id: "day", name: "Essential", category: "Day", productLine: "curtain", costRmbCents: 2500, saleSgdCents: 6000 },
     { id: "blind", name: "Roller", category: null, productLine: "blind", costRmbCents: 5000, saleSgdCents: 15000 }],
@@ -23,8 +41,13 @@ const data: QuickQuoteData = {
     assumptions: { ...assumptions, handymanMeshSgdCents: 6000 }, minMarginBps: 3500, minMarginCarousellBps: 3000,
     categories: [{ id: "air", name: "AirGuard", selectable: true }, { id: "max", name: "MaxGuard", selectable: true }, { id: "home", name: "HomeGuard", selectable: true }],
     colours: [{ id: "black", name: "Black", selectable: true }],
-    book: { doubleDrawUpliftBps: 6000,
-      rates: { air: { costRmbCentsPerSqm: 17800, saleSgdCentsPerSqm: 20000, minimumOrderSgdCents: 55000 }, max: { costRmbCentsPerSqm: 37800, saleSgdCentsPerSqm: 30000, minimumOrderSgdCents: 65000 }, home: { costRmbCentsPerSqm: 23800, saleSgdCentsPerSqm: 24000, minimumOrderSgdCents: 60000, doubleDrawUplift: true } },
+    book: {
+      rules: {
+        air: meshRule("AirGuard", 0, 150, 300, "block", false, false),
+        max: meshRule("MaxGuard", 6000, 300, 600, "warn", true, true),
+        home: meshRule("HomeGuard", 6000, 300, 600, "block", true, true),
+      },
+      rates: { air: { costRmbCentsPerSqm: 17800, saleSgdCentsPerSqm: 20000, minimumOrderSgdCents: 55000 }, max: { costRmbCentsPerSqm: 37800, saleSgdCentsPerSqm: 30000, minimumOrderSgdCents: 65000 }, home: { costRmbCentsPerSqm: 23800, saleSgdCentsPerSqm: 24000, minimumOrderSgdCents: 60000 } },
       colours: { black: { costRmbCents: null, saleSgdCents: null } },
       bands: [{ maxWidthCm: 380, singleSystem: "55", doubleSystem: "55" }, { maxWidthCm: 760, singleSystem: null, doubleSystem: "80" }],
       doubleSurcharges: { "55": { costRmbCents: 1000 } }, minimumAreas: { "air:55": 10000, "max:55": 20000, "home:55": 10000 } },
@@ -58,6 +81,8 @@ describe("mesh and mixed worksheet quotes", () => {
   it("A14: prices HomeGuard 300×100 double at the configured uplift without a hardware warning", () => {
     const result = quickQuote(input(meshWindow({ width: "300", height: "100", meshCategoryId: "home", meshDraw: "Double" })), data);
     expect(result.items[0].subtotalCents).toBe(115200);
+    expect(result.items[0].meshSurchargeBps).toBe(6000);
+    expect(result.items[0].meshSurchargeCents).toBe(43200);
     expect(result.issues.some((issue) => issue.message === "Double-draw hardware has no cost configured.")).toBe(false);
     expect(result.complete).toBe(true);
   });
@@ -126,18 +151,81 @@ describe("mesh and mixed worksheet quotes", () => {
     const result = quickQuote(input(meshWindow({ meshDraw: "Double" })), hardware);
     expect(result.issues.some((issue) => issue.kind === "missing_cost")).toBe(false);
   });
+  it("turns an AirGuard sliding-door row into a blocking mesh draw-rule error", () => {
+    const result = quickQuote(input(meshWindow({ meshSlidingDoor: true })), data);
+    expect(result.complete).toBe(false);
+    expect(result.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: "mesh_draw_rule",
+        severity: "error",
+        message: expect.stringContaining("AirGuard can't be used for a sliding door."),
+      }),
+    ]));
+    expect(result.items[0].subtotalCents).toBeNull();
+  });
+
+  it("keeps a MaxGuard 650 cm double as warnings only, so its total still shows", () => {
+    const result = quickQuote(input(meshWindow({
+      meshCategoryId: "max",
+      width: "650",
+      meshDraw: "Double",
+    })), data);
+    expect(result.complete).toBe(true);
+    expect(result.issues.filter((issue) => issue.severity === "error")).toEqual([]);
+    expect(result.issues.filter((issue) => issue.kind === "mesh_draw_rule" && issue.severity === "warning").length).toBeGreaterThanOrEqual(2);
+    expect(result.issues.some((issue) => issue.message.includes("priced at the normal rate"))).toBe(true);
+    expect(result.items[0].subtotalCents).not.toBeNull();
+    expect(result.quote.saleSgdCents).toBeGreaterThan(0);
+  });
+
+  it("turns a MaxGuard panel beyond the track-system bands into a vendor warning, not an unbuildable error", () => {
+    const result = quickQuote(input(meshWindow({
+      meshCategoryId: "max",
+      width: "800",
+      meshDraw: "Double",
+    })), data);
+    expect(result.complete).toBe(true);
+    expect(result.issues.some((issue) => issue.kind === "unbuildable_mesh")).toBe(false);
+    expect(result.issues).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        kind: "mesh_draw_rule",
+        severity: "warning",
+        message: expect.stringContaining("Track system to be decided by vendor"),
+      }),
+    ]));
+  });
+
+  it("keeps AirGuard and HomeGuard beyond the track-system bands blocked", () => {
+    for (const meshCategoryId of ["air", "home"]) {
+      const result = quickQuote(input(meshWindow({
+        meshCategoryId,
+        width: "800",
+        meshDraw: "Double",
+      })), data);
+      expect(result.complete).toBe(false);
+      expect(result.issues.some((issue) => issue.kind === "unbuildable_mesh" && issue.severity === "error")).toBe(true);
+    }
+  });
+
   it("ignores untouched preset rows around mesh and clears incompatible selections when type changes", () => {
     const values = newWorksheet(data.options); values.rooms[0].windows = [meshWindow()];
     expect(quickQuote(values, data)).toMatchObject({ roomCount: 1, coveringCount: 1, complete: true });
     expect(changeCovering(meshWindow(), "blind")).toMatchObject({ meshCategoryId: "", meshColourId: "", meshDraw: "", addonIds: [], comboId: "" });
   });
+  it("does not let hidden sliding-door or L-shape flags reappear when a row leaves mesh and returns", () => {
+    const mesh = meshWindow({ meshSlidingDoor: true, meshLShape: true });
+    const blind = changeCovering(mesh, "blind", data.options, data.mesh!.colours);
+    expect(blind).toMatchObject({ meshSlidingDoor: false, meshLShape: false });
+    expect(changeCovering(blind, "mesh", data.options, data.mesh!.colours)).toMatchObject({ meshSlidingDoor: false, meshLShape: false });
+  });
   it("normalizes legacy tab drafts without losing values or activity, and round-trips mesh drafts", () => {
     const store = createQuickQuoteDraftStore(); const values = input(curtainWindow());
     const legacy = values.rooms[0].windows[0] as Partial<CalculatorWindow>;
     delete legacy.meshCategoryId; delete legacy.meshColourId; delete legacy.meshDraw;
+    delete legacy.meshSlidingDoor; delete legacy.meshLShape;
     store.write("a", { values, override: "987" });
     const restored = store.read("a")!;
-    expect(restored.values.rooms[0].windows[0]).toMatchObject({ width: "300", dayId: "day", active: true, meshCategoryId: "", meshColourId: "", meshDraw: "" });
+    expect(restored.values.rooms[0].windows[0]).toMatchObject({ width: "300", dayId: "day", active: true, meshCategoryId: "", meshColourId: "", meshDraw: "", meshSlidingDoor: false, meshLShape: false });
     expect(restored.override).toBe("987");
     store.write("a", { values: input(meshWindow()), override: "" });
     expect(store.read("a")).toEqual({ values: input(meshWindow()), override: "" });

@@ -30,6 +30,10 @@ import type { ReconLine } from "@/components/manufacture/reconciliation-row";
 import { StatusBadge } from "@/components/orders/status-badge";
 import { requireSession } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
+import {
+  loadActiveMeshSystemBands,
+  loadMeshDrawRules,
+} from "@/lib/db/mesh-catalogue";
 import { loadDeliveryVendors, loadOrderPos } from "@/lib/db/procurement";
 import { buildPos } from "@/lib/po/build";
 import { loadPoInput } from "@/lib/po/load";
@@ -49,6 +53,7 @@ import {
   effectiveAllowance,
   resolveAllowance,
 } from "@/lib/manufacture/allowance";
+import { meshVendorDecidesOrderNotes } from "@/lib/manufacture/mesh-vendor-decides";
 import { windowLabel } from "@/lib/orders/window-label";
 import type { AllowanceLine } from "@/lib/manufacture/allowance";
 import {
@@ -441,7 +446,10 @@ async function EditableView({
    *  who to ask, so the remedy is named rather than linked for ops. */
   isAdmin: boolean;
 }) {
-  const book = await loadAllowanceBook();
+  const [book, meshRules] = await Promise.all([
+    loadAllowanceBook(),
+    loadMeshDrawRules(),
+  ]);
 
   // Everything that makes this order unconfirmable, gathered before the grid
   // is built. The confirm action refuses these too; showing them here instead
@@ -521,6 +529,13 @@ async function EditableView({
       mfgHeightCm: applied.mfgHeightCm || null,
       splitLeftCm: line.splitLeftCm,
       splitRightCm: line.splitRightCm,
+      meshSplitLeftCm: line.meshSplitLeftCm,
+      meshSplitRightCm: line.meshSplitRightCm,
+      meshCategoryId: line.meshCategoryId,
+      meshDraw: line.meshDraw,
+      openingType: line.openingType,
+      isLShape: line.isLShape,
+      drawRulesExempt: line.drawRulesExempt,
       sFold: line.sFold,
       draw: line.draw,
       // What produced the height delta — the saved drop, or the configured
@@ -572,7 +587,7 @@ async function EditableView({
         allowance. Every difference is flagged. Change anything that needs
         changing, with a reason, then confirm.
       </p>
-      <Reconciliation orderId={order.id} rooms={rooms} />
+      <Reconciliation orderId={order.id} rooms={rooms} meshRules={meshRules} />
     </>
   );
 }
@@ -619,6 +634,21 @@ async function FrozenView({
 
   const byLine = new Map(
     stored.map((r) => [(r.window_id ?? r.mesh_panel_id) as string, r]),
+  );
+  const [meshBands, meshRules] = await Promise.all([
+    loadActiveMeshSystemBands(),
+    loadMeshDrawRules(),
+  ]);
+  const frozenWidthCmByLine = new Map<string, number>();
+  for (const line of lines) {
+    const row = byLine.get(line.lineId);
+    if (row) frozenWidthCmByLine.set(line.lineId, row.mfg_width_cm);
+  }
+  const vendorDecidesNotes = meshVendorDecidesOrderNotes(
+    lines,
+    frozenWidthCmByLine,
+    meshBands,
+    meshRules,
   );
 
   // Labels and ordering come from the line items; every NUMBER comes from the
@@ -786,8 +816,17 @@ async function FrozenView({
           <section className="rounded-lg border border-slate-200 bg-white p-4">
             <h2 className="text-sm font-semibold text-slate-800">Mesh vendor order</h2>
             <p className="mt-1 text-xs text-slate-500">
-              Review the frozen panel measurements above, then record the manual vendor handoff.
+              Review the frozen panel measurements above, then record the manual vendor handoff. Mesh panels are not on the document yet.
             </p>
+            {vendorDecidesNotes.length > 0 && (
+              <div className="mt-3 rounded border border-amber-200 bg-amber-50 px-3 py-2">
+                <ul className="space-y-1 text-xs text-amber-900">
+                  {vendorDecidesNotes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </section>
         ) : (
           <PoList

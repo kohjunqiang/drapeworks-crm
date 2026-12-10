@@ -10,11 +10,13 @@ import { userMessage } from "@/lib/errors";
 import { dollarsToCents } from "@/lib/money";
 import {
   cmToMm,
+  meshCategoryDrawRulesSchema,
   meshCategorySchema,
   meshColourSchema,
   meshMinimumCellSchema,
   meshSystemBandSchema,
   meshSystemSchema,
+  metresToCm,
   sqmToCm2,
 } from "@/lib/validation/mesh-catalogue";
 
@@ -36,7 +38,6 @@ export async function upsertMeshCategory(input: unknown) {
     // Cents per m². The whole of mesh pricing is these two numbers × area.
     cost_rmb_cents_per_sqm: money(parsed.cost_rmb_per_sqm),
     sale_sgd_cents_per_sqm: money(parsed.sale_sgd_per_sqm),
-    double_draw_uplift: parsed.double_draw_uplift,
   };
 
   try {
@@ -69,6 +70,40 @@ export async function upsertMeshCategory(input: unknown) {
 export async function toggleMeshCategoryActive(id: string) {
   await requireRole(["admin"]);
   await toggleActive("mesh_categories", id, "category");
+}
+
+export async function updateMeshCategoryDrawRules(input: unknown) {
+  await requireRole(["admin"]);
+  const parsed = meshCategoryDrawRulesSchema.parse(input);
+
+  const values = {
+    double_draw_surcharge_bps: Number(parsed.double_draw_surcharge_pct) * 100,
+    single_draw_max_cm: metresToCm(parsed.single_draw_max_m),
+    double_draw_max_cm: metresToCm(parsed.double_draw_max_m),
+    over_limit_action: parsed.over_limit_action,
+    allows_sliding_door: parsed.allows_sliding_door,
+    allows_l_shape: parsed.allows_l_shape,
+  };
+
+  try {
+    const result = await db
+      .updateTable("mesh_categories")
+      .set(values)
+      .where("id", "=", parsed.id)
+      .executeTakeFirst();
+    if (Number(result.numUpdatedRows ?? 0) !== 1) {
+      throw new Error("Mesh category not found");
+    }
+  } catch (err) {
+    if (err instanceof Error && /Mesh category not found/.test(err.message)) {
+      throw err;
+    }
+    throw new Error(userMessage(err, "Could not save draw rules"));
+  }
+
+  revalidatePath(PATH);
+  revalidatePath("/pricing-calculator");
+  revalidatePath("/orders/new");
 }
 
 // ── colours ──────────────────────────────────────────────────────────────

@@ -46,6 +46,9 @@ export const MESH_DRAW_VALUES = MESH_DRAWS;
 
 export type MeshDraw = (typeof MESH_DRAWS)[number];
 
+export const MESH_OPENING_TYPE_VALUES = ["window", "sliding_door"] as const;
+export type MeshOpeningType = (typeof MESH_OPENING_TYPE_VALUES)[number];
+
 /** Only a double draw splits into two leaves. */
 export function meshDrawIsDouble(draw: MeshDraw | undefined): boolean {
   return draw === "Double";
@@ -80,6 +83,11 @@ export const meshPanelSchema = z.object({
   // alone.
   has_inset_horizontal: z.boolean().default(false),
   has_inset_vertical: z.boolean().default(false),
+  // What kind of opening the panel covers, and whether it turns a corner.
+  // Neither affects price; category draw rules decide whether the combination
+  // may be used at all. Defaults keep pre-rule local drafts parseable.
+  opening_type: z.enum(MESH_OPENING_TYPE_VALUES).default("window"),
+  is_l_shape: z.boolean().default(false),
   draw: z.enum(MESH_DRAWS).optional(),
   // Double draw only. Recorded as two cm measurements rather than a preset
   // ratio so every split is expressible and the factory gets exact numbers.

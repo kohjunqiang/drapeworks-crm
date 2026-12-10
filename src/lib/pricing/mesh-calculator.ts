@@ -16,6 +16,7 @@
 //
 // See docs/specs/phase-11-mesh-product-line.md §6.
 
+import type { MeshDrawRulesByCategory } from "@/lib/orders/mesh-draw-rules";
 import {
   isDoubleDraw,
   resolveMeshSystem,
@@ -68,8 +69,6 @@ export type MeshPanel = BreakdownIdentity & {
 export type MeshRate = {
   costRmbCentsPerSqm: number | null; // null = cost not configured (margin unreliable)
   saleSgdCentsPerSqm: number | null; // null = not yet priced
-  /** True when a double draw in this category gets the sale uplift. Absent = off. */
-  doubleDrawUplift?: boolean;
   /** Minimum for an order containing this category. */
   minimumOrderSgdCents?: number;
 };
@@ -85,10 +84,12 @@ export type MeshPriceBook = {
   rates: Record<string, MeshRate>; // key: categoryId
   colours: Record<string, MeshColourSurcharge>;
   /**
-   * The double-draw sale uplift in basis points. It is global pricing state,
-   * while each category's flag decides whether it applies.
+   * Per-category draw rules, keyed by category id. Pricing reads only the
+   * double-draw surcharge; the enforcement surfaces use the whole map. The
+   * loader includes inactive categories so existing orders keep their exact
+   * rules and prices.
    */
-  doubleDrawUpliftBps: number;
+  rules: MeshDrawRulesByCategory;
   /**
    * The track-system matrix, carried here only because a double draw's
    * hardware cost and vendor minimum are keyed on the system a panel resolves
@@ -173,18 +174,54 @@ export function panelSaleArea(p: MeshPanel): MeshSaleArea | null {
 }
 
 /**
- * The sale uplift for this panel in basis points. It is a double-draw uplift on
- * flagged categories only: a single draw, an unflagged category, or a zero
- * configured uplift all price exactly as before.
+ * The sale uplift for this panel in basis points. The export keeps its
+ * original name because scripts/rebaseline-mesh-quotes.ts feature-detects it,
+ * but the value is now the panel category's own surcharge: a single draw, an
+ * uncategorised panel, or a zero configured surcharge all return zero.
  */
 export function doubleDrawUpliftBps(
   p: MeshPanel,
   book: MeshPriceBook,
 ): number {
-  if (!isDoubleDraw(p.draw ?? undefined)) return 0;
-  return rateFor(p, book)?.doubleDrawUplift === true
-    ? book.doubleDrawUpliftBps
-    : 0;
+  if (!isDoubleDraw(p.draw ?? undefined) || !p.categoryId) return 0;
+  return book.rules[p.categoryId]?.doubleDrawSurchargeBps ?? 0;
+}
+
+/**
+ * The customer area charge before the colour surcharge, at an explicit uplift.
+ * Kept as one expression so panelQuote and the Surcharge badge cannot round or
+ * scale the same money differently.
+ */
+function meshAreaSaleSgdCents(
+  p: MeshPanel,
+  book: MeshPriceBook,
+  upliftBps: number,
+): number | null {
+  const rate = rateFor(p, book);
+  const sale = panelSaleArea(p);
+  if (!rate || sale == null) return null;
+  const saleRate = rate.saleSgdCentsPerSqm ?? 0;
+  // cm² × cents/m² × bps needs both 10,000 cm²/m² and the 10,000-bps whole in
+  // the denominator. `sale.billedCm2` is already rounded, so this is the one
+  // money rounding on the sale side; at zero uplift it is exactly scaleByArea.
+  return Math.round(
+    (sale.billedCm2 * saleRate * (10_000 + upliftBps)) / 100_000_000,
+  );
+}
+
+/**
+ * The part of the customer price attributable to this panel's double-draw
+ * surcharge, before colour, order discount and minimum-order logic. UI badges
+ * must use this rather than recomputing base × percentage themselves.
+ */
+export function meshDoubleDrawSurchargeCents(
+  p: MeshPanel,
+  book: MeshPriceBook,
+): number {
+  const uplifted = meshAreaSaleSgdCents(p, book, doubleDrawUpliftBps(p, book));
+  const base = meshAreaSaleSgdCents(p, book, 0);
+  if (uplifted == null || base == null) return 0;
+  return uplifted - base;
 }
 
 /**
@@ -357,20 +394,14 @@ export function panelQuote(p: MeshPanel, book: MeshPriceBook): Money {
   const colour = p.colourId ? book.colours[p.colourId] : undefined;
   const doubleCostRmbCents = doubleDrawSurcharge(p, book);
   const upliftBps = doubleDrawUpliftBps(p, book);
-  const saleRate = rate.saleSgdCentsPerSqm ?? 0;
+  const areaSaleSgdCents = meshAreaSaleSgdCents(p, book, upliftBps) ?? 0;
 
   return {
     costRmbCents:
       scaleByArea(costArea, rate.costRmbCentsPerSqm ?? 0) +
       (colour?.costRmbCents ?? 0) +
       doubleCostRmbCents,
-    // cm² × cents/m² × bps needs both 10,000 cm²/m² and the 10,000-bps whole in
-    // the denominator. `sale.billedCm2` is already rounded, so this is the one
-    // money rounding on the sale side; at zero uplift it is exactly scaleByArea.
-    saleSgdCents:
-      Math.round(
-        (sale.billedCm2 * saleRate * (10_000 + upliftBps)) / 100_000_000,
-      ) + (colour?.saleSgdCents ?? 0),
+    saleSgdCents: areaSaleSgdCents + (colour?.saleSgdCents ?? 0),
   };
 }
 

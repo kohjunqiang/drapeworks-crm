@@ -33,10 +33,6 @@ export const meshCategorySchema = z.object({
   // Blank sale = not yet priced; blank cost = margin unreliable.
   cost_rmb_per_sqm: priceField,
   sale_sgd_per_sqm: priceField,
-  // Whether a double draw gets the Pricing-settings uplift. Off by default —
-  // this is a deliberate commercial choice per category, not a property to infer
-  // from the name.
-  double_draw_uplift: z.boolean(),
 });
 
 export const meshColourSchema = z.object({
@@ -47,6 +43,56 @@ export const meshColourSchema = z.object({
   surcharge_rmb: priceField,
   surcharge_sgd: priceField,
 });
+
+// Draw-rule widths are typed in metres (the way consultants quote them) and
+// stored in centimetres. Blank means the category has no limit on that axis.
+const maxWidthMetresField = z
+  .union([
+    z.literal(""),
+    z
+      .string()
+      .regex(/^\d+(\.\d{1,2})?$/, "Enter metres with up to 2 decimals")
+      .refine((v) => Number(v) > 0, "Must be greater than 0"),
+  ])
+  .optional();
+
+export const meshCategoryDrawRulesSchema = z
+  .object({
+    id: z.string().uuid(),
+    // Entered as a percent and stored in basis points. Integer input keeps
+    // 60.5% out of a column whose pricing expression expects whole bps.
+    double_draw_surcharge_pct: z
+      .string()
+      .regex(/^\d+$/, "Enter a whole-number percentage")
+      .refine((v) => Number(v) <= 1000, "Must be between 0 and 1000"),
+    single_draw_max_m: maxWidthMetresField,
+    double_draw_max_m: maxWidthMetresField,
+    over_limit_action: z.enum(["block", "warn"]),
+    allows_sliding_door: z.boolean(),
+    allows_l_shape: z.boolean(),
+  })
+  .refine(
+    (v) =>
+      !v.single_draw_max_m ||
+      !v.double_draw_max_m ||
+      Number(v.double_draw_max_m) >= Number(v.single_draw_max_m),
+    {
+      message: "Double-draw max must be at least the single-draw max.",
+      path: ["double_draw_max_m"],
+    },
+  );
+
+/** Metres as typed → integer centimetres. Blank → null (no limit). */
+export function metresToCm(v: string | undefined): number | null {
+  if (v === undefined || v === "") return null;
+  return Math.round(Number(v) * 100);
+}
+
+/** Integer centimetres → metres for the edit form. */
+export function cmToMetres(v: number | null): string {
+  if (v == null) return "";
+  return String(Number((v / 100).toFixed(2)));
+}
 
 // One row of the track-system matrix: a width band and the system each draw
 // type needs at that width. A blank system means "not possible" — a real
@@ -126,6 +172,7 @@ export function cm2ToSqm(v: number | null): string {
 export type MeshMinimumCellInput = z.infer<typeof meshMinimumCellSchema>;
 
 export type MeshCategoryInput = z.infer<typeof meshCategorySchema>;
+export type MeshCategoryDrawRulesInput = z.infer<typeof meshCategoryDrawRulesSchema>;
 export type MeshSystemInput = z.infer<typeof meshSystemSchema>;
 export type MeshColourInput = z.infer<typeof meshColourSchema>;
 export type MeshSystemBandInput = z.infer<typeof meshSystemBandSchema>;

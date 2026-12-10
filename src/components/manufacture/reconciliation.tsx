@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { confirmManufactureMeasurements } from "@/lib/actions/manufacture";
 import { beadShapeFor } from "@/lib/manufacture/sfold-beads";
+import type { MeshDrawRulesByCategory } from "@/lib/orders/mesh-draw-rules";
 
 import {
   ReconciliationRow,
@@ -44,9 +45,11 @@ function countNoun(lines: ReconLine[]): string {
 export function Reconciliation({
   orderId,
   rooms,
+  meshRules,
 }: {
   orderId: string;
   rooms: ReconRoom[];
+  meshRules: MeshDrawRulesByCategory;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -65,10 +68,10 @@ export function Reconciliation({
       new Map(
         lines.map((l) => [
           l.lineId,
-          evaluateRow(l, drafts[l.lineId] ?? draftFor(l)),
+          evaluateRow(l, drafts[l.lineId] ?? draftFor(l), meshRules),
         ]),
       ),
-    [lines, drafts],
+    [lines, drafts, meshRules],
   );
 
   const overriddenCount = [...states.values()].filter((s) => s.overridden).length;
@@ -118,8 +121,12 @@ export function Reconciliation({
         kind: line.kind,
         overrideWidthCm: s.widthOverridden ? s.widthCm : undefined,
         overrideHeightCm: s.heightOverridden ? s.heightCm : undefined,
-        mfgSplitLeftCm: s.splitLeftCm ?? undefined,
-        mfgSplitRightCm: s.splitRightCm ?? undefined,
+        ...(line.kind === "window"
+          ? {
+              mfgSplitLeftCm: s.splitLeftCm ?? undefined,
+              mfgSplitRightCm: s.splitRightCm ?? undefined,
+            }
+          : {}),
         // Bead counts go only when a person changed them — the server derives
         // the same measured-width default when they are absent, and flags the
         // row overridden only when the submitted count differs from it.

@@ -249,6 +249,7 @@ export default async function InstallerPage({
               panels={panelsByRoom.get(r.id) ?? []}
               photos={photosByRoom.get(r.id) ?? []}
               roomNote={roomNotes.get(r.id) ?? null}
+              showRuleNotices={false}
             />
           ) : (
             <RoomSummaryCard

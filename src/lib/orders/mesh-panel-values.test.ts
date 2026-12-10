@@ -30,7 +30,27 @@ describe("meshPanelValues", () => {
       draw: "Single Left",
       split_left_cm: null,
       split_right_cm: null,
+      opening_type: "window",
+      is_l_shape: false,
+      draw_rules_exempt: false,
       notes: "bare opening",
+    });
+  });
+
+  it("persists a sliding door, an L shape and a grandfather exemption", () => {
+    expect(
+      meshPanelValues(
+        {
+          opening_type: "sliding_door",
+          is_l_shape: true,
+          draw_rules_exempt: true,
+        },
+        0,
+      ),
+    ).toMatchObject({
+      opening_type: "sliding_door",
+      is_l_shape: true,
+      draw_rules_exempt: true,
     });
   });
 
@@ -107,6 +127,9 @@ describe("meshPanelValues", () => {
       draw: null,
       split_left_cm: null,
       split_right_cm: null,
+      opening_type: "window",
+      is_l_shape: false,
+      draw_rules_exempt: false,
       notes: null,
     });
   });

@@ -12,9 +12,14 @@
 // to this function is the real fix and is worth doing.
 
 import type { FulfilmentStatus } from "@/lib/db/schema";
+import {
+  checkMeshPanelRules,
+  type MeshDrawRulesByCategory,
+} from "@/lib/orders/mesh-draw-rules";
 import { windowLabel } from "@/lib/orders/window-label";
 import { STATUS_LABELS } from "@/lib/status-flow";
 
+import { mfgConstrainingLeaf } from "./double-draw-split";
 import {
   applyAllowance,
   applyTrackAllowance,
@@ -68,6 +73,7 @@ export function checkConfirmPreconditions(
   book: AllowanceBook,
   status: FulfilmentStatus,
   overrides: OverrideMap,
+  meshRules: MeshDrawRulesByCategory = {},
 ): PreconditionResult {
   const reasons: string[] = [];
 
@@ -151,11 +157,48 @@ export function checkConfirmPreconditions(
       );
     }
 
+    // Manufacturing re-checks the category rules against the width that will
+    // actually be cut. The measured mesh split chooses its constraining leaf
+    // on the opening first, then scales with the manufacturing width; no split
+    // at all means an even pair. Mesh has no PO-split allocation, so the
+    // curtain split fields play no part here. Warnings stay advisory exactly
+    // as they do at order capture; only block-level issues stop confirmation.
+    if (line.kind === "mesh_panel") {
+      const leafOverride = mfgConstrainingLeaf(
+        applied.sourceWidthCm,
+        effectiveWidth,
+        line.meshSplitLeftCm,
+        line.meshSplitRightCm,
+      );
+      for (const issue of checkMeshPanelRules(
+        {
+          categoryId: line.meshCategoryId ?? null,
+          widthCm: effectiveWidth,
+          draw: line.meshDraw ?? null,
+          splitLeftCm: null,
+          splitRightCm: null,
+          openingType: line.openingType ?? "window",
+          isLShape: line.isLShape ?? false,
+          exempt: line.drawRulesExempt ?? false,
+        },
+        meshRules,
+        { leafOverride },
+      )) {
+        if (issue.level === "block") {
+          reasons.push(`${locate(line)}: ${issue.message}`);
+        }
+      }
+    }
+
     const hasMeasuredSplit =
-      line.splitLeftCm != null && line.splitRightCm != null;
+      line.kind === "window" &&
+      line.splitLeftCm != null &&
+      line.splitRightCm != null;
     const hasManufacturingSplit =
       override?.mfgSplitLeftCm != null && override?.mfgSplitRightCm != null;
-    if (hasMeasuredSplit && !hasManufacturingSplit) {
+    if (line.kind === "mesh_panel" && hasManufacturingSplit) {
+      reasons.push(`${locate(line)} does not use PO split widths.`);
+    } else if (hasMeasuredSplit && !hasManufacturingSplit) {
       reasons.push(`${locate(line)} needs both left and right PO split widths.`);
     } else if (!hasMeasuredSplit && hasManufacturingSplit) {
       reasons.push(`${locate(line)} does not have a measured double-draw split.`);

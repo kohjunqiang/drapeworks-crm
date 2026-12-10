@@ -32,6 +32,10 @@ import {
 } from "@/lib/actions/mesh-orders";
 import type { ActivePromotion } from "@/lib/db/promotions";
 import {
+  meshPanelMatchesRuleSnapshot,
+  type MeshPanelRuleSnapshot,
+} from "@/lib/orders/mesh-draw-rules";
+import {
   meshSystemProblems,
   type MeshSystemBand,
   type MeshSystemSpec,
@@ -63,6 +67,8 @@ type Props = {
   promotions?: ActivePromotion[];
   orderId?: string;
   defaultValues?: MeshOrderEditInput;
+  /** Saved panel shapes used only to mirror the server's grandfathering pre-check. */
+  panelRuleSnapshots?: Record<string, MeshPanelRuleSnapshot>;
   roomPhotos?: Record<string, UploaderPhoto[]>;
   appointment?: AppointmentPrefill;
   leadOptions?: CustomerLeadOption[];
@@ -83,6 +89,8 @@ function makePanel(position: number) {
     draw: undefined,
     split_left_cm: null,
     split_right_cm: null,
+    opening_type: "window" as const,
+    is_l_shape: false,
     notes: "",
   };
 }
@@ -126,6 +134,7 @@ export function MeshConsultationForm({
   promotions = [],
   orderId,
   defaultValues,
+  panelRuleSnapshots,
   roomPhotos,
   appointment,
   leadOptions,
@@ -261,12 +270,27 @@ export function MeshConsultationForm({
     // panel instead of surfacing a bare action error after a round trip.
     const problems = meshSystemProblems(
       (payload.rooms ?? []).map((r) => ({
-        panels: (r.panels ?? []).map((p) => ({
-          widthCm: p.width_cm ?? null,
-          draw: p.draw,
-        })),
+        panels: (r.panels ?? []).map((p) => {
+          const shape = {
+            categoryId: p.category_id || null,
+            widthCm: p.width_cm ?? null,
+            draw: p.draw ?? undefined,
+            splitLeftCm: p.split_left_cm ?? null,
+            splitRightCm: p.split_right_cm ?? null,
+            openingType: p.opening_type ?? "window",
+            isLShape: p.is_l_shape ?? false,
+          };
+          return {
+            ...shape,
+            exempt: meshPanelMatchesRuleSnapshot(
+              shape,
+              p.id ? panelRuleSnapshots?.[p.id] : undefined,
+            ),
+          };
+        }),
       })),
       systemBands,
+      meshConfig.book.rules,
     );
     if (problems.length > 0) {
       const p = problems[0];
@@ -403,6 +427,7 @@ export function MeshConsultationForm({
                   systemBands={systemBands}
                   systemSpecs={systemSpecs}
                   priceBook={meshConfig.book}
+                  panelRuleSnapshots={panelRuleSnapshots}
                   mode={mode}
                   roomId={persistedRoomId}
                   pendingPhotos={pendingPhotos.byRoom[room.id] ?? []}

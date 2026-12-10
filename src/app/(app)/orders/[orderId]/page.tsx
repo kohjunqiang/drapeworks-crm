@@ -41,10 +41,7 @@ import {
 import { todayInSingapore } from "@/lib/leads/sg-date";
 import { formatSGD } from "@/lib/money";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
-import {
-  doubleDrawUpliftBps,
-  panelSaleArea,
-} from "@/lib/pricing/mesh-calculator";
+import { buildMeshAreaBreakdown } from "@/lib/orders/mesh-area-breakdown";
 import { computeOrderQuote } from "@/lib/pricing/order-quote";
 import { isZohoBooksConfigured } from "@/lib/zoho/books";
 import type { QuotationLineInput } from "@/lib/validation/quotation";
@@ -151,29 +148,7 @@ export default async function OrderDetailPage({
   const roomLabels = new Map(rooms.map((room) => [room.id, room.label]));
   const meshAreaBreakdown =
     isMesh && meshBook
-      ? meshPanels.flatMap((panel) => {
-          const calculatorPanel = {
-            categoryId: panel.category_id,
-            colourId: panel.colour_id,
-            widthCm: panel.width_cm,
-            heightCm: panel.height_cm,
-            draw: panel.draw ?? null,
-          };
-          const area = panelSaleArea(calculatorPanel);
-          if (!area || panel.width_cm == null || panel.height_cm == null) {
-            return [];
-          }
-          const upliftBps = doubleDrawUpliftBps(calculatorPanel, meshBook);
-          return [{
-            label: `${roomLabels.get(panel.room_id) ?? "Room"} · Panel ${panel.position + 1}`,
-            dimensions: `${panel.width_cm} × ${panel.height_cm} cm`,
-            measuredSqm: area.actualCm2 / 10_000,
-            // Customer area: measured, rounded up per panel to 0.1 m². The
-            // vendor minimum stays on the cost side and is not shown here.
-            billableSqm: area.billedCm2 / 10_000,
-            upliftPct: upliftBps > 0 ? upliftBps / 100 : null,
-          }];
-        })
+      ? buildMeshAreaBreakdown(meshPanels, meshBook, roomLabels)
       : undefined;
 
   // Prefill a new quotation's Notes with the fabric selections in the shape

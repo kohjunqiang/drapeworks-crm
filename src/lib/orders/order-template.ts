@@ -9,6 +9,7 @@ import { db } from "@/lib/db/kysely";
 import { signRoomPhotoUrls, signWindowPhotoUrls } from "@/lib/db/photos";
 import { loadWindowAddonIds } from "@/lib/db/window-addons";
 import type { UploaderPhoto } from "@/components/orders/photo-uploader";
+import { meshOpeningTypeOf } from "@/lib/orders/mesh-draw-rules";
 import type { MeshOrderEditInput } from "@/lib/validation/mesh";
 import { isToiletRoom, type OrderEditInput } from "@/lib/validation/order";
 
@@ -341,6 +342,8 @@ export async function loadMeshOrderTemplate(
           "draw",
           "split_left_cm",
           "split_right_cm",
+          "opening_type",
+          "is_l_shape",
           "notes",
         ])
         .where("room_id", "in", roomIds)
@@ -384,6 +387,10 @@ export async function loadMeshOrderTemplate(
           draw: panel.draw ?? undefined,
           split_left_cm: panel.split_left_cm ?? null,
           split_right_cm: panel.split_right_cm ?? null,
+          opening_type: meshOpeningTypeOf(panel.opening_type),
+          is_l_shape: panel.is_l_shape,
+          // draw_rules_exempt is deliberately not copied: a template copy is a
+          // new panel and must satisfy the rules in force when it is saved.
           notes: panel.notes ?? "",
         })),
       })),

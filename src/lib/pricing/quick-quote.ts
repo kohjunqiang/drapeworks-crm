@@ -6,8 +6,9 @@ import { applyCurtainPackageResult, curtainQuoteTotals, finaliseQuote, computeQu
 import { makePackageContext } from "./curtain-package-rules";
 import type { CalcConfig, MeshCalcConfig, MeshCatalogueOption } from "./order-quote";
 
-import { computeMeshQuote, isMeasured, meshInstallUnits, meshQuoteTotals, panelQuote, type MeshPanel } from "./mesh-calculator";
-import { resolveMeshSystem } from "@/lib/orders/mesh-system";
+import { computeMeshQuote, doubleDrawUpliftBps, isMeasured, meshDoubleDrawSurchargeCents, meshInstallUnits, meshQuoteTotals, panelQuote, type MeshPanel } from "./mesh-calculator";
+import { checkMeshPanelRules } from "@/lib/orders/mesh-draw-rules";
+import { meshVendorDecidesMessage, resolveMeshSystem } from "@/lib/orders/mesh-system";
 import { CURTAINS_AND_BLINDS_ORDER_MINIMUM_SGD_CENTS } from "./order-minimums";
 
 export type QuickQuoteOption = {
@@ -17,8 +18,8 @@ export type QuickQuoteOption = {
 export type QuickQuoteData = { options: QuickQuoteOption[]; config: CalcConfig; packages: CurtainPackageRow[]; combos: ActiveCombo[]; mesh?: MeshCalcConfig | null };
 export type QuoteIssue = {
   roomId?: string; windowId?: string; message: string;
-  severity: "pending" | "error";
-  kind: "empty_rooms" | "missing_covering" | "missing_width" | "missing_height" | "unbuildable_mesh" | "missing_selection" | "invalid_measurement" | "missing_cost" | "unavailable_selection" | "invalid_discount" | "invalid_installation" | "package_pricing";
+  severity: "pending" | "error" | "warning";
+  kind: "empty_rooms" | "missing_covering" | "missing_width" | "missing_height" | "unbuildable_mesh" | "mesh_draw_rule" | "missing_selection" | "invalid_measurement" | "missing_cost" | "unavailable_selection" | "invalid_discount" | "invalid_installation" | "package_pricing";
 };
 
 /** Only clear Essential labels in the required curtain category are defaults.
@@ -89,7 +90,9 @@ export function changeCovering(window: CalculatorWindow, covering: CalculatorWin
     blindId: covering === "blind" ? window.blindId : "",
     meshCategoryId: covering === "mesh" ? window.meshCategoryId ?? "" : "",
     meshColourId: covering === "mesh" ? (window.covering === "mesh" ? window.meshColourId ?? "" : meshDefaults(colours).meshColourId) : "",
-    meshDraw: covering === "mesh" ? (window.covering === "mesh" ? window.meshDraw ?? "" : "Single Left") : "" };
+    meshDraw: covering === "mesh" ? (window.covering === "mesh" ? window.meshDraw ?? "" : "Single Left") : "",
+    meshSlidingDoor: covering === "mesh" && window.covering === "mesh" ? window.meshSlidingDoor === true : false,
+    meshLShape: covering === "mesh" && window.covering === "mesh" ? window.meshLShape === true : false };
 }
 export function finalQuoteMetrics(calculatedCents: number, netCostCents: number, override: string | null, complete: boolean) {
   const cents = override === null ? calculatedCents : decimalCents(override);
@@ -144,8 +147,26 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
           if (surcharge.costRmbCents == null && (surcharge.saleSgdCents ?? 0) > 0) issue("missing_cost", `${colour.name} has no surcharge cost configured.`);
         }
         if (!window.meshDraw) issue("missing_selection", "Select a mesh draw to calculate.", "pending");
-        const system = resolveMeshSystem({ widthCm, draw: window.meshDraw || undefined }, mesh?.book.bands ?? []);
+        const categoryRules = window.meshCategoryId ? mesh?.book.rules[window.meshCategoryId] : undefined;
+        for (const ruleIssue of checkMeshPanelRules({
+          categoryId: window.meshCategoryId || null,
+          widthCm,
+          draw: window.meshDraw || null,
+          openingType: window.meshSlidingDoor ? "sliding_door" : "window",
+          isLShape: window.meshLShape,
+          exempt: false,
+        }, mesh?.book.rules ?? {})) {
+          issue("mesh_draw_rule", ruleIssue.message, ruleIssue.level === "block" ? "error" : "warning");
+        }
+        const system = resolveMeshSystem(
+          { widthCm, draw: window.meshDraw || undefined },
+          mesh?.book.bands ?? [],
+          categoryRules?.overLimitAction ?? "block",
+        );
         if (system.status === "not-possible") issue("unbuildable_mesh", "This width and draw cannot be built. Change the width or draw.");
+        else if (system.status === "vendor-decides") {
+          issue("mesh_draw_rule", meshVendorDecidesMessage(categoryRules?.name ?? "This category", system), "warning");
+        }
         if (!mesh) issue("unavailable_selection", "Mesh pricing is unavailable.");
         panels.push({ roomIndex, roomLabel: room.label, itemLabel: `Panel ${originalIndex + 1}`, itemDetail: category?.name,
           categoryId: window.meshCategoryId || null, colourId: window.meshColourId || null, widthCm, heightCm,
@@ -217,13 +238,21 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
     for (const message of quote.pricingIssues ?? []) issues.push({ severity: "error", kind: "package_pricing", message });
   }
   const activeInputs = curtainInputs;
+  const suppressesSubtotal = (windowId: string) =>
+    issues.some(
+      (issue) => issue.windowId === windowId && issue.severity !== "warning",
+    );
   const items = windows.map((window, index) => ({
     windowId: activeInputs[index].id,
     includedInPackage: packageContext !== null && window.covering === "curtain",
-    subtotalCents: issues.some((issue) => issue.windowId === activeInputs[index].id) ? null : windowQuote(window, data.config.assumptions).saleSgdCents,
+    meshSurchargeBps: 0,
+    meshSurchargeCents: 0,
+    subtotalCents: suppressesSubtotal(activeInputs[index].id) ? null : windowQuote(window, data.config.assumptions).saleSgdCents,
   }));
   items.push(...panels.map((panel, index) => ({ windowId: meshInputs[index].id, includedInPackage: false,
-    subtotalCents: !data.mesh || issues.some((issue) => issue.windowId === meshInputs[index].id) ? null : panelQuote(panel, data.mesh.book).saleSgdCents })));
+    meshSurchargeBps: data.mesh ? doubleDrawUpliftBps(panel, data.mesh.book) : 0,
+    meshSurchargeCents: data.mesh ? meshDoubleDrawSurchargeCents(panel, data.mesh.book) : 0,
+    subtotalCents: !data.mesh || suppressesSubtotal(meshInputs[index].id) ? null : panelQuote(panel, data.mesh.book).saleSgdCents })));
   const installationRooms = activeRooms.map((room) => {
     const lines = room.windows.map((input, index) => {
       const originalIndex = values.rooms.find((original) => original.id === room.id)?.windows.findIndex((window) => window.id === input.id) ?? index;
@@ -238,6 +267,6 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
     });
     return { id: room.id, label: room.label, lines, totalCents: lines.reduce((sum, line) => sum + line.totalCents, 0) };
   });
-  return { installationRooms, meshInstallCount: meshInstallUnits(panels), panels, quote, issues, complete: issues.length === 0, windows, packageContext, items,
+  return { installationRooms, meshInstallCount: meshInstallUnits(panels), panels, quote, issues, complete: !issues.some((issue) => issue.severity !== "warning"), windows, packageContext, items,
     roomCount: activeRooms.length, coveringCount: windows.length + panels.length };
 }

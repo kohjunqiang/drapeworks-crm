@@ -246,6 +246,105 @@ describe("checkConfirmPreconditions", () => {
   });
 });
 
+describe("checkConfirmPreconditions — mesh draw rules", () => {
+  const rules = {
+    air: {
+      name: "AirGuard",
+      doubleDrawSurchargeBps: 0,
+      singleDrawMaxCm: 150,
+      doubleDrawMaxCm: 300,
+      overLimitAction: "block" as const,
+      allowsSlidingDoor: false,
+      allowsLShape: false,
+    },
+    max: {
+      name: "MaxGuard",
+      doubleDrawSurchargeBps: 6000,
+      singleDrawMaxCm: 300,
+      doubleDrawMaxCm: 600,
+      overLimitAction: "warn" as const,
+      allowsSlidingDoor: true,
+      allowsLShape: true,
+    },
+  };
+
+  const mesh = (over: Partial<ManufactureLine> = {}): ManufactureLine =>
+    line({
+      kind: "mesh_panel",
+      line: "mesh",
+      widthCm: 149,
+      heightCm: 240,
+      meshCategoryId: "air",
+      meshDraw: "Single Left",
+      openingType: "window",
+      isLShape: false,
+      drawRulesExempt: false,
+      ...over,
+    });
+
+  it("blocks confirm when the manufacturing width override takes a non-exempt AirGuard panel over 150 cm", () => {
+    const result = checkConfirmPreconditions(
+      [mesh()],
+      BOOK,
+      "deposit_received",
+      overrides([["line-1", { overrideWidthCm: 151 }]]),
+      rules,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reasons.join(" ")).toContain(
+      "AirGuard single draw is max 1.5 m — this is 1.51 m.",
+    );
+  });
+
+  it("lets the same over-limit width confirm on an exempt grandfathered panel", () => {
+    expect(
+      checkConfirmPreconditions(
+        [mesh({ drawRulesExempt: true })],
+        BOOK,
+        "deposit_received",
+        overrides([["line-1", { overrideWidthCm: 151 }]]),
+        rules,
+      ),
+    ).toEqual({ ok: true });
+  });
+
+  it("uses the scaled manufacturing split for the leaf check, without requiring a PO split", () => {
+    const result = checkConfirmPreconditions(
+      [
+        mesh({
+          widthCm: 225,
+          meshDraw: "Double",
+          meshSplitLeftCm: 150,
+          meshSplitRightCm: 75,
+        }),
+      ],
+      BOOK,
+      "deposit_received",
+      overrides([["line-1", { overrideWidthCm: 240 }]]),
+      rules,
+    );
+    expect(result).toEqual({
+      ok: false,
+      reasons: [
+        "Living Room Panel 2: Left leaf 1.60 m is over the 1.5 m leaf max.",
+      ],
+    });
+  });
+
+  it("does not block a warn category over its priced range", () => {
+    expect(
+      checkConfirmPreconditions(
+        [mesh({ meshCategoryId: "max", widthCm: 350 })],
+        BOOK,
+        "deposit_received",
+        overrides(),
+        rules,
+      ),
+    ).toEqual({ ok: true });
+  });
+});
+
 describe("checkConfirmPreconditions — track-only rails", () => {
   it("confirms a rail on width alone — no fabric panel means no height to require", () => {
     expect(

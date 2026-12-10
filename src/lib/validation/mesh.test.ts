@@ -96,6 +96,27 @@ describe("meshPanelSchema", () => {
     if (both.success) expect(both.data.has_inset_vertical).toBe(true);
   });
 
+  it("defaults opening_type to window and is_l_shape to false for old saved drafts", () => {
+    const r = meshPanelSchema.safeParse(panel());
+    expect(r.success).toBe(true);
+    if (r.success) {
+      expect(r.data.opening_type).toBe("window");
+      expect(r.data.is_l_shape).toBe(false);
+    }
+  });
+
+  it("accepts a sliding door and an L shape, and rejects an unknown opening type", () => {
+    const r = meshPanelSchema.safeParse(
+      panel({ opening_type: "sliding_door", is_l_shape: true }),
+    );
+    expect(r.success).toBe(true);
+    if (r.success) {
+      expect(r.data.opening_type).toBe("sliding_door");
+      expect(r.data.is_l_shape).toBe(true);
+    }
+    expect(meshPanelSchema.safeParse(panel({ opening_type: "door" })).success).toBe(false);
+  });
+
   it("accepts dimensions beyond 10 metres", () => {
     expect(meshPanelSchema.safeParse(panel({ width_cm: 1500, height_cm: 1000.01 })).success).toBe(
       true,

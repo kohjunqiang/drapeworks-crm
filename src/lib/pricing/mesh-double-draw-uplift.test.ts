@@ -42,27 +42,41 @@ function meshMinimums(): Record<string, number> {
   return minimums;
 }
 
+const rulesFor = (
+  name: string,
+  doubleDrawSurchargeBps: number,
+): MeshPriceBook["rules"][string] => ({
+  name,
+  doubleDrawSurchargeBps,
+  singleDrawMaxCm: null,
+  doubleDrawMaxCm: null,
+  overLimitAction: "block",
+  allowsSlidingDoor: true,
+  allowsLShape: true,
+});
+
 function liveBook(overrides: Partial<MeshPriceBook> = {}): MeshPriceBook {
   return {
-    doubleDrawUpliftBps: 6000,
+    rules: {
+      [HOME]: rulesFor("HomeGuard", 6000),
+      [MAX]: rulesFor("MaxGuard", 6000),
+      [AIR]: rulesFor("AirGuard", 0),
+    },
     rates: {
       [HOME]: {
         costRmbCentsPerSqm: 23800,
         saleSgdCentsPerSqm: 24000,
         minimumOrderSgdCents: 60000,
-        doubleDrawUplift: true,
       },
       [MAX]: {
         costRmbCentsPerSqm: 37800,
         saleSgdCentsPerSqm: 30000,
         minimumOrderSgdCents: 65000,
-        doubleDrawUplift: true,
       },
       [AIR]: {
         costRmbCentsPerSqm: 17800,
         saleSgdCentsPerSqm: 20000,
         minimumOrderSgdCents: 55000,
-        doubleDrawUplift: false,
       },
     },
     colours: {
@@ -134,8 +148,9 @@ describe("mesh double-draw uplift acceptance scenarios", () => {
     });
   });
 
-  it("A7: zero uplift makes a flagged double price exactly like the area-only single charge", () => {
-    const book = liveBook({ doubleDrawUpliftBps: 0 });
+  it("A7: zero category surcharge makes a double price exactly like the area-only single charge", () => {
+    const book = liveBook();
+    book.rules[HOME] = { ...book.rules[HOME], doubleDrawSurchargeBps: 0 };
     expect(panelQuote(livePanel(HOME, 300, 100), book).saleSgdCents).toBe(72000);
     expect(panelQuote(livePanel(HOME, 300, 100), book).saleSgdCents).toBe(
       panelQuote(livePanel(HOME, 300, 100, "Single Left"), book).saleSgdCents,

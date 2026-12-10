@@ -5,6 +5,7 @@ import {
   isDoubleDraw,
   meshDropSegments,
   meshSystemProblems,
+  meshVendorDecidesMessage,
   meshTrackSegments,
   resolveMeshDrop,
   resolveMeshSystem,
@@ -105,6 +106,83 @@ describe("resolveMeshSystem — not possible", () => {
     // profile by default.
     expect(double(761).status).toBe("not-possible");
     expect(single(761).status).toBe("not-possible");
+  });
+});
+
+describe("resolveMeshSystem — vendor-decides", () => {
+  it("lets a warn category beyond the single-draw bands defer the track system to the vendor", () => {
+    const result = resolveMeshSystem({ widthCm: 400, draw: "Single Left" }, BANDS, "warn");
+    expect(result).toMatchObject({ status: "vendor-decides", widthCm: 400, isDouble: false });
+    if (result.status !== "vendor-decides") throw new Error("expected vendor-decides");
+    expect(meshVendorDecidesMessage("MaxGuard", result)).toBe(
+      "Track system to be decided by vendor — MaxGuard over 3.8 m single / 7.6 m double.",
+    );
+  });
+
+  it("lets a warn category beyond the double-draw bands defer the track system to the vendor", () => {
+    const result = resolveMeshSystem({ widthCm: 800, draw: "Double" }, BANDS, "warn");
+    expect(result).toMatchObject({ status: "vendor-decides", widthCm: 800, isDouble: true });
+    if (result.status !== "vendor-decides") throw new Error("expected vendor-decides");
+    expect(meshVendorDecidesMessage("MaxGuard", result)).toBe(
+      "Track system to be decided by vendor — MaxGuard over 3.8 m single / 7.6 m double.",
+    );
+  });
+
+  it("keeps block-action categories and uncategorised panels not-possible beyond the bands", () => {
+    for (const widthAndDraw of [
+      [400, "Single Left"],
+      [800, "Double"],
+    ] as const) {
+      const [widthCm, draw] = widthAndDraw;
+      expect(resolveMeshSystem({ widthCm, draw }, BANDS, "block").status).toBe("not-possible");
+      expect(resolveMeshSystem({ widthCm, draw }, BANDS).status).toBe("not-possible");
+    }
+  });
+
+  it("does not treat vendor-decides as a blocking meshSystemProblems entry", () => {
+    expect(
+      meshSystemProblems(
+        [{ panels: [{ widthCm: 800, draw: "Double", categoryId: "max" }] }],
+        BANDS,
+        {
+          max: {
+            name: "MaxGuard",
+            doubleDrawSurchargeBps: 6000,
+            singleDrawMaxCm: 300,
+            doubleDrawMaxCm: 600,
+            overLimitAction: "warn",
+            allowsSlidingDoor: true,
+            allowsLShape: true,
+          },
+        },
+      ),
+    ).toEqual([]);
+  });
+
+  it("returns block-level category-rule problems through meshSystemProblems", () => {
+    expect(
+      meshSystemProblems(
+        [{ panels: [{ widthCm: 151, draw: "Single Left", categoryId: "air" }] }],
+        BANDS,
+        {
+          air: {
+            name: "AirGuard",
+            doubleDrawSurchargeBps: 0,
+            singleDrawMaxCm: 150,
+            doubleDrawMaxCm: 300,
+            overLimitAction: "block",
+            allowsSlidingDoor: false,
+            allowsLShape: false,
+          },
+        },
+      ),
+    ).toMatchObject([
+      {
+        roomIndex: 0,
+        panelIndex: 0,
+        message: "AirGuard single draw is max 1.5 m — this is 1.51 m.",
+      },
+    ]);
   });
 });
 

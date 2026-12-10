@@ -125,6 +125,22 @@ export type UserRole = "admin" | "consultant" | "ops";
 
 export type ZohoConnectionStatus = "connected" | "disconnected" | "disconnecting" | "error" | "partial" | "pending_organization" | "reconnect_required";
 
+export interface AppointmentEstimates {
+  appointment_id: string;
+  archived_at: Timestamp | null;
+  calculated_price_cents: number;
+  created_at: Generated<Timestamp>;
+  created_by: string;
+  final_price_cents: number;
+  id: Generated<string>;
+  margin_bps: number;
+  net_cost_cents: number;
+  revision: Generated<number>;
+  updated_at: Generated<Timestamp>;
+  updated_by: string;
+  worksheet: Json;
+}
+
 export interface AppointmentEvents {
   appointment_id: string;
   created_by: string | null;
@@ -1591,6 +1607,7 @@ export interface ZohoPendingConnections {
 }
 
 export interface DB {
+  appointment_estimates: AppointmentEstimates;
   appointment_events: AppointmentEvents;
   appointments: Appointments;
   "auth.audit_log_entries": AuthAuditLogEntries;

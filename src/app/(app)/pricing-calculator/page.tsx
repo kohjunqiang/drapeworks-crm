@@ -1,18 +1,32 @@
 import { requireRole } from "@/lib/auth/require-role";
-import { loadQuickQuoteOptions } from "@/lib/db/quick-quote";
-import { loadActiveCombos } from "@/lib/db/combos";
-import { loadCurtainPackages } from "@/lib/db/product-pricing-settings";
-import { loadCalcConfig, loadMeshCalcConfig } from "@/lib/pricing/order-quote";
+import { loadEstimate } from "@/lib/db/appointment-estimates";
+import { loadQuickQuoteData } from "@/lib/db/quick-quote";
 import { PricingCalculator } from "@/components/pricing-calculator";
 import { PricingUnavailable } from "@/components/pricing-calculator/unavailable";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Pricing Calculator — Drapeworks CRM" };
-export default async function PricingCalculatorPage() {
+
+export default async function PricingCalculatorPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | undefined>>;
+}) {
   const session = await requireRole(["consultant", "admin"]);
-  const [options, config, packages, combos, mesh] = await Promise.all([
-    loadQuickQuoteOptions(), loadCalcConfig(), loadCurtainPackages(), loadActiveCombos(), loadMeshCalcConfig(),
+  const params = await searchParams;
+  const estimateParam = params.estimate;
+  const [data, estimate] = await Promise.all([
+    loadQuickQuoteData(),
+    loadEstimate(estimateParam),
   ]);
-  if (!config || (options.length === 0 && !mesh?.categories.some((category) => category.selectable && mesh.book.rates[category.id]?.saleSgdCentsPerSqm != null))) return <PricingUnavailable />;
-  return <PricingCalculator key={session.profile.id} profileId={session.profile.id} data={{ options, config, mesh, packages: packages.filter((p) => p.isActive), combos }} />;
+  if (!data) return <PricingUnavailable />;
+  const appointmentId = estimate?.appointmentId ?? "scratch";
+  const revision = estimate?.revision ?? 0;
+  return <PricingCalculator
+    key={`${session.profile.id}:${appointmentId}:${revision}`}
+    profileId={session.profile.id}
+    data={data}
+    estimate={estimate}
+    notice={estimateParam && !estimate ? "That estimate couldn't be opened." : null}
+  />;
 }

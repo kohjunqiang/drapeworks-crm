@@ -36,8 +36,17 @@ export async function getLeadModalData(id: string) {
       .leftJoin("orders", join => join
         .onRef("orders.lead_id", "=", "appointments.lead_id")
         .on("orders.is_draft", "=", true))
+      .leftJoin("appointment_estimates as estimate", join => join
+        .onRef("estimate.appointment_id", "=", "appointments.id")
+        .on("estimate.archived_at", "is", null))
+      .leftJoin("profiles as estimate_updater", "estimate_updater.id", "estimate.updated_by")
       .selectAll("appointments")
-      .select("orders.id as draft_order_id")
+      .select([
+        "orders.id as draft_order_id",
+        "estimate.final_price_cents as estimate_final_price_cents",
+        "estimate.updated_at as estimate_updated_at",
+        "estimate_updater.full_name as estimate_updated_by_name",
+      ])
       .where("appointments.lead_id", "=", id)
       .orderBy("appointments.created_at", "desc")
       .executeTakeFirst(),
@@ -51,6 +60,22 @@ export async function getLeadModalData(id: string) {
   ]);
   const date = (value: Date | string | null) => value ? toSgDate(new Date(value)) : null;
   const actionRequired = deriveActionRequired({ ...lead, next_action_date: lead.next_action_date_text }, todayInSingapore());
+  const appointmentWithEstimate = appointment ? (() => {
+    const {
+      estimate_final_price_cents,
+      estimate_updated_at,
+      estimate_updated_by_name,
+      ...appointmentRow
+    } = appointment;
+    return {
+      ...appointmentRow,
+      estimate: estimate_final_price_cents != null ? {
+        finalPriceCents: estimate_final_price_cents,
+        updatedAt: estimate_updated_at!,
+        updatedByName: estimate_updated_by_name ?? "Unknown",
+      } : null,
+    };
+  })() : null;
   return { lead: { ...lead,
     created_date_text: date(lead.created_at), initiated_date_text: date(lead.first_initiated_at),
     last_contact_date_text: date(lead.last_contact_at), last_response_date_text: date(lead.last_customer_response_at),
@@ -58,7 +83,7 @@ export async function getLeadModalData(id: string) {
     days_to_move_in: deriveDaysToMoveIn(lead.move_in_date_text, todayInSingapore()),
     action_required: actionRequired, due_status: deriveDueStatus(actionRequired, lead.next_action_date_text, todayInSingapore()),
     follow_up_label: leadFollowUpLabel({ funnelStage: lead.funnel_stage, isArchived: lead.is_archived, lastCompletedAt: lastCompletedAppointment?.last_at ?? null, today: todayInSingapore() }),
-  }, interactions, appointment: appointment ?? null, calendarConfigured: isCalendarConfigured(), ownerName: profiles.find(person => person.id === (lead.assigned_consultant_id ?? lead.owner_id))?.full_name ?? "Unassigned",
+  }, interactions, appointment: appointmentWithEstimate, calendarConfigured: isCalendarConfigured(), ownerName: profiles.find(person => person.id === (lead.assigned_consultant_id ?? lead.owner_id))?.full_name ?? "Unassigned",
     consultants: profiles.filter(person => person.is_active && (person.role === "admin" || person.role === "consultant")),
   };
 }

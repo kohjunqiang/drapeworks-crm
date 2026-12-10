@@ -37,11 +37,25 @@ export default async function Page({ params, searchParams }: { params: Promise<{
     .leftJoin("orders", join => join
       .onRef("orders.lead_id", "=", "appointments.lead_id")
       .on("orders.is_draft", "=", true))
+    .leftJoin("appointment_estimates as estimate", join => join
+      .onRef("estimate.appointment_id", "=", "appointments.id")
+      .on("estimate.archived_at", "is", null))
+    .leftJoin("profiles as estimate_updater", "estimate_updater.id", "estimate.updated_by")
     .selectAll("appointments")
-    .select("orders.id as draft_order_id")
+    .select([
+      "orders.id as draft_order_id",
+      "estimate.final_price_cents as estimate_final_price_cents",
+      "estimate.updated_at as estimate_updated_at",
+      "estimate_updater.full_name as estimate_updated_by_name",
+    ])
     .where("appointments.lead_id", "=", id)
     .orderBy("appointments.created_at", "desc")
     .executeTakeFirst();
+  const appointmentEstimate = appointment?.estimate_final_price_cents != null ? {
+    finalPriceCents: appointment.estimate_final_price_cents,
+    updatedAt: appointment.estimate_updated_at!,
+    updatedByName: appointment.estimate_updated_by_name ?? "Unknown",
+  } : null;
   // Separate from the appointment card query above: the label counts days
   // from the latest ATTENDED consultation, whatever the newest appointment's
   // status is.
@@ -63,7 +77,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
     <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">{stats.map(([label, value]) => <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm" key={label}><div className="text-xs font-medium text-slate-500">{label}</div><div className="mt-1 break-words text-sm font-semibold text-slate-900">{value}</div></div>)}</div>
     <PriorityBreakdown lead={lead}/>
     {derived.recommendations.length > 0 && <div className="mb-4 space-y-2">{derived.recommendations.map(recommendation => <RecommendationBanner key={recommendation.code} leadId={id} recommendation={recommendation}/>)}</div>}
-    <LeadDetailPanels lead={lead} consultants={consultants} hasScheduledAppointment={appointment?.status === "scheduled"} appointmentCard={appointment ? <AppointmentCard key={`${appointment.id}-${new Date(appointment.updated_at).toISOString()}`} appointment={appointment} calendarConfigured={isCalendarConfigured()}/> : null}/>
+    <LeadDetailPanels lead={lead} consultants={consultants} hasScheduledAppointment={appointment?.status === "scheduled"} appointmentCard={appointment ? <AppointmentCard key={`${appointment.id}-${new Date(appointment.updated_at).toISOString()}`} appointment={appointment} estimate={appointmentEstimate} calendarConfigured={isCalendarConfigured()}/> : null}/>
     <section className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"><h2 className="mb-4 font-semibold">Timeline</h2>{interactions.length === 0 ? <p className="text-sm text-slate-500">No activity recorded yet.</p> : <div className="space-y-4">{interactions.map(interaction => <div key={interaction.id} className="border-l-2 border-slate-200 pl-3"><div className="text-sm font-medium">{interaction.interaction_type} {interaction.direction && `· ${interaction.direction}`}</div><div className="text-xs text-slate-500">{new Date(interaction.occurred_at).toLocaleString("en-SG")} · {interaction.full_name ?? "System"}</div>{interaction.note && <p className="mt-1 whitespace-pre-wrap text-sm">{interaction.note}</p>}</div>)}</div>}</section>
     <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><h2 className="font-semibold">Interaction summary</h2><p className="mt-2 whitespace-pre-wrap text-sm text-slate-700">{lead.interaction_summary ?? "No summary yet."}</p></section>
   </main>;

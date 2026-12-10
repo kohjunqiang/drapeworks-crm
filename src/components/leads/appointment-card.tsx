@@ -13,6 +13,7 @@ import {
 } from "@/lib/actions/appointments";
 import { CALENDAR_NOT_CONFIGURED } from "@/lib/calendar/messages";
 import type { AppointmentStatus, GoogleSyncState } from "@/lib/db/schema";
+import { formatSGD } from "@/lib/money";
 
 import { RescheduleDialog } from "./reschedule-dialog";
 
@@ -30,10 +31,21 @@ export type AppointmentSummary = {
   draft_order_id?: string | null;
 };
 
+export type AppointmentEstimateCardSummary = {
+  finalPriceCents: number;
+  updatedAt: Date | string;
+  updatedByName: string;
+};
+
 const SG_DATETIME = new Intl.DateTimeFormat("en-SG", {
   timeZone: "Asia/Singapore",
   dateStyle: "full",
   timeStyle: "short",
+});
+
+const SG_DATE = new Intl.DateTimeFormat("en-SG", {
+  timeZone: "Asia/Singapore",
+  dateStyle: "medium",
 });
 
 const STATUS_LABEL: Record<AppointmentStatus, string> = {
@@ -45,10 +57,12 @@ const STATUS_LABEL: Record<AppointmentStatus, string> = {
 
 export function AppointmentCard({
   appointment,
+  estimate = null,
   calendarConfigured,
   onChanged,
 }: {
   appointment: AppointmentSummary;
+  estimate?: AppointmentEstimateCardSummary | null;
   /** Whether the GOOGLE_* vars are set on the server *right now*. */
   calendarConfigured: boolean;
   onChanged?: () => void | Promise<void>;
@@ -129,6 +143,18 @@ export function AppointmentCard({
             </Link>
           ) : null}
         </div>
+
+        {estimate ? (
+          <p className="text-sm text-slate-700">
+            Estimate {formatSGD(estimate.finalPriceCents)} · {SG_DATE.format(new Date(estimate.updatedAt))} · by {estimate.updatedByName} ·{" "}
+            <Link
+              href={`/pricing-calculator?estimate=${appointment.id}`}
+              className="font-medium text-teal-700 hover:underline"
+            >
+              Open in calculator
+            </Link>
+          </p>
+        ) : null}
 
         {syncFailed ? (
           <div className="rounded-md border border-amber-200 bg-amber-50 p-3">

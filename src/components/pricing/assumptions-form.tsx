@@ -45,9 +45,10 @@ const GROUPS: { title: string; fields: FieldDef[] }[] = [
     title: "Freight",
     fields: [
       { name: "seaFreightRmb", label: "Sea freight — flat", prefix: "¥", suffix: "/m³" },
-      { name: "airFreightRatePct", label: "Air freight — % of curtain cost", suffix: "%" },
+      { name: "airFreightRatePct", label: "Air freight — % of product cost", suffix: "%" },
       { name: "airFreightFloorRmb", label: "Air freight — min", prefix: "¥" },
       { name: "airFreightCapRmb", label: "Air freight — max", prefix: "¥" },
+      { name: "meshAirFreightCapRmb", label: "Air freight — max (mesh)", prefix: "¥" },
     ],
   },
   {

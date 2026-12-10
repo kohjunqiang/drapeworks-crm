@@ -18,7 +18,8 @@ const window = (changes: Partial<CalcWindow> = {}): CalcWindow => ({roomIndex: 0
 const sfold = { label: "S-Fold", costRmbCents: 1100, saleSgdCents: 8000, basis: "per_metre" as const };
 const assumptions: CalcAssumptions = { fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, groupbuyDiscountBps: 1500, styleMultiplier: 20000,
   handymanSingleSgdCents: 6000, handymanDoubleSgdCents: 10000, handymanBlindsSgdCents: 8000, seaFreightRmbCentsPerM3: 40000,
-  airFreightRateBps: 6000, airFreightFloorRmbCents: 50000, airFreightCapRmbCents: 140000, trackCostRmbCentsPerM: 2500 };
+  airFreightRateBps: 6000, airFreightFloorRmbCents: 50000, airFreightCapRmbCents: 140000,
+  meshAirFreightCapRmbCents: 400000, trackCostRmbCentsPerM: 2500 };
 
 describe("curtain room rules", () => {
   it.each([[399,10000],[400,15000],[499,15000],[500,20000],[501,20000],[600,20000]])("Zen %scm adds %s cents", (widthCm, amount) => {

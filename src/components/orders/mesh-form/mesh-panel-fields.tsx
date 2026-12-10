@@ -22,8 +22,7 @@ import {
   type MeshSystemSpec,
 } from "@/lib/orders/mesh-system";
 import {
-  doubleDrawUpliftBps,
-  meshDoubleDrawSurchargeCents,
+  meshDoubleDrawSurcharge,
   panelSaleArea,
   type MeshPriceBook,
 } from "@/lib/pricing/mesh-calculator";
@@ -186,9 +185,10 @@ export function MeshPanelFields({
     saleArea && Math.abs(saleArea.billedCm2 - saleArea.actualCm2) > 1e-9
       ? saleArea.billedCm2 / 10_000
       : null;
-  const upliftBps = doubleDrawUpliftBps(pricingPanel, priceBook);
-  const upliftPct = upliftBps > 0 ? upliftBps / 100 : null;
-  const surchargeCents = meshDoubleDrawSurchargeCents(pricingPanel, priceBook);
+  const surcharge = meshDoubleDrawSurcharge(pricingPanel, priceBook);
+  const surchargePct =
+    surcharge.surchargeCents > 0 ? surcharge.effectiveBps / 100 : null;
+  const surchargeCents = surcharge.surchargeCents;
 
   return (
     <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 sm:gap-3">
@@ -251,9 +251,9 @@ export function MeshPanelFields({
                 → billed {billedSqm.toFixed(1)} m²
               </span>
             )}
-            {upliftPct != null && (
+            {surchargePct != null && (
               <MeshSurchargeBadge
-                surchargePct={upliftPct}
+                surchargePct={surchargePct}
                 surchargeCents={surchargeCents}
               />
             )}

@@ -65,7 +65,9 @@ const BANDS = [
 const RULES = {
   [AIR_ID]: {
     name: "AirGuard",
-    doubleDrawSurchargeBps: 0,
+    doubleDrawDynamicEnabled: false,
+    doubleDrawMinSurchargeBps: 1000,
+    doubleDrawMarginStepBps: 100,
     singleDrawMaxCm: 150,
     doubleDrawMaxCm: 300,
     overLimitAction: "block" as const,
@@ -74,7 +76,9 @@ const RULES = {
   },
   [MAX_ID]: {
     name: "MaxGuard",
-    doubleDrawSurchargeBps: 6000,
+    doubleDrawDynamicEnabled: true,
+    doubleDrawMinSurchargeBps: 1000,
+    doubleDrawMarginStepBps: 100,
     singleDrawMaxCm: 300,
     doubleDrawMaxCm: 600,
     overLimitAction: "warn" as const,

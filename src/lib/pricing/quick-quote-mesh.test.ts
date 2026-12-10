@@ -10,11 +10,11 @@ const assumptions: CalcAssumptions = {
   fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, groupbuyDiscountBps: 1500, styleMultiplier: 20000,
   handymanSingleSgdCents: 6000, handymanDoubleSgdCents: 10000, handymanBlindsSgdCents: 8000,
   seaFreightRmbCentsPerM3: 40000, airFreightRateBps: 6000, airFreightFloorRmbCents: 50000,
-  airFreightCapRmbCents: 140000, trackCostRmbCentsPerM: 2500,
+  airFreightCapRmbCents: 140000, meshAirFreightCapRmbCents: 400000, trackCostRmbCentsPerM: 2500,
 };
 const meshRule = (
   name: string,
-  doubleDrawSurchargeBps: number,
+  dynamicEnabled: boolean,
   singleDrawMaxCm: number | null,
   doubleDrawMaxCm: number | null,
   overLimitAction: "block" | "warn",
@@ -22,7 +22,9 @@ const meshRule = (
   allowsLShape: boolean,
 ): MeshPriceBook["rules"][string] => ({
   name,
-  doubleDrawSurchargeBps,
+  doubleDrawDynamicEnabled: dynamicEnabled,
+  doubleDrawMinSurchargeBps: 1000,
+  doubleDrawMarginStepBps: 100,
   singleDrawMaxCm,
   doubleDrawMaxCm,
   overLimitAction,
@@ -43,12 +45,13 @@ const data: QuickQuoteData = {
     colours: [{ id: "black", name: "Black", selectable: true }],
     book: {
       rules: {
-        air: meshRule("AirGuard", 0, 150, 300, "block", false, false),
-        max: meshRule("MaxGuard", 6000, 300, 600, "warn", true, true),
-        home: meshRule("HomeGuard", 6000, 300, 600, "block", true, true),
+        air: meshRule("AirGuard", false, 150, 300, "block", false, false),
+        max: meshRule("MaxGuard", true, 300, 600, "warn", true, true),
+        home: meshRule("HomeGuard", true, 300, 600, "block", true, true),
       },
       rates: { air: { costRmbCentsPerSqm: 17800, saleSgdCentsPerSqm: 20000, minimumOrderSgdCents: 55000 }, max: { costRmbCentsPerSqm: 37800, saleSgdCentsPerSqm: 30000, minimumOrderSgdCents: 65000 }, home: { costRmbCentsPerSqm: 23800, saleSgdCentsPerSqm: 24000, minimumOrderSgdCents: 60000 } },
       colours: { black: { costRmbCents: null, saleSgdCents: null } },
+      costBasis: { fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, handymanMeshSgdCents: 6000 },
       bands: [{ maxWidthCm: 380, singleSystem: "55", doubleSystem: "55" }, { maxWidthCm: 760, singleSystem: null, doubleSystem: "80" }],
       doubleSurcharges: { "55": { costRmbCents: 1000 } }, minimumAreas: { "air:55": 10000, "max:55": 20000, "home:55": 10000 } },
   },
@@ -78,11 +81,11 @@ describe("mesh and mixed worksheet quotes", () => {
     expect(two.meshInstallCount).toBe(2); expect(two.quote.automaticInstallSgdCents).toBe(12000);
   });
 
-  it("A14: prices HomeGuard 300×100 double at the configured uplift without a hardware warning", () => {
+  it("A14: prices HomeGuard 300×100 double at its dynamic surcharge without a hardware warning", () => {
     const result = quickQuote(input(meshWindow({ width: "300", height: "100", meshCategoryId: "home", meshDraw: "Double" })), data);
-    expect(result.items[0].subtotalCents).toBe(115200);
-    expect(result.items[0].meshSurchargeBps).toBe(6000);
-    expect(result.items[0].meshSurchargeCents).toBe(43200);
+    expect(result.items[0].subtotalCents).toBe(80000);
+    expect(result.items[0].meshSurchargeBps).toBeCloseTo((8000 / 72000) * 10000, 6);
+    expect(result.items[0].meshSurchargeCents).toBe(8000);
     expect(result.issues.some((issue) => issue.message === "Double-draw hardware has no cost configured.")).toBe(false);
     expect(result.complete).toBe(true);
   });

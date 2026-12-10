@@ -26,11 +26,13 @@ const WHITE = "col-white";
 
 const rule = (
   name: string,
-  doubleDrawSurchargeBps: number,
+  dynamicEnabled: boolean,
   overLimitAction: MeshCategoryDrawRules["overLimitAction"] = "block",
 ): MeshCategoryDrawRules => ({
   name,
-  doubleDrawSurchargeBps,
+  doubleDrawDynamicEnabled: dynamicEnabled,
+  doubleDrawMinSurchargeBps: 1000,
+  doubleDrawMarginStepBps: 100,
   singleDrawMaxCm: 300,
   doubleDrawMaxCm: 600,
   overLimitAction,
@@ -40,8 +42,8 @@ const rule = (
 
 const BOOK: MeshPriceBook = {
   rules: {
-    [HOME]: rule("HomeGuard", 6000),
-    [AIR]: { ...rule("AirGuard", 0), singleDrawMaxCm: 150, doubleDrawMaxCm: 300, allowsSlidingDoor: false, allowsLShape: false },
+    [HOME]: rule("HomeGuard", true),
+    [AIR]: { ...rule("AirGuard", false), singleDrawMaxCm: 150, doubleDrawMaxCm: 300, allowsSlidingDoor: false, allowsLShape: false },
   },
   rates: {
     [HOME]: { costRmbCentsPerSqm: 23800, saleSgdCentsPerSqm: 24000, minimumOrderSgdCents: 60000 },
@@ -49,6 +51,12 @@ const BOOK: MeshPriceBook = {
   },
   colours: {
     [WHITE]: { costRmbCents: 0, saleSgdCents: 0 },
+  },
+  costBasis: {
+    fxSgdToRmb: 53000,
+    gstBps: 900,
+    otherCostBps: 1000,
+    handymanMeshSgdCents: 6000,
   },
   bands: [
     { maxWidthCm: 380, singleSystem: "System 80", doubleSystem: "System 68" },
@@ -77,11 +85,12 @@ const ASSUMPTIONS: MeshCalcAssumptions = {
   airFreightRateBps: 6000,
   airFreightFloorRmbCents: 50000,
   airFreightCapRmbCents: 140000,
+  meshAirFreightCapRmbCents: 400000,
   trackCostRmbCentsPerM: 2500,
 };
 
 const clean = (html: string) => html.replace(/<!-- -->/g, "");
-const BADGE = "Surcharge +60% · S$432.00 included";
+const BADGE = "Surcharge +11.1% · S$80.00 included";
 
 function MeshPanelHarness() {
   const methods = useForm<MeshOrderEditInput>({
@@ -187,8 +196,8 @@ describe("mesh draw-rule display surfaces", () => {
           dimensions: "300 × 100 cm",
           measuredSqm: 3,
           billableSqm: 3,
-          surchargePct: 60,
-          surchargeCents: 43200,
+          surchargePct: 11.1,
+          surchargeCents: 8000,
           notices: ["Beyond MaxGuard's priced range — priced at the normal rate, confirm with the vendor."],
           vendorCostNote: true,
         }]}
@@ -224,10 +233,10 @@ describe("mesh draw-rule display surfaces", () => {
   it("renders the same surcharge amount on a pricing-calculator mesh row", () => {
     const { room, data, result } = calculatorFixture();
     expect(result.items[0]).toMatchObject({
-      subtotalCents: 115200,
-      meshSurchargeBps: 6000,
-      meshSurchargeCents: 43200,
+      subtotalCents: 80000,
+      meshSurchargeCents: 8000,
     });
+    expect(result.items[0].meshSurchargeBps).toBeCloseTo((8000 / 72000) * 10000, 6);
     const html = clean(renderToStaticMarkup(
       <RoomCard
         room={room}

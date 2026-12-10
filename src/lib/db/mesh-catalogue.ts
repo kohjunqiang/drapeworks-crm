@@ -25,7 +25,9 @@ export type MeshCategoryRow = {
   // unpriced, a null cost means its margin is unreliable.
   cost_rmb_cents_per_sqm: number | null;
   sale_sgd_cents_per_sqm: number | null;
-  double_draw_surcharge_bps: number;
+  double_draw_dynamic_enabled: boolean;
+  double_draw_min_surcharge_bps: number;
+  double_draw_margin_step_bps: number;
   single_draw_max_cm: number | null;
   double_draw_max_cm: number | null;
   over_limit_action: string;
@@ -164,7 +166,9 @@ export async function loadMeshDrawRules(
     .select([
       "id",
       "name",
-      "double_draw_surcharge_bps",
+      "double_draw_dynamic_enabled",
+      "double_draw_min_surcharge_bps",
+      "double_draw_margin_step_bps",
       "single_draw_max_cm",
       "double_draw_max_cm",
       "over_limit_action",
@@ -178,7 +182,9 @@ export async function loadMeshDrawRules(
       row.id,
       {
         name: row.name,
-        doubleDrawSurchargeBps: row.double_draw_surcharge_bps,
+        doubleDrawDynamicEnabled: row.double_draw_dynamic_enabled,
+        doubleDrawMinSurchargeBps: row.double_draw_min_surcharge_bps,
+        doubleDrawMarginStepBps: row.double_draw_margin_step_bps,
         singleDrawMaxCm: row.single_draw_max_cm,
         doubleDrawMaxCm: row.double_draw_max_cm,
         overLimitAction: meshOverLimitActionOf(row.over_limit_action),
@@ -214,7 +220,9 @@ export async function loadMeshCategories(): Promise<MeshCategoryRow[]> {
       "vendors.name as vendor_name",
       "mesh_categories.cost_rmb_cents_per_sqm as cost_rmb_cents_per_sqm",
       "mesh_categories.sale_sgd_cents_per_sqm as sale_sgd_cents_per_sqm",
-      "mesh_categories.double_draw_surcharge_bps as double_draw_surcharge_bps",
+      "mesh_categories.double_draw_dynamic_enabled as double_draw_dynamic_enabled",
+      "mesh_categories.double_draw_min_surcharge_bps as double_draw_min_surcharge_bps",
+      "mesh_categories.double_draw_margin_step_bps as double_draw_margin_step_bps",
       "mesh_categories.single_draw_max_cm as single_draw_max_cm",
       "mesh_categories.double_draw_max_cm as double_draw_max_cm",
       "mesh_categories.over_limit_action as over_limit_action",

@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { updateMeshCategoryDrawRules } from "@/lib/actions/mesh-catalogue";
 import type { MeshCategoryRow } from "@/lib/db/mesh-catalogue";
 import {
+  bpsToPercentagePoints,
   cmToMetres,
   meshCategoryDrawRulesSchema,
   type MeshCategoryDrawRulesInput,
@@ -69,10 +70,23 @@ function derivedRuleLine(single: string | undefined, double: string | undefined)
   return `Each leaf ≤ ${leaf} · even split up to ${even} · 2/3 + 1/3 split up to ${uneven}`;
 }
 
+function surchargeSummary(category: MeshCategoryRow): string {
+  if (!category.double_draw_dynamic_enabled) return "Off";
+  const minimum = bpsToPercentagePoints(category.double_draw_min_surcharge_bps);
+  const step = bpsToPercentagePoints(category.double_draw_margin_step_bps);
+  return `On · min ${minimum}% · +${step} pt${step === "1" ? "" : "s"}`;
+}
+
 function valuesFor(category: MeshCategoryRow): MeshCategoryDrawRulesInput {
   return {
     id: category.id,
-    double_draw_surcharge_pct: String(category.double_draw_surcharge_bps / 100),
+    double_draw_dynamic_enabled: category.double_draw_dynamic_enabled,
+    double_draw_min_surcharge_pct: bpsToPercentagePoints(
+      category.double_draw_min_surcharge_bps,
+    ),
+    double_draw_margin_step_pts: bpsToPercentagePoints(
+      category.double_draw_margin_step_bps,
+    ),
     single_draw_max_m: cmToMetres(category.single_draw_max_cm),
     double_draw_max_m: cmToMetres(category.double_draw_max_cm),
     over_limit_action: category.over_limit_action === "warn" ? "warn" : "block",
@@ -131,23 +145,62 @@ function DrawRulesDialog({
         </DialogHeader>
         <Form {...form}>
           <form onSubmit={onSubmit} className="space-y-4">
-            <FormField
-              name="double_draw_surcharge_pct"
-              control={form.control}
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>Double-draw surcharge (%)</FormLabel>
-                  <FormControl>
-                    <Input inputMode="numeric" placeholder="0" {...field} />
-                  </FormControl>
-                  <p className="text-xs text-slate-500">
-                    Added to the customer price of a double draw. Vendor cost is
-                    not affected.
-                  </p>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
+            <div className="space-y-3 rounded border border-slate-200 p-3">
+              <FormField
+                name="double_draw_dynamic_enabled"
+                control={form.control}
+                render={({ field }) => (
+                  <FormItem>
+                    <label className="flex min-h-11 items-center gap-2 text-sm font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        className={CHECKBOX}
+                        checked={field.value}
+                        onChange={(event) => field.onChange(event.target.checked)}
+                      />
+                      Double-draw surcharge
+                    </label>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <FormField
+                  name="double_draw_min_surcharge_pct"
+                  control={form.control}
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Minimum %</FormLabel>
+                      <FormControl>
+                        <Input inputMode="decimal" placeholder="10" {...field} />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  name="double_draw_margin_step_pts"
+                  control={form.control}
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>Margin step (pts)</FormLabel>
+                      <FormControl>
+                        <Input inputMode="decimal" placeholder="1" {...field} />
+                      </FormControl>
+                      <p className="text-xs text-slate-500">
+                        Extra margin a double draw must earn over a single. 1 pt is standard; each extra point raises small-window prices.
+                      </p>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+              <p className="text-xs text-slate-500">
+                Per-window customer charge for a double draw. It is at least the
+                minimum and rises when the supplier&rsquo;s doubled minimum area would
+                otherwise cost the extra margin. Vendor cost is not affected.
+              </p>
+            </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <FormField
@@ -302,7 +355,7 @@ export function MeshDrawRulesTable({
     <>
       <CatalogueSection
         title="Draw rules"
-        description="What each category allows and the extra charged for double draw. Each leaf of a double draw is capped at the single-draw max."
+        description="What each category allows and the dynamic per-window surcharge for double draw. Each leaf of a double draw is capped at the single-draw max."
         isEmpty={categories.length === 0}
         emptyMessage="No categories yet. Add a category above before setting draw rules."
       >
@@ -310,7 +363,7 @@ export function MeshDrawRulesTable({
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
             <tr>
               <th className="px-4 py-3 text-left font-medium">Category</th>
-              <th className="px-4 py-3 text-right font-medium">Double surcharge (%)</th>
+              <th className="px-4 py-3 text-left font-medium">Double-draw surcharge</th>
               <th className="px-4 py-3 text-right font-medium">Single max (m)</th>
               <th className="px-4 py-3 text-right font-medium">Double max (m)</th>
               <th className="px-4 py-3 text-left font-medium">Over the limit</th>
@@ -333,8 +386,8 @@ export function MeshDrawRulesTable({
                   <td className={`px-4 py-3 font-medium ${inactive ? "text-slate-400" : "text-slate-900"}`}>
                     {category.name}
                   </td>
-                  <td className="px-4 py-3 text-right tabular-nums">
-                    {category.double_draw_surcharge_bps / 100}%
+                  <td className="px-4 py-3 tabular-nums">
+                    {surchargeSummary(category)}
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums">
                     {cmToMetres(category.single_draw_max_cm) || "—"}

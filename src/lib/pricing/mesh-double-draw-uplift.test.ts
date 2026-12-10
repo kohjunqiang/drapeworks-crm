@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   computeMeshQuote,
+  meshDoubleDrawSurcharge,
   minimumKey,
   panelQuote,
+  type MeshCalcAssumptions,
   type MeshPanel,
   type MeshPriceBook,
 } from "./mesh-calculator";
@@ -12,7 +14,7 @@ const MAX = "cat-maxguard";
 const AIR = "cat-airguard";
 const WHITE = "col-white";
 
-const ASSUMPTIONS = {
+const ASSUMPTIONS: MeshCalcAssumptions = {
   fxSgdToRmb: 53000,
   gstBps: 900,
   otherCostBps: 1000,
@@ -26,6 +28,7 @@ const ASSUMPTIONS = {
   airFreightRateBps: 6000,
   airFreightFloorRmbCents: 50000,
   airFreightCapRmbCents: 140000,
+  meshAirFreightCapRmbCents: 400000,
   trackCostRmbCentsPerM: 2500,
 };
 
@@ -44,10 +47,12 @@ function meshMinimums(): Record<string, number> {
 
 const rulesFor = (
   name: string,
-  doubleDrawSurchargeBps: number,
+  dynamicEnabled: boolean,
 ): MeshPriceBook["rules"][string] => ({
   name,
-  doubleDrawSurchargeBps,
+  doubleDrawDynamicEnabled: dynamicEnabled,
+  doubleDrawMinSurchargeBps: 1000,
+  doubleDrawMarginStepBps: 100,
   singleDrawMaxCm: null,
   doubleDrawMaxCm: null,
   overLimitAction: "block",
@@ -58,9 +63,9 @@ const rulesFor = (
 function liveBook(overrides: Partial<MeshPriceBook> = {}): MeshPriceBook {
   return {
     rules: {
-      [HOME]: rulesFor("HomeGuard", 6000),
-      [MAX]: rulesFor("MaxGuard", 6000),
-      [AIR]: rulesFor("AirGuard", 0),
+      [HOME]: rulesFor("HomeGuard", true),
+      [MAX]: rulesFor("MaxGuard", true),
+      [AIR]: rulesFor("AirGuard", false),
     },
     rates: {
       [HOME]: {
@@ -82,13 +87,19 @@ function liveBook(overrides: Partial<MeshPriceBook> = {}): MeshPriceBook {
     colours: {
       [WHITE]: { costRmbCents: 0, saleSgdCents: 0 },
     },
+    costBasis: {
+      fxSgdToRmb: ASSUMPTIONS.fxSgdToRmb,
+      gstBps: ASSUMPTIONS.gstBps,
+      otherCostBps: ASSUMPTIONS.otherCostBps,
+      handymanMeshSgdCents: ASSUMPTIONS.handymanMeshSgdCents,
+    },
     bands: [
       { maxWidthCm: 150, singleSystem: "System 55", doubleSystem: "System 55" },
       { maxWidthCm: 250, singleSystem: "System 68", doubleSystem: "System 55" },
       { maxWidthCm: 300, singleSystem: "System 80", doubleSystem: "System 55" },
-      { maxWidthCm: 400, singleSystem: "System 80", doubleSystem: "System 68" },
-      { maxWidthCm: 500, singleSystem: "System 80", doubleSystem: "System 80" },
-      { maxWidthCm: 760, singleSystem: "System 80", doubleSystem: null },
+      { maxWidthCm: 380, singleSystem: "System 80", doubleSystem: "System 68" },
+      { maxWidthCm: 500, singleSystem: null, doubleSystem: "System 68" },
+      { maxWidthCm: 760, singleSystem: null, doubleSystem: "System 80" },
     ],
     doubleSurcharges: {},
     ...overrides,
@@ -105,7 +116,7 @@ function livePanel(
   return { categoryId, colourId: WHITE, widthCm, heightCm, draw };
 }
 
-describe("mesh double-draw uplift acceptance scenarios", () => {
+describe("mesh double-draw pricing composition", () => {
   it("A1: HomeGuard 300×100 single is measured-area sale and unfloored vendor cost", () => {
     expect(panelQuote(livePanel(HOME, 300, 100, "Single Left"), liveBook())).toEqual({
       saleSgdCents: 72000,
@@ -113,44 +124,46 @@ describe("mesh double-draw uplift acceptance scenarios", () => {
     });
   });
 
-  it("A2: HomeGuard 300×100 double gets the 60% uplift", () => {
-    expect(panelQuote(livePanel(HOME, 300, 100), liveBook())).toEqual({
-      saleSgdCents: 115200,
+  it("A2: HomeGuard 300×100 double adds the dynamic surcharge without changing vendor cost", () => {
+    const p = livePanel(HOME, 300, 100);
+    expect(meshDoubleDrawSurcharge(p, liveBook()).surchargeCents).toBe(8000);
+    expect(panelQuote(p, liveBook())).toEqual({
+      saleSgdCents: 80000,
       costRmbCents: 71400,
     });
   });
 
   it("A3: MaxGuard 300×100 double keeps vendor cost at the System 55 floor", () => {
     expect(panelQuote(livePanel(MAX, 300, 100), liveBook())).toEqual({
-      saleSgdCents: 144000,
+      saleSgdCents: 118000,
       costRmbCents: 151200,
     });
   });
 
   it("A4: MaxGuard 140×120 double rounds customer area while vendor cost stays floored", () => {
     expect(panelQuote(livePanel(MAX, 140, 120), liveBook())).toEqual({
-      saleSgdCents: 81600,
+      saleSgdCents: 91000,
       costRmbCents: 151200,
     });
   });
 
-  it("A5: AirGuard is unflagged, so a double gets no uplift", () => {
+  it("A5: AirGuard is disabled, so a double gets no surcharge", () => {
     expect(panelQuote(livePanel(AIR, 300, 100), liveBook())).toEqual({
       saleSgdCents: 60000,
       costRmbCents: 53400,
     });
   });
 
-  it("A6: HomeGuard 180×120 double rounds 2.16 m² up to 2.2 m² before uplift", () => {
+  it("A6: HomeGuard 180×120 double rounds 2.16 m² up to 2.2 m² before the surcharge", () => {
     expect(panelQuote(livePanel(HOME, 180, 120), liveBook())).toEqual({
-      saleSgdCents: 84480,
+      saleSgdCents: 58800,
       costRmbCents: 52360,
     });
   });
 
-  it("A7: zero category surcharge makes a double price exactly like the area-only single charge", () => {
+  it("A7: disabling the category makes a double price exactly like the area-only single charge", () => {
     const book = liveBook();
-    book.rules[HOME] = { ...book.rules[HOME], doubleDrawSurchargeBps: 0 };
+    book.rules[HOME] = { ...book.rules[HOME], doubleDrawDynamicEnabled: false };
     expect(panelQuote(livePanel(HOME, 300, 100), book).saleSgdCents).toBe(72000);
     expect(panelQuote(livePanel(HOME, 300, 100), book).saleSgdCents).toBe(
       panelQuote(livePanel(HOME, 300, 100, "Single Left"), book).saleSgdCents,
@@ -163,19 +176,21 @@ describe("mesh double-draw uplift acceptance scenarios", () => {
       doubleSurcharges: { "system 55": legacySurcharge },
     });
     expect(panelQuote(livePanel(HOME, 300, 100), book)).toEqual({
-      saleSgdCents: 115200,
+      saleSgdCents: 80000,
       costRmbCents: 72600,
     });
   });
 
-  it("A9: colour sale surcharge is added flat after the uplift, never uplifted", () => {
+  it("A9: colour sale surcharge is added flat after the dynamic surcharge, never included in it", () => {
     const book = liveBook({
       colours: {
         [WHITE]: { costRmbCents: 800, saleSgdCents: 1000 },
       },
     });
-    expect(panelQuote(livePanel(HOME, 300, 100), book)).toEqual({
-      saleSgdCents: 116200,
+    const p = livePanel(HOME, 300, 100);
+    expect(meshDoubleDrawSurcharge(p, book).surchargeCents).toBe(8000);
+    expect(panelQuote(p, book)).toEqual({
+      saleSgdCents: 81000,
       costRmbCents: 72200,
     });
   });
@@ -187,7 +202,7 @@ describe("mesh double-draw uplift acceptance scenarios", () => {
         liveBook(),
       ),
     ).toEqual({
-      saleSgdCents: 115200,
+      saleSgdCents: 80000,
       costRmbCents: 69020,
     });
   });
@@ -199,7 +214,7 @@ describe("mesh double-draw uplift acceptance scenarios", () => {
     });
   });
 
-  it("single draws are never uplifted, even when the category flag is on", () => {
+  it("single draws are never surcharged, even when the category is enabled", () => {
     expect(
       panelQuote(livePanel(HOME, 300, 100, "Single Right"), liveBook()).saleSgdCents,
     ).toBe(72000);
@@ -212,8 +227,8 @@ describe("mesh double-draw uplift acceptance scenarios", () => {
       ASSUMPTIONS,
       "sea",
     );
-    expect(quote.saleSgdCents).toBe(115200);
-    expect(quote.discountedSaleSgdCents).toBe(115200);
+    expect(quote.saleSgdCents).toBe(80000);
+    expect(quote.discountedSaleSgdCents).toBe(80000);
     expect(quote.automaticInstallSgdCents).toBe(6000);
   });
 });

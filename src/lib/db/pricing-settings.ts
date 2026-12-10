@@ -27,6 +27,7 @@ export async function loadAssumptions(): Promise<AssumptionsRow | null> {
     air_freight_rate_bps: r.air_freight_rate_bps,
     air_freight_floor_rmb_cents: r.air_freight_floor_rmb_cents,
     air_freight_cap_rmb_cents: r.air_freight_cap_rmb_cents,
+    mesh_air_freight_cap_rmb_cents: r.mesh_air_freight_cap_rmb_cents,
     min_margin_bps: r.min_margin_bps,
     min_margin_carousell_bps: r.min_margin_carousell_bps,
     track_cost_rmb_cents_per_m: r.track_cost_rmb_cents_per_m,

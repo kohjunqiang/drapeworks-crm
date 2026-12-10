@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  bpsToPercentagePoints,
   meshCategoryDrawRulesSchema,
   meshCategorySchema,
   meshColourSchema,
+  percentagePointsToBps,
 } from "./mesh-catalogue";
 
 const UUID = "11111111-1111-4111-8111-111111111111";
@@ -67,7 +69,9 @@ describe("meshCategorySchema", () => {
 describe("meshCategoryDrawRulesSchema", () => {
   const drawRules = (over: Record<string, unknown> = {}) => ({
     id: UUID,
-    double_draw_surcharge_pct: "60",
+    double_draw_dynamic_enabled: true,
+    double_draw_min_surcharge_pct: "10",
+    double_draw_margin_step_pts: "1",
     single_draw_max_m: "3",
     double_draw_max_m: "6",
     over_limit_action: "block",
@@ -95,12 +99,47 @@ describe("meshCategoryDrawRulesSchema", () => {
     }
   });
 
-  it("rejects a fractional surcharge percentage", () => {
+  it("accepts hundredths of a percent or margin point and rejects a third decimal", () => {
     expect(
       meshCategoryDrawRulesSchema.safeParse(
-        drawRules({ double_draw_surcharge_pct: "60.5" }),
+        drawRules({
+          double_draw_min_surcharge_pct: "10.01",
+          double_draw_margin_step_pts: "1.25",
+        }),
+      ).success,
+    ).toBe(true);
+    expect(
+      meshCategoryDrawRulesSchema.safeParse(
+        drawRules({ double_draw_min_surcharge_pct: "10.015" }),
       ).success,
     ).toBe(false);
+  });
+
+  it("rejects surcharge settings outside their configured bounds", () => {
+    expect(
+      meshCategoryDrawRulesSchema.safeParse(
+        drawRules({ double_draw_min_surcharge_pct: "1000.01" }),
+      ).success,
+    ).toBe(false);
+    expect(
+      meshCategoryDrawRulesSchema.safeParse(
+        drawRules({ double_draw_margin_step_pts: "10" }),
+      ).success,
+    ).toBe(true);
+    expect(
+      meshCategoryDrawRulesSchema.safeParse(
+        drawRules({ double_draw_margin_step_pts: "10.01" }),
+      ).success,
+    ).toBe(false);
+  });
+
+  it("converts display percent and margin points to exact basis points and back", () => {
+    expect(percentagePointsToBps("10")).toBe(1000);
+    expect(percentagePointsToBps("10.01")).toBe(1001);
+    expect(percentagePointsToBps("1.25")).toBe(125);
+    expect(bpsToPercentagePoints(1000)).toBe("10");
+    expect(bpsToPercentagePoints(1001)).toBe("10.01");
+    expect(bpsToPercentagePoints(125)).toBe("1.25");
   });
 });
 

@@ -64,6 +64,7 @@ function assumptionsRowToCalc(r: {
   air_freight_rate_bps: number;
   air_freight_floor_rmb_cents: number;
   air_freight_cap_rmb_cents: number;
+  mesh_air_freight_cap_rmb_cents: number;
   track_cost_rmb_cents_per_m: number;
 }): MeshCalcAssumptions {
   return {
@@ -80,6 +81,7 @@ function assumptionsRowToCalc(r: {
     airFreightRateBps: r.air_freight_rate_bps,
     airFreightFloorRmbCents: r.air_freight_floor_rmb_cents,
     airFreightCapRmbCents: r.air_freight_cap_rmb_cents,
+    meshAirFreightCapRmbCents: r.mesh_air_freight_cap_rmb_cents,
     trackCostRmbCentsPerM: r.track_cost_rmb_cents_per_m,
   };
 }
@@ -153,7 +155,7 @@ const uniq = (xs: string[]): string[] => [...new Set(xs)];
 // Neither query filters on is_active: an archived category or colour must keep
 // resolving to the rate an existing order was quoted at (§9).
 export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
-  const [categoryRows, colourRows, bandRows, systemRows, minimumRows] =
+  const [categoryRows, colourRows, bandRows, systemRows, minimumRows, costBasisRow] =
     await Promise.all([
     db
       .selectFrom("mesh_categories")
@@ -162,7 +164,9 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
         "name",
         "cost_rmb_cents_per_sqm",
         "sale_sgd_cents_per_sqm",
-        "double_draw_surcharge_bps",
+        "double_draw_dynamic_enabled",
+        "double_draw_min_surcharge_bps",
+        "double_draw_margin_step_bps",
         "single_draw_max_cm",
         "double_draw_max_cm",
         "over_limit_action",
@@ -199,7 +203,19 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
         "mesh_minimum_areas.min_area_cm2_per_leaf as min_area_cm2_per_leaf",
       ])
       .execute(),
+    db
+      .selectFrom("pricing_assumptions")
+      .select([
+        "fx_sgd_to_rmb",
+        "gst_bps",
+        "other_cost_bps",
+        "handyman_mesh_sgd_cents",
+      ])
+      .where("singleton", "=", true)
+      .executeTakeFirst(),
   ]);
+
+  if (!costBasisRow) throw new Error("pricing_assumptions singleton row missing");
 
   const rates: MeshPriceBook["rates"] = {};
   const rules: MeshDrawRulesByCategory = {};
@@ -211,7 +227,9 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
     };
     rules[r.id] = {
       name: r.name,
-      doubleDrawSurchargeBps: r.double_draw_surcharge_bps,
+      doubleDrawDynamicEnabled: r.double_draw_dynamic_enabled,
+      doubleDrawMinSurchargeBps: r.double_draw_min_surcharge_bps,
+      doubleDrawMarginStepBps: r.double_draw_margin_step_bps,
       singleDrawMaxCm: r.single_draw_max_cm,
       doubleDrawMaxCm: r.double_draw_max_cm,
       overLimitAction: meshOverLimitActionOf(r.over_limit_action),
@@ -245,6 +263,12 @@ export async function loadMeshPriceBook(): Promise<MeshPriceBook> {
     rates,
     colours,
     rules,
+    costBasis: {
+      fxSgdToRmb: costBasisRow.fx_sgd_to_rmb,
+      gstBps: costBasisRow.gst_bps,
+      otherCostBps: costBasisRow.other_cost_bps,
+      handymanMeshSgdCents: costBasisRow.handyman_mesh_sgd_cents,
+    },
     minimumAreas,
     bands: bandRows.map((b) => ({
       maxWidthCm: b.max_width_cm,

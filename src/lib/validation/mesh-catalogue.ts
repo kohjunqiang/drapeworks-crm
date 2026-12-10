@@ -56,15 +56,21 @@ const maxWidthMetresField = z
   ])
   .optional();
 
+// Dynamic-surcharge percentages and margin points are entered in display units
+// and stored in basis points. Two decimal places are exact at that scale
+// (0.01 = 1 bp).
+const percentagePointsField = (maximum: number, label: string) =>
+  z
+    .string()
+    .regex(/^\d+(\.\d{1,2})?$/, `Enter a valid ${label} with up to 2 decimals`)
+    .refine((v) => Number(v) <= maximum, `Must be between 0 and ${maximum}`);
+
 export const meshCategoryDrawRulesSchema = z
   .object({
     id: z.string().uuid(),
-    // Entered as a percent and stored in basis points. Integer input keeps
-    // 60.5% out of a column whose pricing expression expects whole bps.
-    double_draw_surcharge_pct: z
-      .string()
-      .regex(/^\d+$/, "Enter a whole-number percentage")
-      .refine((v) => Number(v) <= 1000, "Must be between 0 and 1000"),
+    double_draw_dynamic_enabled: z.boolean(),
+    double_draw_min_surcharge_pct: percentagePointsField(1000, "percentage"),
+    double_draw_margin_step_pts: percentagePointsField(10, "margin step"),
     single_draw_max_m: maxWidthMetresField,
     double_draw_max_m: maxWidthMetresField,
     over_limit_action: z.enum(["block", "warn"]),
@@ -91,6 +97,17 @@ export function metresToCm(v: string | undefined): number | null {
 /** Integer centimetres → metres for the edit form. */
 export function cmToMetres(v: number | null): string {
   if (v == null) return "";
+  return String(Number((v / 100).toFixed(2)));
+}
+
+/** Percent or margin-point input → exact integer basis points. "10.01" → 1001. */
+export function percentagePointsToBps(v: string): number {
+  const [whole, fraction = ""] = v.split(".");
+  return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+}
+
+/** Integer basis points → percent/margin-point input. 1001 → "10.01". */
+export function bpsToPercentagePoints(v: number): string {
   return String(Number((v / 100).toFixed(2)));
 }
 
@@ -128,8 +145,8 @@ export const meshSystemSchema = z.object({
   // Clearance taken off the track when the opening is inset horizontally.
   inset_deduction_cm: mmField,
   // Flat per-panel vendor charge for a double draw — one extra roller-and-handle
-  // set, not scaled by area. Blank = no vendor charge. The customer-side uplift
-  // lives on pricing settings and the category flag instead.
+  // set, not scaled by area. Blank = no vendor charge. The customer-side dynamic
+  // surcharge lives in the category draw rules instead.
   double_cost_rmb: priceField,
 });
 

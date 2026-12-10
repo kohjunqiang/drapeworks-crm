@@ -29,6 +29,7 @@ const ASSUMPTIONS: MeshCalcAssumptions = {
   airFreightRateBps: 6000, // 60%
   airFreightFloorRmbCents: 50000, // ¥500
   airFreightCapRmbCents: 140000,
+  meshAirFreightCapRmbCents: 400000,
   trackCostRmbCentsPerM: 2500, // ¥1400
 };
 
@@ -40,10 +41,12 @@ const BRONZE = "col-bronze";
 
 const categoryRules = (
   name: string,
-  doubleDrawSurchargeBps: number,
+  dynamicEnabled = false,
 ): MeshPriceBook["rules"][string] => ({
   name,
-  doubleDrawSurchargeBps,
+  doubleDrawDynamicEnabled: dynamicEnabled,
+  doubleDrawMinSurchargeBps: 1000,
+  doubleDrawMarginStepBps: 100,
   singleDrawMaxCm: null,
   doubleDrawMaxCm: null,
   overLimitAction: "block",
@@ -53,9 +56,15 @@ const categoryRules = (
 
 const BOOK: MeshPriceBook = {
   rules: {
-    [AIR]: categoryRules("AirGuard", 0),
-    [MAX]: categoryRules("MaxGuard", 6000),
-    [UNPRICED]: categoryRules("Unpriced", 0),
+    [AIR]: categoryRules("AirGuard"),
+    [MAX]: categoryRules("MaxGuard"),
+    [UNPRICED]: categoryRules("Unpriced"),
+  },
+  costBasis: {
+    fxSgdToRmb: ASSUMPTIONS.fxSgdToRmb,
+    gstBps: ASSUMPTIONS.gstBps,
+    otherCostBps: ASSUMPTIONS.otherCostBps,
+    handymanMeshSgdCents: ASSUMPTIONS.handymanMeshSgdCents,
   },
   rates: {
     [AIR]: {

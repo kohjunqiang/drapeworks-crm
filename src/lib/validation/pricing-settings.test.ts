@@ -22,6 +22,7 @@ const EXCEL_ROW: AssumptionsRow = {
   air_freight_rate_bps: 6000,
   air_freight_floor_rmb_cents: 50000,
   air_freight_cap_rmb_cents: 140000,
+  mesh_air_freight_cap_rmb_cents: 400000,
   min_margin_bps: 3500,
   min_margin_carousell_bps: 3000,
   track_cost_rmb_cents_per_m: 2500,
@@ -43,6 +44,7 @@ describe("assumptions conversion", () => {
     expect(h.airFreightRatePct).toBe(60);
     expect(h.airFreightFloorRmb).toBe(500);
     expect(h.airFreightCapRmb).toBe(1400);
+    expect(h.meshAirFreightCapRmb).toBe(4000);
     expect(h.minMarginPct).toBe(35);
     expect(h.minMarginCarousellPct).toBe(30);
   });
@@ -67,6 +69,7 @@ describe("assumptions conversion", () => {
       airFreightRatePct: "60",
       airFreightFloorRmb: "500",
       airFreightCapRmb: "1400",
+      meshAirFreightCapRmb: "4000",
       minMarginPct: "35",
       minMarginCarousellPct: "30",
       trackCostRmb: "25",
@@ -93,6 +96,63 @@ describe("assumptions conversion", () => {
         minMarginCarousellPct: 30,
       }),
     ).toThrow();
+  });
+
+  it("rejects a mesh air-freight cap below the order-level floor", () => {
+    const result = assumptionsSchema.safeParse({
+      fx: 5.3,
+      gstPct: 9,
+      otherCostPct: 10,
+      groupbuyDiscountPct: 15,
+      styleMultiplier: 2,
+      handymanSingleSgd: 60,
+      handymanDoubleSgd: 100,
+      handymanBlindsSgd: 80,
+      handymanMeshSgd: 45,
+      seaFreightRmb: 400,
+      airFreightRatePct: 60,
+      airFreightFloorRmb: 500,
+      airFreightCapRmb: 1400,
+      meshAirFreightCapRmb: 499.99,
+      minMarginPct: 35,
+      minMarginCarousellPct: 30,
+      trackCostRmb: 25,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0].message).toBe(
+        "Mesh air freight max must be at least the air freight min.",
+      );
+    }
+  });
+
+  it("rejects a curtain air-freight cap below the order-level floor", () => {
+    const result = assumptionsSchema.safeParse({
+      fx: 5.3,
+      gstPct: 9,
+      otherCostPct: 10,
+      groupbuyDiscountPct: 15,
+      styleMultiplier: 2,
+      handymanSingleSgd: 60,
+      handymanDoubleSgd: 100,
+      handymanBlindsSgd: 80,
+      handymanMeshSgd: 45,
+      seaFreightRmb: 400,
+      airFreightRatePct: 60,
+      airFreightFloorRmb: 500,
+      airFreightCapRmb: 499.99,
+      meshAirFreightCapRmb: 4000,
+      minMarginPct: 35,
+      minMarginCarousellPct: 30,
+      trackCostRmb: 25,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0].message).toBe(
+        "Air freight max must be at least the air freight min.",
+      );
+      expect(result.error.issues[0].path).toEqual(["airFreightCapRmb"]);
+    }
   });
 });
 

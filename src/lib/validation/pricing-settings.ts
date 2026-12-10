@@ -18,12 +18,19 @@ export const assumptionsSchema = z.object({
   airFreightRatePct: z.coerce.number().min(0).max(100),
   airFreightFloorRmb: z.coerce.number().min(0).max(10_000_000),
   airFreightCapRmb: z.coerce.number().min(0).max(10_000_000),
+  meshAirFreightCapRmb: z.coerce.number().min(0).max(10_000_000),
   minMarginPct: z.coerce.number().min(0).max(100),
   minMarginCarousellPct: z.coerce.number().min(0).max(100),
   // The rail, per metre of the window's measured width. One rate: a double
   // rail is two runs of the same rail, so it bills twice the width. It has no
   // sale price — we never bill it — which is why it is here and not an add-on.
   trackCostRmb: z.coerce.number().min(0).max(10_000_000),
+}).refine((v) => v.meshAirFreightCapRmb >= v.airFreightFloorRmb, {
+  message: "Mesh air freight max must be at least the air freight min.",
+  path: ["meshAirFreightCapRmb"],
+}).refine((v) => v.airFreightCapRmb >= v.airFreightFloorRmb, {
+  message: "Air freight max must be at least the air freight min.",
+  path: ["airFreightCapRmb"],
 });
 
 export type AssumptionsInput = z.infer<typeof assumptionsSchema>;
@@ -43,6 +50,7 @@ export type AssumptionsRow = {
   air_freight_rate_bps: number;
   air_freight_floor_rmb_cents: number;
   air_freight_cap_rmb_cents: number;
+  mesh_air_freight_cap_rmb_cents: number;
   min_margin_bps: number;
   min_margin_carousell_bps: number;
   track_cost_rmb_cents_per_m: number;
@@ -67,6 +75,7 @@ export function assumptionsToStorage(h: AssumptionsInput): AssumptionsRow {
     air_freight_rate_bps: pct(h.airFreightRatePct),
     air_freight_floor_rmb_cents: cents(h.airFreightFloorRmb),
     air_freight_cap_rmb_cents: cents(h.airFreightCapRmb),
+    mesh_air_freight_cap_rmb_cents: cents(h.meshAirFreightCapRmb),
     min_margin_bps: pct(h.minMarginPct),
     min_margin_carousell_bps: pct(h.minMarginCarousellPct),
     track_cost_rmb_cents_per_m: cents(h.trackCostRmb),
@@ -88,6 +97,7 @@ export function assumptionsFromStorage(r: AssumptionsRow): AssumptionsInput {
     airFreightRatePct: r.air_freight_rate_bps / 100,
     airFreightFloorRmb: r.air_freight_floor_rmb_cents / 100,
     airFreightCapRmb: r.air_freight_cap_rmb_cents / 100,
+    meshAirFreightCapRmb: r.mesh_air_freight_cap_rmb_cents / 100,
     minMarginPct: r.min_margin_bps / 100,
     minMarginCarousellPct: r.min_margin_carousell_bps / 100,
     trackCostRmb: r.track_cost_rmb_cents_per_m / 100,

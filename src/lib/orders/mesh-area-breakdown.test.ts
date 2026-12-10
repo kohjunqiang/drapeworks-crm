@@ -17,10 +17,12 @@ const rule = (
   overLimitAction: MeshCategoryDrawRules["overLimitAction"],
   singleDrawMaxCm: number | null,
   doubleDrawMaxCm: number | null,
-  doubleDrawSurchargeBps: number,
+  dynamicEnabled: boolean,
 ): MeshCategoryDrawRules => ({
   name,
-  doubleDrawSurchargeBps,
+  doubleDrawDynamicEnabled: dynamicEnabled,
+  doubleDrawMinSurchargeBps: 1000,
+  doubleDrawMarginStepBps: 100,
   singleDrawMaxCm,
   doubleDrawMaxCm,
   overLimitAction,
@@ -30,9 +32,9 @@ const rule = (
 
 const BOOK: MeshPriceBook = {
   rules: {
-    [AIR]: { ...rule("AirGuard", "block", 150, 300, 0), allowsSlidingDoor: false, allowsLShape: false },
-    [HOME]: rule("HomeGuard", "block", 300, 600, 6000),
-    [MAX]: rule("MaxGuard", "warn", 300, 600, 6000),
+    [AIR]: { ...rule("AirGuard", "block", 150, 300, false), allowsSlidingDoor: false, allowsLShape: false },
+    [HOME]: rule("HomeGuard", "block", 300, 600, true),
+    [MAX]: rule("MaxGuard", "warn", 300, 600, true),
   },
   rates: {
     [AIR]: { costRmbCentsPerSqm: 17800, saleSgdCentsPerSqm: 20000, minimumOrderSgdCents: 55000 },
@@ -41,6 +43,12 @@ const BOOK: MeshPriceBook = {
   },
   colours: {
     [WHITE]: { costRmbCents: 0, saleSgdCents: 0 },
+  },
+  costBasis: {
+    fxSgdToRmb: 52500,
+    gstBps: 900,
+    otherCostBps: 1000,
+    handymanMeshSgdCents: 6000,
   },
   bands: [
     { maxWidthCm: 380, singleSystem: "System 80", doubleSystem: "System 68" },
@@ -73,17 +81,16 @@ const breakdown = (rows: MeshAreaBreakdownPanel[]) =>
   buildMeshAreaBreakdown(rows, BOOK, labels);
 
 describe("buildMeshAreaBreakdown", () => {
-  it("carries the exact category surcharge amount shown by the order-page badge", () => {
-    expect(breakdown([panel({})])).toEqual([
-      expect.objectContaining({
-        label: "Balcony · Panel 1",
-        dimensions: "300 × 100 cm",
-        measuredSqm: 3,
-        billableSqm: 3,
-        surchargePct: 60,
-        surchargeCents: 43200,
-      }),
-    ]);
+  it("carries the exact dynamic surcharge amount and effective percent shown by the order-page badge", () => {
+    const [item] = breakdown([panel({})]);
+    expect(item).toMatchObject({
+      label: "Balcony · Panel 1",
+      dimensions: "300 × 100 cm",
+      measuredSqm: 3,
+      billableSqm: 3,
+      surchargeCents: 8000,
+    });
+    expect(item.surchargePct).toBeCloseTo((8000 / 72000) * 100, 6);
   });
 
   it("carries no surcharge badge data for a zero-surcharge category or a single draw", () => {

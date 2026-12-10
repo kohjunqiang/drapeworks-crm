@@ -14,8 +14,12 @@ export type MeshOverLimitAction = "block" | "warn";
 export type MeshCategoryDrawRules = {
   /** Catalogue name, verbatim — messages are read on site beside that name. */
   name: string;
-  /** Customer-sale uplift for a double draw, in basis points. */
-  doubleDrawSurchargeBps: number;
+  /** Whether a double draw gets the dynamic per-window customer surcharge. */
+  doubleDrawDynamicEnabled: boolean;
+  /** Floor for the dynamic double-draw surcharge, in basis points. */
+  doubleDrawMinSurchargeBps: number;
+  /** Margin improvement the dynamic surcharge must protect, in basis points. */
+  doubleDrawMarginStepBps: number;
   /** Null = no width limit. */
   singleDrawMaxCm: number | null;
   doubleDrawMaxCm: number | null;

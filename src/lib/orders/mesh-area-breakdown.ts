@@ -3,8 +3,7 @@ import {
 } from "./mesh-draw-rules";
 import { meshPanelIssues } from "./mesh-system";
 import {
-  doubleDrawUpliftBps,
-  meshDoubleDrawSurchargeCents,
+  meshDoubleDrawSurcharge,
   panelSaleArea,
   type MeshPanel,
   type MeshPriceBook,
@@ -58,7 +57,7 @@ export function buildMeshAreaBreakdown(
     if (!area || panel.width_cm == null || panel.height_cm == null) {
       return [];
     }
-    const upliftBps = doubleDrawUpliftBps(calculatorPanel, meshBook);
+    const surcharge = meshDoubleDrawSurcharge(calculatorPanel, meshBook);
     const issues = meshPanelIssues(
       [{
         panels: [{
@@ -81,8 +80,9 @@ export function buildMeshAreaBreakdown(
       // Customer area: measured, rounded up per panel to 0.1 m². The vendor
       // minimum stays on the cost side and is not shown here.
       billableSqm: area.billedCm2 / 10_000,
-      surchargePct: upliftBps > 0 ? upliftBps / 100 : null,
-      surchargeCents: meshDoubleDrawSurchargeCents(calculatorPanel, meshBook),
+      surchargePct:
+        surcharge.surchargeCents > 0 ? surcharge.effectiveBps / 100 : null,
+      surchargeCents: surcharge.surchargeCents,
       notices: issues.map((issue) => issue.message),
       vendorCostNote: issues.some(
         (issue) => issue.code === "system-vendor-decides",

@@ -15,7 +15,9 @@ const BANDS: MeshSystemBand[] = [
 const RULES: Record<string, MeshCategoryDrawRules> = {
   max: {
     name: "MaxGuard",
-    doubleDrawSurchargeBps: 6000,
+    doubleDrawDynamicEnabled: true,
+    doubleDrawMinSurchargeBps: 1000,
+    doubleDrawMarginStepBps: 100,
     singleDrawMaxCm: 300,
     doubleDrawMaxCm: 600,
     overLimitAction: "warn",

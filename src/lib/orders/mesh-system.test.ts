@@ -147,7 +147,9 @@ describe("resolveMeshSystem — vendor-decides", () => {
         {
           max: {
             name: "MaxGuard",
-            doubleDrawSurchargeBps: 6000,
+            doubleDrawDynamicEnabled: true,
+            doubleDrawMinSurchargeBps: 1000,
+            doubleDrawMarginStepBps: 100,
             singleDrawMaxCm: 300,
             doubleDrawMaxCm: 600,
             overLimitAction: "warn",
@@ -167,7 +169,9 @@ describe("resolveMeshSystem — vendor-decides", () => {
         {
           air: {
             name: "AirGuard",
-            doubleDrawSurchargeBps: 0,
+            doubleDrawDynamicEnabled: false,
+            doubleDrawMinSurchargeBps: 1000,
+            doubleDrawMarginStepBps: 100,
             singleDrawMaxCm: 150,
             doubleDrawMaxCm: 300,
             overLimitAction: "block",

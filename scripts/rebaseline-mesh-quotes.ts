@@ -35,11 +35,15 @@ const USAGE = [
 
 const LEGACY_SNAPSHOT_RULE = "legacy (floored customer area)";
 const DOUBLE_DRAW_SNAPSHOT_RULE = "double-draw uplift";
+const DYNAMIC_DOUBLE_DRAW_SNAPSHOT_RULE = "dynamic double-draw surcharge";
 const APPLY_PRICING_RULE_MESSAGE =
-  "Pricing rule: double-draw uplift (customer area unfloored)";
+  "Pricing rule: dynamic double-draw surcharge";
 
 function calculatorRule(): string {
-  return typeof meshCalc.doubleDrawUpliftBps === "function"
+  if (typeof meshCalc.meshDoubleDrawSurcharge === "function") {
+    return DYNAMIC_DOUBLE_DRAW_SNAPSHOT_RULE;
+  }
+  return "doubleDrawUpliftBps" in meshCalc
     ? DOUBLE_DRAW_SNAPSHOT_RULE
     : LEGACY_SNAPSHOT_RULE;
 }
@@ -111,6 +115,7 @@ function assumptionsRowToCalc(r: {
   air_freight_rate_bps: number;
   air_freight_floor_rmb_cents: number;
   air_freight_cap_rmb_cents: number;
+  mesh_air_freight_cap_rmb_cents: number;
   track_cost_rmb_cents_per_m: number;
 }): meshCalc.MeshCalcAssumptions {
   return {
@@ -127,6 +132,7 @@ function assumptionsRowToCalc(r: {
     airFreightRateBps: r.air_freight_rate_bps,
     airFreightFloorRmbCents: r.air_freight_floor_rmb_cents,
     airFreightCapRmbCents: r.air_freight_cap_rmb_cents,
+    meshAirFreightCapRmbCents: r.mesh_air_freight_cap_rmb_cents,
     trackCostRmbCentsPerM: r.track_cost_rmb_cents_per_m,
   };
 }
@@ -135,7 +141,7 @@ function assumptionsRowToCalc(r: {
 // deliberately unfiltered on is_active; bands and systems are active-only;
 // minimum areas join mesh_systems for the system name.
 async function loadMeshPriceBook(db: DbOrTrx): Promise<meshCalc.MeshPriceBook> {
-  const [categoryRows, colourRows, bandRows, systemRows, minimumRows] =
+  const [categoryRows, colourRows, bandRows, systemRows, minimumRows, costBasisRow] =
     await Promise.all([
       db
         .selectFrom("mesh_categories")
@@ -144,7 +150,9 @@ async function loadMeshPriceBook(db: DbOrTrx): Promise<meshCalc.MeshPriceBook> {
           "name",
           "cost_rmb_cents_per_sqm",
           "sale_sgd_cents_per_sqm",
-          "double_draw_surcharge_bps",
+          "double_draw_dynamic_enabled",
+          "double_draw_min_surcharge_bps",
+          "double_draw_margin_step_bps",
           "single_draw_max_cm",
           "double_draw_max_cm",
           "over_limit_action",
@@ -175,7 +183,21 @@ async function loadMeshPriceBook(db: DbOrTrx): Promise<meshCalc.MeshPriceBook> {
           "mesh_minimum_areas.min_area_cm2_per_leaf as min_area_cm2_per_leaf",
         ])
         .execute(),
+      db
+        .selectFrom("pricing_assumptions")
+        .select([
+          "fx_sgd_to_rmb",
+          "gst_bps",
+          "other_cost_bps",
+          "handyman_mesh_sgd_cents",
+        ])
+        .where("singleton", "=", true)
+        .executeTakeFirst(),
     ]);
+
+  if (!costBasisRow) {
+    throw new Error("pricing_assumptions singleton row is missing");
+  }
 
   const rates: meshCalc.MeshPriceBook["rates"] = {};
   const rules: meshCalc.MeshPriceBook["rules"] = {};
@@ -187,7 +209,9 @@ async function loadMeshPriceBook(db: DbOrTrx): Promise<meshCalc.MeshPriceBook> {
     };
     rules[r.id] = {
       name: r.name,
-      doubleDrawSurchargeBps: r.double_draw_surcharge_bps,
+      doubleDrawDynamicEnabled: r.double_draw_dynamic_enabled,
+      doubleDrawMinSurchargeBps: r.double_draw_min_surcharge_bps,
+      doubleDrawMarginStepBps: r.double_draw_margin_step_bps,
       singleDrawMaxCm: r.single_draw_max_cm,
       doubleDrawMaxCm: r.double_draw_max_cm,
       overLimitAction: meshOverLimitActionOf(r.over_limit_action),
@@ -221,6 +245,12 @@ async function loadMeshPriceBook(db: DbOrTrx): Promise<meshCalc.MeshPriceBook> {
     rates,
     colours,
     rules,
+    costBasis: {
+      fxSgdToRmb: costBasisRow.fx_sgd_to_rmb,
+      gstBps: costBasisRow.gst_bps,
+      otherCostBps: costBasisRow.other_cost_bps,
+      handymanMeshSgdCents: costBasisRow.handyman_mesh_sgd_cents,
+    },
     minimumAreas,
     bands: bandRows.map((b) => ({
       maxWidthCm: b.max_width_cm,
@@ -505,12 +535,21 @@ async function applySnapshot(
     throw new Error(`${snapshotPath} is not a mesh rebaseline snapshot`);
   }
   if (snapshot.rule !== undefined) {
-    if (snapshot.rule !== LEGACY_SNAPSHOT_RULE) {
+    if (snapshot.rule === DYNAMIC_DOUBLE_DRAW_SNAPSHOT_RULE) {
+      throw new Error(
+        `Refusing to apply ${snapshotPath}: snapshot was already taken ` +
+          "with the dynamic double-draw calculator.",
+      );
+    }
+    if (
+      snapshot.rule !== LEGACY_SNAPSHOT_RULE &&
+      snapshot.rule !== DOUBLE_DRAW_SNAPSHOT_RULE
+    ) {
       throw new Error(
         `Refusing to apply ${snapshotPath}: snapshot rule is ` +
           `${JSON.stringify(snapshot.rule)}, expected ` +
-          `${JSON.stringify(LEGACY_SNAPSHOT_RULE)}. Re-take the snapshot ` +
-          "with the legacy calculator.",
+          `${JSON.stringify(DOUBLE_DRAW_SNAPSHOT_RULE)} or ` +
+          `${JSON.stringify(LEGACY_SNAPSHOT_RULE)}.`,
       );
     }
   } else {

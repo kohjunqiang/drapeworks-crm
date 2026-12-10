@@ -904,7 +904,10 @@ export interface MeshCategories {
   created_at: Generated<Timestamp>;
   created_by: string | null;
   description: string | null;
+  double_draw_dynamic_enabled: Generated<boolean>;
+  double_draw_margin_step_bps: Generated<number>;
   double_draw_max_cm: Generated<number | null>;
+  double_draw_min_surcharge_bps: Generated<number>;
   double_draw_surcharge_bps: Generated<number>;
   double_draw_uplift: Generated<boolean>;
   id: Generated<string>;
@@ -1193,6 +1196,7 @@ export interface PricingAssumptions {
   handyman_double_sgd_cents: Generated<number>;
   handyman_mesh_sgd_cents: Generated<number>;
   handyman_single_sgd_cents: Generated<number>;
+  mesh_air_freight_cap_rmb_cents: Generated<number>;
   mesh_double_draw_uplift_bps: Generated<number>;
   min_margin_bps: number;
   min_margin_carousell_bps: number;

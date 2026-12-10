@@ -10,7 +10,7 @@ vi.mock("@/lib/db/kysely", () => ({ db: { selectFrom(table: string) {
     day_track_required: false, night_track_required: false, no_installation: false, blind_cost: 6500, blind_sale: 9500, blind_series: "Roller" };
   const assumptions = { fx_sgd_to_rmb: 53000, gst_bps: 900, other_cost_bps: 1000, groupbuy_discount_bps: 1500, style_multiplier: 20000,
     handyman_single_sgd_cents: 6000, handyman_double_sgd_cents: 10000, handyman_blinds_sgd_cents: 8000, handyman_mesh_sgd_cents: 6000,
-    sea_freight_rmb_cents_per_m3: 40000, air_freight_rate_bps: 6000, air_freight_floor_rmb_cents: 50000, air_freight_cap_rmb_cents: 140000, track_cost_rmb_cents_per_m: 2500,
+    sea_freight_rmb_cents_per_m3: 40000, air_freight_rate_bps: 6000, air_freight_floor_rmb_cents: 50000, air_freight_cap_rmb_cents: 140000, mesh_air_freight_cap_rmb_cents: 400000, track_cost_rmb_cents_per_m: 2500,
     min_margin_bps: 3500, min_margin_carousell_bps: 3000 };
   let selected: string[] = [];
   const row = () => table === "orders" ? order : table === "pricing_assumptions" ? assumptions : table === "windows" ?

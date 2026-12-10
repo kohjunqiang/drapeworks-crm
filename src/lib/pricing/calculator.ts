@@ -15,8 +15,9 @@
 //  - Track: per metre of MEASURED width. Single rail if one curtain needs
 //    a new track, double (two runs at the same rate) if both need one.
 //    Cost only — a rail is never billed to the customer.
-//  - Freight: AIR only — clamp(COGS × rate, floor, cap). Sea freight (needs
-//    shipping volume) is deferred.
+//  - Freight: AIR only — rate × product COGS, curtain and mesh legs capped
+//    separately with one order-level floor. Sea freight (needs shipping
+//    volume) is deferred.
 //  - Local freight and the exact installation/handyman floor logic from the
 //    sheet are simplified to a flat handyman charge.
 //  - Blinds (by SQM) are deferred.
@@ -48,7 +49,10 @@ export type CalcAssumptions = {
   seaFreightRmbCentsPerM3: number; // flat charge when shipping by sea
   airFreightRateBps: number;
   airFreightFloorRmbCents: number;
+  /** AIR freight cap for the curtain leg, RMB cents. */
   airFreightCapRmbCents: number;
+  /** AIR freight cap for the mesh leg, RMB cents. */
+  meshAirFreightCapRmbCents: number;
   /**
    * The rail, in RMB cents per METRE of measured width.
    *
@@ -690,9 +694,6 @@ export type QuoteResult = {
   groupbuyMarginBps: number;
 };
 
-const clamp = (n: number, lo: number, hi: number) =>
-  Math.min(Math.max(n, lo), hi);
-
 // Margin as basis points: 1 − netCost/sale. 0 when sale is 0.
 export function marginBps(netCostSgdCents: number, saleSgdCents: number): number {
   if (saleSgdCents <= 0) return 0;
@@ -725,6 +726,8 @@ export type QuoteTotals = {
   cogsRooms: CogsRoom[];
   cogsExtras: CogsExtra[];
   freightBaseRmbCents: number;
+  /** Mesh portion of freightBaseRmbCents. Curtain-only quotes omit it. */
+  meshFreightBaseRmbCents?: number;
   saleSgdCents: number;
   installSgdCents: number;
 };
@@ -744,7 +747,9 @@ export function finaliseQuote(
   const floor = totals.saleSgdCents > 0 ? minimumOrderSgdCents : 0;
   const sale = Math.max(totals.saleSgdCents, floor);
 
-  // Air = rate × curtain COGS, clamped. Sea = flat per-m³ charge.
+  // Air = rate × product COGS, with the curtain and mesh legs capped
+  // separately and the order-level floor applied once. Sea = flat per-m³
+  // charge.
   //
   // Note for anyone asking why a confirmed order's MARGIN improved with no
   // price change: freightBaseRmbCents follows COGS, and COGS follows the
@@ -752,14 +757,20 @@ export function finaliseQuote(
   // piece → lower cost → lower freight → higher margin. That is intended.
   // Only the SALE is frozen; the cost side is meant to track what is actually
   // being made, and reporting the pre-allowance cost would overstate spend.
+  const meshFreightBase = totals.meshFreightBaseRmbCents ?? 0;
+  const curtainFreightBase = totals.freightBaseRmbCents - meshFreightBase;
+  const rawCurtainFreight =
+    (curtainFreightBase * a.airFreightRateBps) / 10_000;
+  const rawMeshFreight = (meshFreightBase * a.airFreightRateBps) / 10_000;
+  const airFreight = Math.max(
+    Math.round(
+      Math.min(rawCurtainFreight, a.airFreightCapRmbCents) +
+        Math.min(rawMeshFreight, a.meshAirFreightCapRmbCents),
+    ),
+    a.airFreightFloorRmbCents,
+  );
   const freight =
-    freightMode === "sea"
-      ? a.seaFreightRmbCentsPerM3
-      : clamp(
-          Math.round((totals.freightBaseRmbCents * a.airFreightRateBps) / 10000),
-          a.airFreightFloorRmbCents,
-          a.airFreightCapRmbCents,
-        );
+    freightMode === "sea" ? a.seaFreightRmbCentsPerM3 : airFreight;
   const other = Math.round((cogs * a.otherCostBps) / 10000);
   const gst = Math.round((cogs * a.gstBps) / 10000);
   const grossCostRmb = cogs + freight + other + gst;

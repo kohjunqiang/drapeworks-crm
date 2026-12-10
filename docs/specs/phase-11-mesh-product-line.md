@@ -145,7 +145,10 @@ mesh_categories
   vendor_id                uuid references vendors(id)
   cost_rmb_cents_per_sqm   int             -- nullable = cost not configured
   sale_sgd_cents_per_sqm   int             -- nullable = not yet priced
-  double_draw_surcharge_bps int not null default 0
+  double_draw_dynamic_enabled    boolean not null default false
+  double_draw_min_surcharge_bps  int not null default 1000  -- check 0..100000
+  double_draw_margin_step_bps    int not null default 100   -- check 0..5000
+  double_draw_surcharge_bps      int not null default 0     -- legacy only; unread
   single_draw_max_cm       int             -- null = no single-draw width limit
   double_draw_max_cm       int             -- null = no double-draw width limit
   over_limit_action        text not null default 'block'  -- block | warn
@@ -232,8 +235,13 @@ There is deliberately no `updated_at`, matching `windows`.
 
 ```sql
 alter table public.pricing_assumptions
-  add column handyman_mesh_sgd_cents int not null default 0;
+  add column handyman_mesh_sgd_cents int not null default 0,
+  add column mesh_air_freight_cap_rmb_cents int not null default 400000;
 ```
+
+The mesh air-freight cap is separate from the curtain cap so a mesh-heavy order is not
+clamped as though its panels shipped in a curtain parcel. The settings form validates
+that it is at least the air-freight floor.
 
 ### 5.7 RLS
 
@@ -368,7 +376,7 @@ whatever the size, the same shape as the colour surcharge, and explicitly not sc
 by area. It lives on the system rather than as one global figure because the hardware
 differs per system and the matrix pushes wider panels onto heavier ones. The legacy
 `double_sale_sgd_cents` column remains only as historical data: customer pricing now
-uses the per-category percentage surcharge in §6.1 instead, and admin no longer edits
+uses the per-category dynamic surcharge in §6.1 instead, and admin no longer edits
 the flat sale surcharge. This is why `MeshPanel` carries `draw` into pricing at all.
 
 ### 5.10 Category draw rules
@@ -376,8 +384,10 @@ the flat sale surcharge. This is why `MeshPanel` carries `draw` into pricing at 
 Each mesh category carries its own build rules, editable in **Admin → Product → Mesh →
 Draw rules**:
 
-- `double_draw_surcharge_bps` — the customer-sale surcharge for a double draw. Vendor
-  cost is never uplifted.
+- `double_draw_dynamic_enabled`, `double_draw_min_surcharge_bps` and
+  `double_draw_margin_step_bps` — the dynamic customer-sale surcharge for a double
+  draw. Vendor cost is never increased by it, and the enabled boolean — not a zero
+  value — is the off switch.
 - `single_draw_max_cm` and `double_draw_max_cm` — inclusive width limits; null means no
   limit. The double max must be at least the single max when both are set.
 - `over_limit_action` — `block` rejects the panel; `warn` allows it with an amber
@@ -412,15 +422,18 @@ system, track and drop; the order/quote explains that vendor cost excludes track
 hardware until the vendor confirms the system; and the manufacture/PO page carries an
 amber ordering note because mesh is not yet generated onto a PO. Cost arithmetic has no
 vendor minimum-area floor and no double-draw track hardware charge for that panel,
-while the customer sale continues at the normal rate. Block-action categories and
-uncategorised panels beyond the bands remain `not-possible` and are blocked.
+while the customer sale continues at the normal rate. Dynamic-surcharge margin
+protection is also ignored there because no system is resolved, leaving the category's
+minimum-only surcharge. Block-action categories and uncategorised panels beyond the
+bands remain `not-possible` and are blocked.
 
 The customer-facing surcharge is shown as a teal badge wherever a priced double draw is
-shown internally: `Surcharge +{pct}% · S${amount} included`. The amount is the panel
-sale calculated with the category surcharge minus the same expression at zero surcharge,
-excluding colour, so it always equals the price difference. It appears on the
-consultation form, quote card, order page and pricing-calculator rows. It never appears
-on the installer page or vendor-facing output.
+shown internally: `Surcharge +{pct}% · S${amount} included`, with the effective
+percentage shown to one decimal. The amount comes from the single exported
+`meshDoubleDrawSurcharge` helper, excluding colour, so it always equals the panel price
+difference; no UI recomputes base × percentage itself. It appears on the consultation
+form, quote card, order page and pricing-calculator rows. It never appears on the
+installer page or vendor-facing output.
 
 ## 6. Pricing
 
@@ -429,7 +442,7 @@ end differs.
 
 | | Curtain | Mesh |
 |---|---|---|
-| Front end | width × per-metre rate × style multiplier, + S-fold / slim-track add-ons, + track cost | measured customer area rounded up to 0.1 m² × the category's per-m² rate, with that category's configured surcharge on a double draw, + colour surcharge; vendor cost still uses the floored vendor area and system hardware charge (§5.9) |
+| Front end | width × per-metre rate × style multiplier, + S-fold / slim-track add-ons, + track cost | measured customer area rounded up to 0.1 m² × the category's per-m² rate, plus the dynamic per-window surcharge on an enabled double draw, + colour surcharge; vendor cost still uses the floored vendor area and system hardware charge (§5.9) |
 | Freight base | curtain-only COGS (excludes add-ons and tracks) | full panel COGS |
 | Back half | freight → other cost → GST → FX → install → discount → margin → groupbuy | identical |
 
@@ -440,14 +453,13 @@ area_cm2             = width_cm × height_cm
 sale_area_cm2        = ceil(area_cm2 / 1000) × 1000
 vendor_area_cm2      = ceil(max(cost_area_cm2, minimum × leaves) / 1000) × 1000
 rate                 = mesh_categories[category_id]
-surcharge_bps        = rate.double_draw_surcharge_bps
-                         when draw is double, otherwise 0
-cost     = round(vendor_area_cm2 × rate.cost_rmb_cents_per_sqm / 10000)
-             + (colour.surcharge_rmb_cents ?? 0)
-             + (system.double_cost_rmb_cents ?? 0 on a double)
-sale     = round(sale_area_cm2 × rate.sale_sgd_cents_per_sqm
-                    × (10000 + surcharge_bps) / 100000000)
-             + (colour.surcharge_sgd_cents ?? 0)
+base_sale            = round(sale_area_cm2 × rate.sale_sgd_cents_per_sqm / 10000)
+cost                 = round(vendor_area_cm2 × rate.cost_rmb_cents_per_sqm / 10000)
+                         + (colour.surcharge_rmb_cents ?? 0)
+                         + (system.double_cost_rmb_cents ?? 0 on a double)
+sale                 = base_sale
+                         + meshDoubleDrawSurcharge(panel, priceBook)
+                         + (colour.surcharge_sgd_cents ?? 0)
 ```
 
 `cost_area_cm2` is the manufacturing width × height once those measurements are
@@ -457,13 +469,40 @@ once per order.** A 2.1472 m² panel is billed to the customer as 2.2 m²; an ex
 2.0 m² stays 2.0. Money then rounds to the nearest cent, so the visible line items
 sum to the total.
 
-The surcharge is a percentage of the area × sale-rate charge only. It never applies to
-the colour surcharge, install, order minimum, freight, or vendor cost. The percentage
-lives on the mesh category as `double_draw_surcharge_bps` and is edited in the Draw
-rules section of the mesh catalogue. At 0%, a double prices exactly like the same area
-as a single. The old global `pricing_assumptions.mesh_double_draw_uplift_bps` setting
-and per-category `double_draw_uplift` flag are retired: the columns remain physically
-for deploy compatibility, but runtime code neither reads nor writes them.
+The double-draw surcharge is dynamic and per-window. It applies only to a measured
+double draw on a category with `double_draw_dynamic_enabled`, a non-null sale rate and
+a positive `base_sale`; colour is excluded from that base. Its floor is
+`ceil(base_sale × double_draw_min_surcharge_bps / 10000)`. Margin protection can raise
+it: compare the landed cost of the same opening as a single (`Cs`) with the landed cost
+of the double (`Cd`). Both use measured dimensions only, the supplier minimum for the
+resolved system, the shared other-cost/GST/FX rounding sequence, and the mesh handyman
+cost. The handyman cost is included on both sides whether or not the panel's "no
+installation" tick is set, so ticking it never changes the customer price. Editing the
+mesh handyman rate in Pricing settings therefore moves double-draw prices. `Cd` uses
+twice the per-leaf minimum plus the resolved double system's hardware
+cost. Colour and order freight are excluded from both. The single reference ignores the
+category width limit; if the width is beyond every single-capable band it uses the
+widest such band's system minimum. Then, in exact integer arithmetic:
+
+```
+D             = Cs × 10000 − double_draw_margin_step_bps × base_sale
+requiredPrice = ceil(Cd × 10000 × base_sale / D)      when D > 0
+protection    = requiredPrice − base_sale
+surcharge     = ceil to S$10 of max(minimum, protection, 0)
+```
+
+Protection is ignored when the category has no cost rate or the double system does not
+resolve, including a vendor-decides width; those cases keep the minimum-only surcharge.
+The surcharge never applies to the colour surcharge, install, order minimum, freight,
+or vendor cost. The three settings live on the mesh category as
+`double_draw_dynamic_enabled`, `double_draw_min_surcharge_bps` and
+`double_draw_margin_step_bps`, edited in the Draw rules section of the mesh catalogue.
+"Off" is the boolean, never zero-valued settings.
+
+The legacy `double_draw_surcharge_bps` column remains physically for deploy/rollback
+compatibility, but runtime code neither reads nor writes it. The old global
+`pricing_assumptions.mesh_double_draw_uplift_bps` setting and per-category
+`double_draw_uplift` flag are likewise retired columns only.
 
 ### Minimum billable area
 
@@ -495,9 +534,9 @@ system and raise its vendor-cost minimum again. Customer-facing forms show the m
 area and its 0.1 m² rounding, plus the teal surcharge badge when a double-draw surcharge
 applies; installers never see the supplier billing floor or the surcharge badge.
 
-The colour surcharge is added *after* the area scaling and is **not** scaled or
-uplifted: a colour premium is a per-panel charge. The vendor hardware charge (§5.9)
-is likewise flat and cost-side only.
+The colour surcharge is added *after* the area scaling and the double-draw surcharge
+and is never included in either calculation: a colour premium is a per-panel charge.
+The vendor hardware charge (§5.9) is likewise flat and cost-side only.
 
 A panel with a null width or height, no category, or a category with no sale rate
 contributes zero to the quote, matching how `windowQuote` treats an unpriced curtain
@@ -510,16 +549,20 @@ calculators call:
 
 ```ts
 finaliseQuote(
-  { cogsRmbCents, freightBaseRmbCents, saleSgdCents, installSgdCents },
+  { cogsRmbCents, freightBaseRmbCents, meshFreightBaseRmbCents?,
+    saleSgdCents, installSgdCents },
   assumptions, freightMode, extraInstallSgdCents, discountBps
 ): QuoteResult
 ```
 
 The freight base is a parameter because the two products bill freight on different
-bases (see table above). Everything downstream — air freight clamped to floor/cap or
-flat sea freight, other cost, GST, RMB→SGD at the FX rate, install added as an SGD
-cost, the promotion discount applied to the sale, then `marginBps` and groupbuy — is
-common and moves wholesale into `finaliseQuote`.
+bases (see table above). Air freight is `rate × product COGS` on each leg, capped
+separately — curtains at `air_freight_cap_rmb_cents` (RMB 2,000 live) and mesh at
+`mesh_air_freight_cap_rmb_cents` (RMB 4,000 default) — then rounded once and subjected
+to the single order-level floor. Sea freight remains the flat charge. Other cost, GST,
+RMB→SGD at the FX rate, install added as an SGD cost, the promotion discount applied
+to the sale, then `marginBps` and groupbuy are common and move wholesale into
+`finaliseQuote`.
 
 `QuoteResult` is unchanged. `computeQuote` becomes a thin curtain-specific front end
 that calls `finaliseQuote`. **Every existing test must pass unchanged after this

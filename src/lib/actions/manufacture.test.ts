@@ -216,7 +216,9 @@ const allowanceBook = {
 const meshRules = {
   air: {
     name: "AirGuard",
-    doubleDrawSurchargeBps: 0,
+    doubleDrawDynamicEnabled: false,
+    doubleDrawMinSurchargeBps: 1000,
+    doubleDrawMarginStepBps: 100,
     singleDrawMaxCm: 150,
     doubleDrawMaxCm: 300,
     overLimitAction: "block" as const,

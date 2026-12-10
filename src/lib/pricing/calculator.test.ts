@@ -22,6 +22,7 @@ const ASSUMPTIONS: CalcAssumptions = {
   airFreightRateBps: 6000, // 60%
   airFreightFloorRmbCents: 50000, // ¥500
   airFreightCapRmbCents: 140000, // ¥1400
+  meshAirFreightCapRmbCents: 400000, // ¥4000
   trackCostRmbCentsPerM: 2500, // ¥25 per metre of MEASURED width
 };
 

@@ -6,7 +6,7 @@ import { applyCurtainPackageResult, curtainQuoteTotals, finaliseQuote, computeQu
 import { makePackageContext } from "./curtain-package-rules";
 import type { CalcConfig, MeshCalcConfig, MeshCatalogueOption } from "./order-quote";
 
-import { computeMeshQuote, doubleDrawUpliftBps, isMeasured, meshDoubleDrawSurchargeCents, meshInstallUnits, meshQuoteTotals, panelQuote, type MeshPanel } from "./mesh-calculator";
+import { computeMeshQuote, isMeasured, meshDoubleDrawSurcharge, meshInstallUnits, meshQuoteTotals, panelQuote, type MeshPanel } from "./mesh-calculator";
 import { checkMeshPanelRules } from "@/lib/orders/mesh-draw-rules";
 import { meshVendorDecidesMessage, resolveMeshSystem } from "@/lib/orders/mesh-system";
 import { CURTAINS_AND_BLINDS_ORDER_MINIMUM_SGD_CENTS } from "./order-minimums";
@@ -225,6 +225,7 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
         cogsRooms,
         cogsExtras: curtain.totals.cogsExtras,
         freightBaseRmbCents: curtain.totals.freightBaseRmbCents + mesh.totals.freightBaseRmbCents,
+        meshFreightBaseRmbCents: mesh.totals.meshFreightBaseRmbCents ?? 0,
         saleSgdCents: curtain.totals.saleSgdCents + mesh.totals.saleSgdCents,
         installSgdCents: curtain.totals.installSgdCents + mesh.totals.installSgdCents,
       };
@@ -249,10 +250,15 @@ export function quickQuote(values: CalculatorValues, data: QuickQuoteData) {
     meshSurchargeCents: 0,
     subtotalCents: suppressesSubtotal(activeInputs[index].id) ? null : windowQuote(window, data.config.assumptions).saleSgdCents,
   }));
-  items.push(...panels.map((panel, index) => ({ windowId: meshInputs[index].id, includedInPackage: false,
-    meshSurchargeBps: data.mesh ? doubleDrawUpliftBps(panel, data.mesh.book) : 0,
-    meshSurchargeCents: data.mesh ? meshDoubleDrawSurchargeCents(panel, data.mesh.book) : 0,
-    subtotalCents: !data.mesh || suppressesSubtotal(meshInputs[index].id) ? null : panelQuote(panel, data.mesh.book).saleSgdCents })));
+  items.push(...panels.map((panel, index) => {
+    const surcharge = data.mesh
+      ? meshDoubleDrawSurcharge(panel, data.mesh.book)
+      : { surchargeCents: 0, effectiveBps: 0 };
+    return { windowId: meshInputs[index].id, includedInPackage: false,
+      meshSurchargeBps: surcharge.effectiveBps,
+      meshSurchargeCents: surcharge.surchargeCents,
+      subtotalCents: !data.mesh || suppressesSubtotal(meshInputs[index].id) ? null : panelQuote(panel, data.mesh.book).saleSgdCents };
+  }));
   const installationRooms = activeRooms.map((room) => {
     const lines = room.windows.map((input, index) => {
       const originalIndex = values.rooms.find((original) => original.id === room.id)?.windows.findIndex((window) => window.id === input.id) ?? index;

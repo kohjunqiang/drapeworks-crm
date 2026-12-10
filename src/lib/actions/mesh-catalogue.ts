@@ -17,6 +17,7 @@ import {
   meshSystemBandSchema,
   meshSystemSchema,
   metresToCm,
+  percentagePointsToBps,
   sqmToCm2,
 } from "@/lib/validation/mesh-catalogue";
 
@@ -77,7 +78,13 @@ export async function updateMeshCategoryDrawRules(input: unknown) {
   const parsed = meshCategoryDrawRulesSchema.parse(input);
 
   const values = {
-    double_draw_surcharge_bps: Number(parsed.double_draw_surcharge_pct) * 100,
+    double_draw_dynamic_enabled: parsed.double_draw_dynamic_enabled,
+    double_draw_min_surcharge_bps: percentagePointsToBps(
+      parsed.double_draw_min_surcharge_pct,
+    ),
+    double_draw_margin_step_bps: percentagePointsToBps(
+      parsed.double_draw_margin_step_pts,
+    ),
     single_draw_max_cm: metresToCm(parsed.single_draw_max_m),
     double_draw_max_cm: metresToCm(parsed.double_draw_max_m),
     over_limit_action: parsed.over_limit_action,

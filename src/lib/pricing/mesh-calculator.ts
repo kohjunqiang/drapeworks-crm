@@ -2,13 +2,16 @@
 //
 // Where curtains price by width × a per-metre rate, mesh prices BY AREA. The
 // customer is charged on the measured area, rounded UP to 0.1 m² per panel,
-// × the category's per-m² rate. A double draw on a category flagged for it adds
-// the configurable percentage uplift to that area charge only; the colour's flat
-// surcharge is added afterwards and is never uplifted. The vendor cost is a
-// separate calculation: the same rounding over the area the vendor bills us
-// (floored at the per-leaf minimum), plus colour and double-draw hardware costs.
-// Everything downstream — freight, other cost, GST, RMB→SGD, install, the order
-// discount, margin, groupbuy — is shared with curtains via finaliseQuote.
+// × the category's per-m² rate. A double draw on a category enabled for it adds
+// a per-window dynamic surcharge: at least the category's configured minimum,
+// and more when the doubled supplier minimum means the double needs it to earn
+// the configured margin step over the same window as a single. The colour's
+// flat surcharge is added afterwards and is never included in that base. The
+// vendor cost is a separate calculation: the same rounding over the area the
+// vendor bills us (floored at the per-leaf minimum), plus colour and
+// double-draw hardware costs. Everything downstream — freight, other cost,
+// GST, RMB→SGD, install, the order discount, margin, groupbuy — is shared
+// with curtains via finaliseQuote.
 //
 // Money is integer cents throughout (RMB cost cents, SGD sale cents), and rates
 // are integer cents per m² (S$80.00/m² = 8000). Area is integer cm². Each side
@@ -78,18 +81,31 @@ export type MeshColourSurcharge = {
   saleSgdCents: number | null;
 };
 
+/** The cost-side assumptions needed to compare single- and double-draw margins. */
+export type MeshCostBasis = {
+  fxSgdToRmb: number;
+  gstBps: number;
+  otherCostBps: number;
+  handymanMeshSgdCents: number;
+};
+
 // Plain records rather than Maps so the whole book crosses the server→client
 // boundary as props, the same way CalcConfig does.
 export type MeshPriceBook = {
   rates: Record<string, MeshRate>; // key: categoryId
   colours: Record<string, MeshColourSurcharge>;
   /**
-   * Per-category draw rules, keyed by category id. Pricing reads only the
-   * double-draw surcharge; the enforcement surfaces use the whole map. The
+   * Per-category draw rules, keyed by category id. Pricing reads the dynamic
+   * double-draw settings; the enforcement surfaces use the whole map. The
    * loader includes inactive categories so existing orders keep their exact
    * rules and prices.
    */
   rules: MeshDrawRulesByCategory;
+  /**
+   * Cost-side assumptions, carried with the book so panelQuote and every
+   * surcharge badge can answer from the same inputs without a second prop.
+   */
+  costBasis: MeshCostBasis;
   /**
    * The track-system matrix, carried here only because a double draw's
    * hardware cost and vendor minimum are keyed on the system a panel resolves
@@ -98,8 +114,8 @@ export type MeshPriceBook = {
   bands: MeshSystemBand[];
   /**
    * Per-panel double-draw hardware COST, keyed by lower-cased system name.
-   * There is deliberately no sale half: the customer pays the measured-area
-   * uplift instead of the retired flat double-draw surcharge.
+   * There is deliberately no sale half: the customer pays the dynamic
+   * double-draw surcharge instead of the retired flat double-draw surcharge.
    */
   doubleSurcharges: Record<string, { costRmbCents: number | null }>;
   /**
@@ -174,54 +190,187 @@ export function panelSaleArea(p: MeshPanel): MeshSaleArea | null {
 }
 
 /**
- * The sale uplift for this panel in basis points. The export keeps its
- * original name because scripts/rebaseline-mesh-quotes.ts feature-detects it,
- * but the value is now the panel category's own surcharge: a single draw, an
- * uncategorised panel, or a zero configured surcharge all return zero.
- */
-export function doubleDrawUpliftBps(
-  p: MeshPanel,
-  book: MeshPriceBook,
-): number {
-  if (!isDoubleDraw(p.draw ?? undefined) || !p.categoryId) return 0;
-  return book.rules[p.categoryId]?.doubleDrawSurchargeBps ?? 0;
-}
-
-/**
- * The customer area charge before the colour surcharge, at an explicit uplift.
+ * The customer area charge before colour and before any double-draw surcharge.
  * Kept as one expression so panelQuote and the Surcharge badge cannot round or
  * scale the same money differently.
  */
 function meshAreaSaleSgdCents(
   p: MeshPanel,
   book: MeshPriceBook,
-  upliftBps: number,
 ): number | null {
   const rate = rateFor(p, book);
   const sale = panelSaleArea(p);
   if (!rate || sale == null) return null;
   const saleRate = rate.saleSgdCentsPerSqm ?? 0;
-  // cm² × cents/m² × bps needs both 10,000 cm²/m² and the 10,000-bps whole in
-  // the denominator. `sale.billedCm2` is already rounded, so this is the one
-  // money rounding on the sale side; at zero uplift it is exactly scaleByArea.
-  return Math.round(
-    (sale.billedCm2 * saleRate * (10_000 + upliftBps)) / 100_000_000,
-  );
+  // cm² × cents/m² needs the 10,000 cm²/m² denominator. `sale.billedCm2` is
+  // already rounded, so this is the one money rounding on the sale side.
+  return Math.round((sale.billedCm2 * saleRate) / 10_000);
+}
+
+const BIGINT_ZERO = BigInt(0);
+const BIGINT_ONE = BigInt(1);
+const BIGINT_TEN_THOUSAND = BigInt(10_000);
+
+/** Exact integer ceiling division for positive operands. */
+function ceilDivBigInt(numerator: bigint, denominator: bigint): bigint {
+  return (numerator + denominator - BIGINT_ONE) / denominator;
+}
+
+/** RMB cents → landed SGD cents, using finaliseQuote's exact rounding sequence. */
+function landedCostSgdCents(rmbCents: number, basis: MeshCostBasis): number {
+  const other = Math.round((rmbCents * basis.otherCostBps) / 10_000);
+  const gst = Math.round((rmbCents * basis.gstBps) / 10_000);
+  return Math.round(((rmbCents + other + gst) * 10_000) / basis.fxSgdToRmb);
 }
 
 /**
- * The part of the customer price attributable to this panel's double-draw
- * surcharge, before colour, order discount and minimum-order logic. UI badges
- * must use this rather than recomputing base × percentage themselves.
+ * The single-draw system used as the margin reference. Category width limits
+ * deliberately do not apply here. When the opening is wider than every band
+ * that has a single system, the reference is that widest single-capable band —
+ * today System 80 — because the question is what the same opening would cost
+ * as the strongest single the supplier lists, not whether we would sell it.
  */
-export function meshDoubleDrawSurchargeCents(
+function singleReferenceSystem(
+  widthCm: number,
+  book: MeshPriceBook,
+): string | null {
+  const resolved = resolveMeshSystem(
+    { widthCm, draw: "Single Left" },
+    book.bands,
+  );
+  if (resolved.status === "resolved") return resolved.system;
+
+  const widestSingle = book.bands
+    .filter((band) => band.singleSystem != null)
+    .reduce<MeshSystemBand | null>(
+      (widest, band) =>
+        widest == null || band.maxWidthCm > widest.maxWidthCm ? band : widest,
+      null,
+    );
+  return widestSingle && widthCm > widestSingle.maxWidthCm
+    ? widestSingle.singleSystem
+    : null;
+}
+
+/** Landed per-window costs behind the margin-protection half of the surcharge. */
+function doubleDrawMarginCosts(
   p: MeshPanel,
   book: MeshPriceBook,
-): number {
-  const uplifted = meshAreaSaleSgdCents(p, book, doubleDrawUpliftBps(p, book));
-  const base = meshAreaSaleSgdCents(p, book, 0);
-  if (uplifted == null || base == null) return 0;
-  return uplifted - base;
+): { singleSgdCents: number; doubleSgdCents: number } | null {
+  const rate = rateFor(p, book);
+  const costRate = rate?.costRmbCentsPerSqm;
+  const widthCm = p.widthCm;
+  const measuredCm2 = panelAreaCm2(p);
+  if (!p.categoryId || costRate == null || widthCm == null || measuredCm2 == null) {
+    return null;
+  }
+
+  const doubleSystem = resolveMeshSystem(
+    { widthCm, draw: p.draw ?? undefined },
+    book.bands,
+  );
+  // Vendor-decides is deliberately not resolved: without a confirmed system
+  // there is no trustworthy doubled minimum or hardware cost to protect.
+  if (doubleSystem.status !== "resolved") return null;
+
+  const singleSystem = singleReferenceSystem(widthCm, book);
+  const singleMinimumCm2 = singleSystem
+    ? book.minimumAreas[minimumKey(p.categoryId, singleSystem)] ?? 0
+    : 0;
+  const doubleMinimumPerLeafCm2 =
+    book.minimumAreas[minimumKey(p.categoryId, doubleSystem.system)] ?? 0;
+  const doubleHardwareRmbCents =
+    book.doubleSurcharges[doubleSystem.system.trim().toLowerCase()]
+      ?.costRmbCents ?? 0;
+  const install = book.costBasis.handymanMeshSgdCents;
+
+  const singleMaterialRmbCents = scaleByArea(
+    Math.max(measuredCm2, singleMinimumCm2),
+    costRate,
+  );
+  const doubleMaterialRmbCents = scaleByArea(
+    Math.max(measuredCm2, 2 * doubleMinimumPerLeafCm2),
+    costRate,
+  );
+
+  return {
+    singleSgdCents: landedCostSgdCents(singleMaterialRmbCents, book.costBasis) + install,
+    doubleSgdCents:
+      landedCostSgdCents(
+        doubleMaterialRmbCents + doubleHardwareRmbCents,
+        book.costBasis,
+      ) + install,
+  };
+}
+
+export type MeshDoubleDrawSurchargeResult = {
+  surchargeCents: number;
+  /** surchargeCents / base area sale × 10,000. Fractional bps are intentional. */
+  effectiveBps: number;
+};
+
+const NO_SURCHARGE: MeshDoubleDrawSurchargeResult = {
+  surchargeCents: 0,
+  effectiveBps: 0,
+};
+
+/**
+ * The dynamic per-window double-draw surcharge, before colour, order discount
+ * and minimum-order logic. This is the ONLY helper UI may use for the badge:
+ * no presentation layer recomputes base × percentage. Margin protection uses
+ * exact BigInt arithmetic because cost × 10,000 × base exceeds 2^53 on real
+ * windows.
+ */
+export function meshDoubleDrawSurcharge(
+  p: MeshPanel,
+  book: MeshPriceBook,
+): MeshDoubleDrawSurchargeResult {
+  if (!isDoubleDraw(p.draw ?? undefined) || !p.categoryId) return NO_SURCHARGE;
+  const rules = book.rules[p.categoryId];
+  if (!rules?.doubleDrawDynamicEnabled) return NO_SURCHARGE;
+
+  const rate = rateFor(p, book);
+  const base = meshAreaSaleSgdCents(p, book);
+  if (rate?.saleSgdCentsPerSqm == null || base == null || base <= 0) {
+    return NO_SURCHARGE;
+  }
+  if (!Number.isSafeInteger(base)) return NO_SURCHARGE;
+
+  const costs = doubleDrawMarginCosts(p, book);
+  const protectionCosts =
+    costs &&
+    Number.isSafeInteger(costs.singleSgdCents) &&
+    Number.isSafeInteger(costs.doubleSgdCents)
+      ? costs
+      : null;
+
+  const minimum = Number(
+    ceilDivBigInt(
+      BigInt(base) * BigInt(rules.doubleDrawMinSurchargeBps),
+      BIGINT_TEN_THOUSAND,
+    ),
+  );
+
+  let protection = 0;
+  if (protectionCosts) {
+    const denominator =
+      BigInt(protectionCosts.singleSgdCents) * BIGINT_TEN_THOUSAND -
+      BigInt(rules.doubleDrawMarginStepBps) * BigInt(base);
+    if (denominator > BIGINT_ZERO) {
+      const requiredPrice = ceilDivBigInt(
+        BigInt(protectionCosts.doubleSgdCents) * BIGINT_TEN_THOUSAND * BigInt(base),
+        denominator,
+      );
+      protection = Number(requiredPrice - BigInt(base));
+    }
+  }
+
+  const surchargeCents =
+    Math.ceil(Math.max(minimum, protection, 0) / 1_000) * 1_000;
+  return {
+    surchargeCents,
+    effectiveBps: (surchargeCents / base) * 10_000,
+  };
 }
 
 /**
@@ -260,7 +409,7 @@ const ZERO: Money = { costRmbCents: 0, saleSgdCents: 0 };
  * system with no cost configured all contribute nothing.
  *
  * This is cost-only by design. The retired sale half of the surcharge must never
- * reach pricing again: the customer pays the measured-area uplift instead.
+ * reach pricing again: the customer pays the dynamic double-draw surcharge instead.
  */
 export function doubleDrawSurcharge(
   p: MeshPanel,
@@ -373,10 +522,11 @@ export function panelCostBillableArea(
 }
 
 // Sale and cost deliberately part ways here. The customer pays the measured
-// area × the category rate, uplifted only when the category and draw call for
-// it, plus the flat colour surcharge. The vendor still bills us on the floored
-// cost area, plus flat colour and double-draw hardware costs. The uplift never
-// reaches cost, and neither flat surcharge is scaled by it.
+// area × the category rate, plus the dynamic double-draw surcharge when the
+// category and draw call for it, plus the flat colour surcharge. The vendor
+// still bills us on the floored cost area, plus flat colour and double-draw
+// hardware costs. The customer surcharge never reaches cost, and neither flat
+// surcharge is scaled by it.
 export function panelQuote(p: MeshPanel, book: MeshPriceBook): Money {
   const rate = rateFor(p, book);
   if (!rate) return ZERO;
@@ -393,15 +543,16 @@ export function panelQuote(p: MeshPanel, book: MeshPriceBook): Money {
 
   const colour = p.colourId ? book.colours[p.colourId] : undefined;
   const doubleCostRmbCents = doubleDrawSurcharge(p, book);
-  const upliftBps = doubleDrawUpliftBps(p, book);
-  const areaSaleSgdCents = meshAreaSaleSgdCents(p, book, upliftBps) ?? 0;
+  const areaSaleSgdCents = meshAreaSaleSgdCents(p, book) ?? 0;
+  const doubleDrawSaleSgdCents = meshDoubleDrawSurcharge(p, book).surchargeCents;
 
   return {
     costRmbCents:
       scaleByArea(costArea, rate.costRmbCentsPerSqm ?? 0) +
       (colour?.costRmbCents ?? 0) +
       doubleCostRmbCents,
-    saleSgdCents: areaSaleSgdCents + (colour?.saleSgdCents ?? 0),
+    saleSgdCents:
+      areaSaleSgdCents + doubleDrawSaleSgdCents + (colour?.saleSgdCents ?? 0),
   };
 }
 
@@ -442,6 +593,7 @@ export function meshQuoteTotals(panels: MeshPanel[], book: MeshPriceBook, a: Mes
       // Unlike curtains, mesh bills freight on the full panel COGS — there are
       // no add-ons or tracks to exclude.
       freightBaseRmbCents: totals.costRmbCents,
+      meshFreightBaseRmbCents: totals.costRmbCents,
       saleSgdCents: totals.saleSgdCents,
       installSgdCents: meshInstallUnits(panels) * a.handymanMeshSgdCents,
     } satisfies QuoteTotals, minimumOrderSgdCents };

@@ -55,6 +55,7 @@ const assumptions: CalcAssumptions = {
   airFreightRateBps: 6000,
   airFreightFloorRmbCents: 50000,
   airFreightCapRmbCents: 140000,
+  meshAirFreightCapRmbCents: 400000,
   trackCostRmbCentsPerM: 2500,
 };
 const rates = Object.fromEntries(CURTAIN_RATE_KEYS.map((key) => [key, 5000])) as CurtainRates;

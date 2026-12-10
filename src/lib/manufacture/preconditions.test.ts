@@ -250,7 +250,9 @@ describe("checkConfirmPreconditions — mesh draw rules", () => {
   const rules = {
     air: {
       name: "AirGuard",
-      doubleDrawSurchargeBps: 0,
+      doubleDrawDynamicEnabled: false,
+      doubleDrawMinSurchargeBps: 1000,
+      doubleDrawMarginStepBps: 100,
       singleDrawMaxCm: 150,
       doubleDrawMaxCm: 300,
       overLimitAction: "block" as const,
@@ -259,7 +261,9 @@ describe("checkConfirmPreconditions — mesh draw rules", () => {
     },
     max: {
       name: "MaxGuard",
-      doubleDrawSurchargeBps: 6000,
+      doubleDrawDynamicEnabled: true,
+      doubleDrawMinSurchargeBps: 1000,
+      doubleDrawMarginStepBps: 100,
       singleDrawMaxCm: 300,
       doubleDrawMaxCm: 600,
       overLimitAction: "warn" as const,

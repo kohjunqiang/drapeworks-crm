@@ -22,6 +22,7 @@ const ASSUMPTIONS: MeshCalcAssumptions = {
   airFreightRateBps: 6000,
   airFreightFloorRmbCents: 50000,
   airFreightCapRmbCents: 140000,
+  meshAirFreightCapRmbCents: 400000,
   trackCostRmbCentsPerM: 2500,
 };
 
@@ -31,7 +32,9 @@ const MESH_BOOK: MeshPriceBook = {
   rules: {
     [CAT]: {
       name: "AirGuard",
-      doubleDrawSurchargeBps: 0,
+      doubleDrawDynamicEnabled: false,
+      doubleDrawMinSurchargeBps: 1000,
+      doubleDrawMarginStepBps: 100,
       singleDrawMaxCm: null,
       doubleDrawMaxCm: null,
       overLimitAction: "block",
@@ -43,6 +46,12 @@ const MESH_BOOK: MeshPriceBook = {
     [CAT]: { costRmbCentsPerSqm: 4000, saleSgdCentsPerSqm: 8000 },
   },
   colours: {},
+  costBasis: {
+    fxSgdToRmb: 53000,
+    gstBps: 900,
+    otherCostBps: 1000,
+    handymanMeshSgdCents: 4500,
+  },
   bands: [
     { maxWidthCm: 760, singleSystem: "System 68", doubleSystem: "System 55" },
   ],

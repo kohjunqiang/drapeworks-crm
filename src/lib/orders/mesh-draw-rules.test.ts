@@ -10,7 +10,7 @@ import {
 } from "./mesh-draw-rules";
 import {
   doubleDrawSurcharge,
-  meshDoubleDrawSurchargeCents,
+  meshDoubleDrawSurcharge,
   minimumKey,
   panelBillableArea,
   panelQuote,
@@ -26,7 +26,9 @@ const WHITE = "col-white";
 const RULES: MeshDrawRulesByCategory = {
   [AIR]: {
     name: "AirGuard",
-    doubleDrawSurchargeBps: 0,
+    doubleDrawDynamicEnabled: false,
+    doubleDrawMinSurchargeBps: 1000,
+    doubleDrawMarginStepBps: 100,
     singleDrawMaxCm: 150,
     doubleDrawMaxCm: 300,
     overLimitAction: "block",
@@ -35,7 +37,9 @@ const RULES: MeshDrawRulesByCategory = {
   },
   [HOME]: {
     name: "HomeGuard",
-    doubleDrawSurchargeBps: 6000,
+    doubleDrawDynamicEnabled: true,
+    doubleDrawMinSurchargeBps: 1000,
+    doubleDrawMarginStepBps: 100,
     singleDrawMaxCm: 300,
     doubleDrawMaxCm: 600,
     overLimitAction: "block",
@@ -44,7 +48,9 @@ const RULES: MeshDrawRulesByCategory = {
   },
   [MAX]: {
     name: "MaxGuard",
-    doubleDrawSurchargeBps: 6000,
+    doubleDrawDynamicEnabled: true,
+    doubleDrawMinSurchargeBps: 1000,
+    doubleDrawMarginStepBps: 100,
     singleDrawMaxCm: 300,
     doubleDrawMaxCm: 600,
     overLimitAction: "warn",
@@ -232,7 +238,7 @@ describe("checkMeshPanelRules — opening shapes and category limits", () => {
     ).toBe(105_000);
     expect(
       panelQuote(pricedPanel(MAX, 650, 100, "Double"), priceBook()).saleSgdCents,
-    ).toBe(312_000);
+    ).toBe(215_000);
   });
 
   it("never downgrades a sliding-door prohibition on a warn category", () => {
@@ -300,6 +306,12 @@ function priceBook(overrides: Partial<MeshPriceBook> = {}): MeshPriceBook {
       [MAX]: { costRmbCentsPerSqm: 37800, saleSgdCentsPerSqm: 30000 },
     },
     colours: { [WHITE]: { costRmbCents: 0, saleSgdCents: 0 } },
+    costBasis: {
+      fxSgdToRmb: 53000,
+      gstBps: 900,
+      otherCostBps: 1000,
+      handymanMeshSgdCents: 6000,
+    },
     rules: RULES,
     bands: [
       { maxWidthCm: 380, singleSystem: "System 80", doubleSystem: "System 68" },
@@ -326,31 +338,31 @@ function pricedPanel(
   return { categoryId, colourId: WHITE, widthCm, heightCm, draw };
 }
 
-describe("per-category double-draw surcharge amounts", () => {
-  it("prices HomeGuard 300×100 double at 115200 cents with a 43200-cent badge amount", () => {
+describe("per-category dynamic double-draw surcharge amounts", () => {
+  it("prices HomeGuard 300×100 double at 80000 cents with an 8000-cent badge amount", () => {
     const p = pricedPanel(HOME, 300, 100);
-    expect(panelQuote(p, priceBook()).saleSgdCents).toBe(115_200);
-    expect(meshDoubleDrawSurchargeCents(p, priceBook())).toBe(43_200);
+    expect(panelQuote(p, priceBook()).saleSgdCents).toBe(80_000);
+    expect(meshDoubleDrawSurcharge(p, priceBook()).surchargeCents).toBe(8_000);
   });
 
   it("prices AirGuard 300×100 double at 60000 cents with no badge amount", () => {
     const p = pricedPanel(AIR, 300, 100);
     expect(panelQuote(p, priceBook()).saleSgdCents).toBe(60_000);
-    expect(meshDoubleDrawSurchargeCents(p, priceBook())).toBe(0);
+    expect(meshDoubleDrawSurcharge(p, priceBook()).surchargeCents).toBe(0);
   });
 
   it("gives singles no badge amount", () => {
     const p = pricedPanel(HOME, 300, 100, "Single Left");
     expect(panelQuote(p, priceBook()).saleSgdCents).toBe(72_000);
-    expect(meshDoubleDrawSurchargeCents(p, priceBook())).toBe(0);
+    expect(meshDoubleDrawSurcharge(p, priceBook()).surchargeCents).toBe(0);
   });
 
-  it("changing HomeGuard to 5000 bps reprices only HomeGuard; MaxGuard stays at 6000 bps", () => {
+  it("changing HomeGuard's minimum reprices only HomeGuard; MaxGuard keeps its own dynamic amount", () => {
     const book = priceBook();
-    book.rules[HOME] = { ...book.rules[HOME], doubleDrawSurchargeBps: 5000 };
+    book.rules[HOME] = { ...book.rules[HOME], doubleDrawMinSurchargeBps: 5000 };
     expect(panelQuote(pricedPanel(HOME, 300, 100), book).saleSgdCents).toBe(108_000);
-    expect(book.rules[MAX].doubleDrawSurchargeBps).toBe(6000);
-    expect(panelQuote(pricedPanel(MAX, 300, 100), book).saleSgdCents).toBe(144_000);
+    expect(book.rules[MAX].doubleDrawMinSurchargeBps).toBe(1000);
+    expect(panelQuote(pricedPanel(MAX, 300, 100), book).saleSgdCents).toBe(121_000);
   });
 });
 
@@ -363,7 +375,7 @@ describe("vendor-decides cost arithmetic", () => {
     expect(doubleDrawSurcharge(p, book)).toBe(0);
     expect(panelQuote(p, book)).toEqual({
       costRmbCents: 302_400,
-      saleSgdCents: 384_000,
+      saleSgdCents: 264_000,
     });
   });
 

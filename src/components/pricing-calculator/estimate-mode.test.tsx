@@ -45,6 +45,7 @@ vi.mock("@/lib/actions/appointment-estimates", () => ({
 }));
 
 import { PricingCalculatorForm } from "./index";
+import { QuoteSummary } from "./summary";
 
 const PROFILE = "00000000-0000-4000-8000-000000000002";
 const APPOINTMENT = "00000000-0000-4000-8000-000000000004";
@@ -55,6 +56,7 @@ const assumptions: CalcAssumptions = {
   gstBps: 900,
   otherCostBps: 1000,
   groupbuyDiscountBps: 1500,
+  bundleDiscountBps: 2000,
   styleMultiplier: 20000,
   handymanSingleSgdCents: 6000,
   handymanDoubleSgdCents: 10000,
@@ -293,6 +295,45 @@ describe("pricing calculator scratch and estimate modes", () => {
 
     expect(html).toContain('id="width-mesh"');
     expect(html).toContain('id="mesh-category-mesh"');
+  });
+
+  it("renders Standard, Groupbuy, Bundle and Discounted rows in order with the package note", () => {
+    const packageData: QuickQuoteData = {
+      ...data,
+      packages: [{
+        id: "11111111-1111-4111-8111-111111111111",
+        name: "Three-room package",
+        propertyTierId: "tier",
+        propertyTierLabel: "3 rooms",
+        roomSetCount: 3,
+        packageType: "double",
+        baseTier: "essential",
+        priceSgd: "1800.00",
+        tier2UpgradeSgd: "300.00",
+        roomTier2UpgradeSgd: "100.00",
+        roomTier2DowngradeSgd: "100.00",
+        isActive: true,
+      }],
+    };
+    const input = worksheet();
+    input.packageId = packageData.packages[0].id;
+    input.rooms = [0, 1, 2].map((index) => ({
+      ...input.rooms[0],
+      id: `room-${index}`,
+      label: `Room ${index + 1}`,
+      windows: input.rooms[0].windows.map((window) => ({ ...window, id: `window-${index}` })),
+    }));
+    const result = quickQuote(input, packageData);
+    expect(result.complete).toBe(true);
+    expect(result.quote.bundleSgdCents).toBe(result.quote.discountedSaleSgdCents);
+    const html = clean(renderToStaticMarkup(
+      <QuoteSummary result={result} values={input} data={packageData} override={null} onOverride={vi.fn()} onDiscount={vi.fn()} id="summary-test" />,
+    ));
+
+    const comparison = /Price comparison<\/h3><table[\s\S]*?<\/table>/.exec(html)?.[0] ?? "";
+    const labels = [...comparison.matchAll(/<th[^>]*scope="row"[^>]*>([^<]+)<\/th>/g)].map((match) => match[1]);
+    expect(labels).toEqual(["Standard", "Groupbuy", "Bundle", "Discounted"]);
+    expect(html).toContain("Package pricing already includes its groupbuy offer; no additional groupbuy or bundle discount applies.");
   });
 
   it("keeps a cancelled appointment editable but disables Update with the required reason", () => {

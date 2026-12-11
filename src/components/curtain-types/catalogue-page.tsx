@@ -185,7 +185,7 @@ export async function CataloguePage({
           <p className="mt-1.5">
             Install cost is set separately in{" "}
             <Link href="/admin/pricing-settings" className="underline font-medium">
-              Pricing settings
+              Assumption
             </Link>
             .
           </p>

@@ -9,6 +9,7 @@ export const assumptionsSchema = z.object({
   gstPct: z.coerce.number().min(0).max(100),
   otherCostPct: z.coerce.number().min(0).max(100),
   groupbuyDiscountPct: z.coerce.number().min(0).max(100),
+  bundleDiscountPct: z.coerce.number().min(0).max(100),
   styleMultiplier: z.coerce.number().min(0).max(100), // e.g. 2
   handymanSingleSgd: z.coerce.number().min(0).max(1_000_000),
   handymanDoubleSgd: z.coerce.number().min(0).max(1_000_000),
@@ -41,6 +42,7 @@ export type AssumptionsRow = {
   gst_bps: number;
   other_cost_bps: number;
   groupbuy_discount_bps: number;
+  bundle_discount_bps: number;
   style_multiplier: number;
   handyman_single_sgd_cents: number;
   handyman_double_sgd_cents: number;
@@ -66,6 +68,7 @@ export function assumptionsToStorage(h: AssumptionsInput): AssumptionsRow {
     gst_bps: pct(h.gstPct),
     other_cost_bps: pct(h.otherCostPct),
     groupbuy_discount_bps: pct(h.groupbuyDiscountPct),
+    bundle_discount_bps: pct(h.bundleDiscountPct),
     style_multiplier: ratio(h.styleMultiplier),
     handyman_single_sgd_cents: cents(h.handymanSingleSgd),
     handyman_double_sgd_cents: cents(h.handymanDoubleSgd),
@@ -88,6 +91,7 @@ export function assumptionsFromStorage(r: AssumptionsRow): AssumptionsInput {
     gstPct: r.gst_bps / 100,
     otherCostPct: r.other_cost_bps / 100,
     groupbuyDiscountPct: r.groupbuy_discount_bps / 100,
+    bundleDiscountPct: r.bundle_discount_bps / 100,
     styleMultiplier: r.style_multiplier / 10000,
     handymanSingleSgd: r.handyman_single_sgd_cents / 100,
     handymanDoubleSgd: r.handyman_double_sgd_cents / 100,

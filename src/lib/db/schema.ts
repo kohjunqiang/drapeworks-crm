@@ -1189,6 +1189,7 @@ export interface PricingAssumptions {
   air_freight_cap_rmb_cents: number;
   air_freight_floor_rmb_cents: number;
   air_freight_rate_bps: number;
+  bundle_discount_bps: Generated<number>;
   fx_sgd_to_rmb: number;
   groupbuy_discount_bps: number;
   gst_bps: number;

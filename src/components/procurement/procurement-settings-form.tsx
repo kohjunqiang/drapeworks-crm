@@ -230,7 +230,7 @@ export function ProcurementSettingsForm({
             printed but left blank on the Blinds sample, by design — a blind has
             no style, no heat setting and no floor clearance. 窗帘褶皱
             (fullness) is not here: it comes from the style multiplier on
-            Pricing Settings.
+            Assumption.
           </p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

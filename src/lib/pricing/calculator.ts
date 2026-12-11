@@ -41,6 +41,7 @@ export type CalcAssumptions = {
   gstBps: number;
   otherCostBps: number;
   groupbuyDiscountBps: number;
+  bundleDiscountBps: number;
   styleMultiplier: number; // ×10000, e.g. 20000 = 2.0
   // Installation cost per window, by offering.
   handymanSingleSgdCents: number; // single curtain (1 track)
@@ -692,6 +693,8 @@ export type QuoteResult = {
   marginBps: number; // 1 − netCost/discountedSale, ×10000
   groupbuySgdCents: number;
   groupbuyMarginBps: number;
+  bundleSgdCents: number;
+  bundleMarginBps: number;
 };
 
 // Margin as basis points: 1 − netCost/sale. 0 when sale is 0.
@@ -795,6 +798,12 @@ export function finaliseQuote(
     ),
     floor,
   );
+  const bundle = Math.max(
+    Math.round(
+      (discountedSale * (10000 - a.bundleDiscountBps)) / 10000,
+    ),
+    floor,
+  );
 
   return {
     cogsRmbCents: cogs,
@@ -819,6 +828,8 @@ export function finaliseQuote(
     marginBps: marginBps(netCostSgd, discountedSale),
     groupbuySgdCents: groupbuy,
     groupbuyMarginBps: marginBps(netCostSgd, groupbuy),
+    bundleSgdCents: bundle,
+    bundleMarginBps: marginBps(netCostSgd, bundle),
   };
 }
 
@@ -912,7 +923,7 @@ export function computeQuote(
     (!validBlindDimension(window.widthCm) || !validBlindDimension(window.heightCm))
     ? [`${window.roomLabel || `Room ${(window.roomIndex ?? index) + 1}`} · ${window.itemLabel || "Blind"}: enter valid width and height to calculate.`] : []);
   return missing.length ? { ...priced, pricingIssues: [...(priced.pricingIssues ?? []), ...missing], saleSgdCents: 0,
-    discountedSaleSgdCents: 0, groupbuySgdCents: 0, marginBps: 0, groupbuyMarginBps: 0 } : priced;
+    discountedSaleSgdCents: 0, groupbuySgdCents: 0, marginBps: 0, groupbuyMarginBps: 0, bundleSgdCents: 0, bundleMarginBps: 0 } : priced;
 }
 
 export function applyCurtainPackageResult(result: QuoteResult, packageQuote: ReturnType<typeof resolveCurtainPackageQuote> | null): QuoteResult {
@@ -924,7 +935,9 @@ export function applyCurtainPackageResult(result: QuoteResult, packageQuote: Ret
     // may discount them further; do not suggest a second automatic discount.
     groupbuySgdCents: result.discountedSaleSgdCents,
     groupbuyMarginBps: result.marginBps,
-    ...(packageQuote.issues.length ? { saleSgdCents: 0, discountedSaleSgdCents: 0, groupbuySgdCents: 0, marginBps: 0, groupbuyMarginBps: 0 } : {}),
+    bundleSgdCents: result.discountedSaleSgdCents,
+    bundleMarginBps: result.marginBps,
+    ...(packageQuote.issues.length ? { saleSgdCents: 0, discountedSaleSgdCents: 0, groupbuySgdCents: 0, marginBps: 0, groupbuyMarginBps: 0, bundleSgdCents: 0, bundleMarginBps: 0 } : {}),
     pricingIssues: packageQuote.issues,
     packageLines: packageQuote.lines,
   };

@@ -47,6 +47,7 @@ const assumptions: CalcAssumptions = {
   gstBps: 900,
   otherCostBps: 1000,
   groupbuyDiscountBps: 1500,
+  bundleDiscountBps: 2000,
   styleMultiplier: 20000,
   handymanSingleSgdCents: 6000,
   handymanDoubleSgdCents: 10000,

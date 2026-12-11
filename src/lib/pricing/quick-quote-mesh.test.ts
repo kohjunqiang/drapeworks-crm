@@ -7,7 +7,7 @@ import { changeCovering, finalQuoteMetrics, newWorksheet, quickQuote, type Quick
 import { createQuickQuoteDraftStore } from "./quick-quote-draft";
 
 const assumptions: CalcAssumptions = {
-  fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, groupbuyDiscountBps: 1500, styleMultiplier: 20000,
+  fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, groupbuyDiscountBps: 1500, bundleDiscountBps: 2000, styleMultiplier: 20000,
   handymanSingleSgdCents: 6000, handymanDoubleSgdCents: 10000, handymanBlindsSgdCents: 8000,
   seaFreightRmbCentsPerM3: 40000, airFreightRateBps: 6000, airFreightFloorRmbCents: 50000,
   airFreightCapRmbCents: 140000, meshAirFreightCapRmbCents: 400000, trackCostRmbCentsPerM: 2500,
@@ -111,6 +111,16 @@ describe("mesh and mixed worksheet quotes", () => {
     expect(result.quote.minimumOrderSgdCents).toBe(55000);
     expect(result.quote.saleSgdCents).toBe(55000); expect(result.quote.discountedSaleSgdCents).toBe(55000);
   });
+  it("computes Bundle on a mixed curtain and mesh total after the manual discount", () => {
+    const values = input(curtainWindow(), meshWindow({ width: "200", meshCategoryId: "home" }));
+    values.discount = "10";
+    const result = quickQuote(values, data);
+    expect(result.complete).toBe(true);
+    expect(result.quote.saleSgdCents).toBe(90000);
+    expect(result.quote.discountedSaleSgdCents).toBe(81000);
+    expect(result.quote.groupbuySgdCents).toBe(68850);
+    expect(result.quote.bundleSgdCents).toBe(64800);
+  });
   it("retains curtain engine results without mesh, and blind height changes area pricing", () => {
     const result = quickQuote(input(curtainWindow()), data);
     expect(result.quote).toEqual(computeQuote(result.windows, assumptions));
@@ -127,6 +137,7 @@ describe("mesh and mixed worksheet quotes", () => {
     expect(before.complete).toBe(true); expect(result.complete).toBe(true);
     expect(result.quote.saleSgdCents).toBe(before.quote.saleSgdCents + 30000);
     expect(result.quote.groupbuySgdCents).toBe(result.quote.discountedSaleSgdCents);
+    expect(result.quote.bundleSgdCents).toBe(result.quote.discountedSaleSgdCents);
     expect(result.quote.packageLines).toEqual(before.quote.packageLines);
   });
   it.each(["width", "height", "meshCategoryId", "meshColourId", "meshDraw"] as const)("keeps missing %s neutral, withholds totals, and retains a manual override", (key) => {

@@ -18,6 +18,7 @@ export async function loadAssumptions(): Promise<AssumptionsRow | null> {
     gst_bps: r.gst_bps,
     other_cost_bps: r.other_cost_bps,
     groupbuy_discount_bps: r.groupbuy_discount_bps,
+    bundle_discount_bps: r.bundle_discount_bps,
     style_multiplier: r.style_multiplier,
     handyman_single_sgd_cents: r.handyman_single_sgd_cents,
     handyman_double_sgd_cents: r.handyman_double_sgd_cents,

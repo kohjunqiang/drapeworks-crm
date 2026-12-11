@@ -5,7 +5,7 @@ import { computeQuote, windowQuote, type CalcAssumptions } from "./calculator";
 import { CURTAIN_RATE_KEYS, makePackageContext, type CurtainRates } from "./curtain-package-rules";
 import { newWorksheet, editWorksheetWindow, clearWorksheetRoom, changeCovering, decimalCents, essentialOptionId, finalQuoteMetrics, newQuickQuoteWindow, quickQuote, type QuickQuoteData } from "./quick-quote";
 const assumptions: CalcAssumptions = {
-  fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, groupbuyDiscountBps: 1500, styleMultiplier: 20000,
+  fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, groupbuyDiscountBps: 1500, bundleDiscountBps: 2000, styleMultiplier: 20000,
   handymanSingleSgdCents: 6000, handymanDoubleSgdCents: 10000, handymanBlindsSgdCents: 8000,
   seaFreightRmbCentsPerM3: 40000, airFreightRateBps: 6000, airFreightFloorRmbCents: 50000,
   airFreightCapRmbCents: 140000, meshAirFreightCapRmbCents: 400000, trackCostRmbCentsPerM: 2500,
@@ -66,6 +66,7 @@ describe("quick quote adapter", () => {
     const expected = computeQuote(actual.windows, assumptions, "air", 0, 0, makePackageContext(data.packages[0], "essential", "night", rates));
     expect(actual.complete).toBe(true); expect(actual.quote).toEqual(expected);
     expect(actual.quote.groupbuySgdCents).toBe(actual.quote.discountedSaleSgdCents);
+    expect(actual.quote.bundleSgdCents).toBe(actual.quote.discountedSaleSgdCents);
   });
   it("reports unresolved package rates without showing a complete quote", () => {
     const input = values(); input.packageId = data.packages[0].id;

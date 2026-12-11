@@ -78,7 +78,7 @@ export async function MeshPricingContent() {
                   href="/admin/pricing-settings/shared"
                   className="underline font-medium"
                 >
-                  Pricing settings
+                  Assumption
                 </Link>
                 , or every mesh quote will overstate its margin.
               </li>

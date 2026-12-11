@@ -20,6 +20,7 @@ const ASSUMPTIONS: MeshCalcAssumptions = {
   gstBps: 900, // 9%
   otherCostBps: 1000, // 10%
   groupbuyDiscountBps: 1500, // 15%
+  bundleDiscountBps: 2000, // 20%
   styleMultiplier: 20000, // 2.0 — unused by mesh
   handymanSingleSgdCents: 6000,
   handymanDoubleSgdCents: 10000,
@@ -371,6 +372,9 @@ describe("computeMeshQuote", () => {
     // Customer area is measured only: 2.1472 → 2.2 m² and each 1.6192 → 1.7 m²,
     // so 2.2 + 1.7 + 1.7 + 1.7 = 7.3 m². The vendor minimum remains cost-side.
     expect(q.saleSgdCents).toBe(138_700);
+    expect(q.groupbuySgdCents).toBe(117_895);
+    expect(q.bundleSgdCents).toBe(110_960);
+    expect(q.bundleMarginBps).toBeGreaterThan(0);
   });
 
   it("charges install per measured panel and bills freight on full panel COGS", () => {

@@ -106,6 +106,7 @@ function assumptionsRowToCalc(r: {
   gst_bps: number;
   other_cost_bps: number;
   groupbuy_discount_bps: number;
+  bundle_discount_bps: number;
   style_multiplier: number;
   handyman_single_sgd_cents: number;
   handyman_double_sgd_cents: number;
@@ -123,6 +124,7 @@ function assumptionsRowToCalc(r: {
     gstBps: r.gst_bps,
     otherCostBps: r.other_cost_bps,
     groupbuyDiscountBps: r.groupbuy_discount_bps,
+    bundleDiscountBps: r.bundle_discount_bps,
     styleMultiplier: r.style_multiplier,
     handymanSingleSgdCents: r.handyman_single_sgd_cents,
     handymanDoubleSgdCents: r.handyman_double_sgd_cents,

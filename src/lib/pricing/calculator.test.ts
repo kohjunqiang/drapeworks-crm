@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ceilToTenCm,
   computeQuote,
+  finaliseQuote,
   marginBps,
   windowQuote,
   type CalcAssumptions,
@@ -14,6 +15,7 @@ const ASSUMPTIONS: CalcAssumptions = {
   gstBps: 900, // 9%
   otherCostBps: 1000, // 10%
   groupbuyDiscountBps: 1500, // 15%
+  bundleDiscountBps: 2000, // 20%
   styleMultiplier: 20000, // 2.0
   handymanSingleSgdCents: 6000, // single curtain — S$60
   handymanDoubleSgdCents: 10000, // double curtain — S$100
@@ -543,6 +545,39 @@ describe("computeQuote", () => {
     expect(sea.freightRmbCents).toBe(40000); // sea is a flat ¥400
     // Sea is cheaper here → lower net cost → better margin.
     expect(sea.netCostSgdCents).toBeLessThan(air.netCostSgdCents);
+  });
+});
+
+describe("finaliseQuote bundle pricing", () => {
+  const totals = (saleSgdCents: number) => ({
+    cogsRmbCents: 0,
+    cogsRooms: [],
+    cogsExtras: [],
+    freightBaseRmbCents: 0,
+    saleSgdCents,
+    installSgdCents: 0,
+  });
+
+  it("computes Bundle like Groupbuy at the bundle rate", () => {
+    const q = finaliseQuote(totals(100_000), ASSUMPTIONS, "air", 0, 0, 50_000);
+    expect(q.discountedSaleSgdCents).toBe(100_000);
+    expect(q.groupbuySgdCents).toBe(85_000);
+    expect(q.bundleSgdCents).toBe(80_000);
+    expect(q.bundleMarginBps).toBe(marginBps(q.netCostSgdCents, 80_000));
+  });
+
+  it("applies Bundle after the manual discount", () => {
+    const q = finaliseQuote(totals(100_000), ASSUMPTIONS, "air", 0, 1000, 50_000);
+    expect(q.discountedSaleSgdCents).toBe(90_000);
+    expect(q.groupbuySgdCents).toBe(76_500);
+    expect(q.bundleSgdCents).toBe(72_000);
+  });
+
+  it("floors Bundle at the order minimum", () => {
+    const q = finaliseQuote(totals(60_000), ASSUMPTIONS, "air", 0, 0, 50_000);
+    expect(q.discountedSaleSgdCents).toBe(60_000);
+    expect(q.groupbuySgdCents).toBe(51_000);
+    expect(q.bundleSgdCents).toBe(50_000);
   });
 });
 
@@ -1555,7 +1590,7 @@ describe("blind area pricing", () => {
   it.each([null, undefined, 0, -1, NaN, Infinity])("withholds a mixed quote when blind height is %s", (heightCm) => {
     const result = computeQuote([{ widthCm: 300, dayPrice: SIGNATURE }, { ...blind, heightCm, roomLabel: "Study" }], ASSUMPTIONS);
     expect(result.pricingIssues).toEqual([expect.stringContaining("Study")]);
-    expect(result).toMatchObject({ saleSgdCents: 0, discountedSaleSgdCents: 0, groupbuySgdCents: 0, marginBps: 0 });
+    expect(result).toMatchObject({ saleSgdCents: 0, discountedSaleSgdCents: 0, groupbuySgdCents: 0, bundleSgdCents: 0, marginBps: 0, bundleMarginBps: 0 });
   });
   it("keeps the order minimum and a fixed blind installation after area pricing", () => {
     const quote = computeQuote([blind], ASSUMPTIONS);

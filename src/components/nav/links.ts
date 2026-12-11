@@ -54,7 +54,7 @@ export const NAV_LINKS: NavLink[] = [
   },
   {
     href: "/admin/pricing-settings/curtains",
-    label: "Pricing",
+    label: "Assumption",
     roles: ["admin"],
     match: (p) => p.startsWith("/admin/pricing-settings"),
   },

@@ -13,6 +13,7 @@ const EXCEL_ROW: AssumptionsRow = {
   gst_bps: 900,
   other_cost_bps: 1000,
   groupbuy_discount_bps: 1500,
+  bundle_discount_bps: 2000,
   style_multiplier: 20000,
   handyman_single_sgd_cents: 6000,
   handyman_double_sgd_cents: 10000,
@@ -35,6 +36,7 @@ describe("assumptions conversion", () => {
     expect(h.gstPct).toBe(9);
     expect(h.otherCostPct).toBe(10);
     expect(h.groupbuyDiscountPct).toBe(15);
+    expect(h.bundleDiscountPct).toBe(20);
     expect(h.styleMultiplier).toBe(2);
     expect(h.handymanSingleSgd).toBe(60);
     expect(h.handymanDoubleSgd).toBe(100);
@@ -51,7 +53,10 @@ describe("assumptions conversion", () => {
 
   it("round-trips human → storage → human", () => {
     const h = assumptionsFromStorage(EXCEL_ROW);
-    expect(assumptionsToStorage(h)).toEqual(EXCEL_ROW);
+    const storage = assumptionsToStorage(h);
+    expect(storage.bundle_discount_bps).toBe(2000);
+    expect(storage).toEqual(EXCEL_ROW);
+    expect(assumptionsFromStorage(storage)).toEqual(h);
   });
 
   it("coerces string form inputs to numbers", () => {
@@ -60,6 +65,7 @@ describe("assumptions conversion", () => {
       gstPct: "9",
       otherCostPct: "10",
       groupbuyDiscountPct: "15",
+      bundleDiscountPct: "20",
       styleMultiplier: "2",
       handymanSingleSgd: "60",
       handymanDoubleSgd: "100",
@@ -84,16 +90,20 @@ describe("assumptions conversion", () => {
         gstPct: -1,
         otherCostPct: 10,
         groupbuyDiscountPct: 15,
+        bundleDiscountPct: 20,
         styleMultiplier: 2,
         handymanSingleSgd: 60,
         handymanDoubleSgd: 100,
         handymanBlindsSgd: 80,
+        handymanMeshSgd: 45,
         seaFreightRmb: 400,
         airFreightRatePct: 60,
         airFreightFloorRmb: 500,
         airFreightCapRmb: 1400,
+        meshAirFreightCapRmb: 4000,
         minMarginPct: 35,
         minMarginCarousellPct: 30,
+        trackCostRmb: 25,
       }),
     ).toThrow();
   });
@@ -104,6 +114,7 @@ describe("assumptions conversion", () => {
       gstPct: 9,
       otherCostPct: 10,
       groupbuyDiscountPct: 15,
+      bundleDiscountPct: 20,
       styleMultiplier: 2,
       handymanSingleSgd: 60,
       handymanDoubleSgd: 100,
@@ -132,6 +143,7 @@ describe("assumptions conversion", () => {
       gstPct: 9,
       otherCostPct: 10,
       groupbuyDiscountPct: 15,
+      bundleDiscountPct: 20,
       styleMultiplier: 2,
       handymanSingleSgd: 60,
       handymanDoubleSgd: 100,

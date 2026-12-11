@@ -16,7 +16,7 @@ const context = () => makePackageContext(item, "essential", "night", rates);
 const fabric = (label: string) => ({ label, costRmbCents: 5100, saleSgdCents: 9000 });
 const window = (changes: Partial<CalcWindow> = {}): CalcWindow => ({roomIndex: 0, roomLabel: "Living", widthCm: 300, dayPrice: fabric("Signature (day)"), nightPrice: fabric("Essential"), ...changes});
 const sfold = { label: "S-Fold", costRmbCents: 1100, saleSgdCents: 8000, basis: "per_metre" as const };
-const assumptions: CalcAssumptions = { fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, groupbuyDiscountBps: 1500, styleMultiplier: 20000,
+const assumptions: CalcAssumptions = { fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, groupbuyDiscountBps: 1500, bundleDiscountBps: 2000, styleMultiplier: 20000,
   handymanSingleSgdCents: 6000, handymanDoubleSgdCents: 10000, handymanBlindsSgdCents: 8000, seaFreightRmbCentsPerM3: 40000,
   airFreightRateBps: 6000, airFreightFloorRmbCents: 50000, airFreightCapRmbCents: 140000,
   meshAirFreightCapRmbCents: 400000, trackCostRmbCentsPerM: 2500 };
@@ -128,6 +128,13 @@ describe("curtain room rules", () => {
 });
 
 describe("integrated quote", () => {
+  it("sets Groupbuy and Bundle to the package price", () => {
+    const result = computeQuote([window()], assumptions, "air", 0, 0, context());
+    expect(result.pricingIssues).toEqual([]);
+    expect(result.saleSgdCents).toBe(76800);
+    expect(result.groupbuySgdCents).toBe(76800);
+    expect(result.bundleSgdCents).toBe(76800);
+  });
   it("keeps package extras identified after a display-name change", () => {
     const result = computeQuote([window({addons:[{...sfold,key:"s_fold",label:"Wave heading"}]})],assumptions,"air",0,0,context());
     expect(result.saleSgdCents).toBe(106800);
@@ -143,11 +150,13 @@ describe("integrated quote", () => {
     expect(packaged.saleSgdCents).toBe(142800);
     expect(packaged.discountedSaleSgdCents).toBe(128520);
     expect(packaged.groupbuySgdCents).toBe(packaged.discountedSaleSgdCents);
+    expect(packaged.bundleSgdCents).toBe(packaged.discountedSaleSgdCents);
     for (const key of ["cogsRmbCents","freightRmbCents","installationSgdCents","netCostSgdCents"] as const) expect(packaged[key]).toBe(normal[key]);
   });
   it("suppresses partial prices when an adjustment is unconfigured", () => {
     const result = computeQuote([window({widthCm:410,addons:[sfold]})], assumptions, "air",0,0,context());
     expect(result.saleSgdCents).toBe(0); expect(result.discountedSaleSgdCents).toBe(0);
+    expect(result.groupbuySgdCents).toBe(0); expect(result.bundleSgdCents).toBe(0);
     expect(result.pricingIssues).toHaveLength(1); expect(result.cogsRmbCents).toBeGreaterThan(0);
   });
   it("measured pricing ignores manufacturing allowance width", () => {

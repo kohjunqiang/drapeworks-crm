@@ -8,33 +8,46 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, Dia
 import { Button } from "@/components/ui/button";
 import { resolveWindowAddons } from "@/lib/orders/window-addons";
 import { changeCovering, editWorksheetWindow, measurement, newQuickQuoteWindow, type QuickQuoteData, type quickQuote, type QuoteIssue } from "@/lib/pricing/quick-quote";
+import { defaultCovering, isTabPlaceholder, removeTabWindow, tabRows, upsertWindow, type WorksheetTab } from "@/lib/pricing/worksheet-tabs";
 import { MESH_DRAW_VALUES } from "@/lib/validation/mesh";
 import { type CalculatorRoom, type CalculatorWindow } from "@/lib/validation/pricing-calculator";
 
 export const FIELD = "mt-1 min-h-11 w-full min-w-0 rounded border border-slate-200 bg-white px-2.5 py-2 text-base sm:text-sm focus:outline-none focus:border-teal-500";
 export const SELECT_FIELD = "mt-1 min-h-11 w-full min-w-0";
-const COVERINGS = [{ value: "day", label: "Day" }, { value: "night", label: "Night" }, { value: "both", label: "Day & night" }, { value: "blind", label: "Blind" }, { value: "mesh", label: "Mesh" }] as const;
+const COVERINGS = [{ value: "day", label: "Day" }, { value: "night", label: "Night" }, { value: "both", label: "Day & night" }, { value: "blind", label: "Blind" }] as const;
 
-export function RoomCard({ room, data, issues, items, onChange, onRemove }: {
-  room: CalculatorRoom; data: QuickQuoteData; issues: QuoteIssue[]; items: ReturnType<typeof quickQuote>["items"];
+export function RoomCard({ room, data, issues, items, tab, onChange, onRemove }: {
+  room: CalculatorRoom; data: QuickQuoteData; issues: QuoteIssue[]; items: ReturnType<typeof quickQuote>["items"]; tab: WorksheetTab;
   onChange: (room: CalculatorRoom) => void; onRemove: () => void;
 }) {
-  const update = (window: CalculatorWindow) => onChange({ ...room, windows: room.windows.map((w) => w.id === window.id ? { ...window, active: true } : w) });
+  const colours = data.mesh?.colours ?? [];
+  const rows = tabRows(room, tab, data.options, colours);
+  const update = (window: CalculatorWindow) => onChange(upsertWindow(room, window));
   const addWindow = () => {
-    const window = { ...newQuickQuoteWindow(crypto.randomUUID(), data.options, (room.preset ? ["preset-5", "preset-6"].includes(room.id) : room.label.includes("Toilet")) ? "blind" : "both"), active: true };
+    const window = { ...newQuickQuoteWindow(crypto.randomUUID(), data.options, defaultCovering(room, tab), colours), active: true };
     onChange({ ...room, windows: [...room.windows, window] });
     requestAnimationFrame(() => document.getElementById(`width-${window.id}`)?.focus());
   };
-  return <>{room.windows.map((window, index) => <WindowFields key={window.id} window={window} index={index} room={room} data={data} onChange={update} addWindow={addWindow} item={items.find((item) => item.windowId === window.id)} issues={issues.filter((issue) => issue.windowId === window.id)} onRename={(label) => onChange({ ...room, label })} remove={() => {
-    if (index === 0) onRemove();
-    else {
-      onChange({ ...room, windows: room.windows.filter((w) => w.id !== window.id) });
-      requestAnimationFrame(() => document.getElementById(`width-${room.windows[index - 1].id}`)?.focus());
-    }
-  }} />)}</>;
+  return <>{rows.map((window, index) => {
+    const placeholder = isTabPlaceholder(room, window, tab);
+    const lastRealWindow = room.windows.length === 1;
+    const removeLabel = lastRealWindow ? `${room.preset ? "Clear" : "Remove"} ${room.label}` : `Remove covering ${index + 1} from ${room.label}`;
+    return <WindowFields key={window.id} window={window} index={index} room={room} data={data} tab={tab} placeholder={placeholder} removeLabel={removeLabel} onChange={update} addWindow={addWindow} item={items.find((item) => item.windowId === window.id)} issues={issues.filter((issue) => issue.windowId === window.id)} onRename={(label) => onChange({ ...room, label })} remove={() => {
+      if (placeholder) return;
+      const updated = removeTabWindow(room, window.id, data.options);
+      if (updated === null) {
+        onRemove();
+        return;
+      }
+      onChange(updated);
+      const remainingRows = tabRows(updated, tab, data.options, colours);
+      const focusRow = remainingRows[Math.min(index, remainingRows.length - 1)];
+      requestAnimationFrame(() => document.getElementById(`width-${focusRow.id}`)?.focus());
+    }} />;
+  })}</>;
 }
-function WindowFields({ window, index, room, data, onChange, remove, addWindow, item, issues, onRename }: {
-  window: CalculatorWindow; index: number; room: CalculatorRoom; data: QuickQuoteData;
+function WindowFields({ window, index, room, data, tab, placeholder, removeLabel, onChange, remove, addWindow, item, issues, onRename }: {
+  window: CalculatorWindow; index: number; room: CalculatorRoom; data: QuickQuoteData; tab: WorksheetTab; placeholder: boolean; removeLabel: string;
   onChange: (window: CalculatorWindow) => void; remove: () => void; addWindow: () => void;
   onRename: (label: string) => void;
   item?: ReturnType<typeof quickQuote>["items"][number]; issues: QuoteIssue[];
@@ -82,7 +95,7 @@ function WindowFields({ window, index, room, data, onChange, remove, addWindow, 
       <span className={`mt-1 block text-xs font-normal ${feedbackTone}`}>{window.active === false ? "Not included" : feedback ? feedback.severity === "warning" ? "Review" : "Needs input" : "Included"}</span>
     </th>
     <td className={cell}><div className={`grid gap-2 ${isBlind || isMesh ? "grid-cols-2" : "grid-cols-1"}`}>{dimension("width")}{(isBlind || isMesh) && dimension("height")}</div>{feedback && <p className={`mt-1 text-xs ${feedbackTone}`}>{feedback.message.split(": ").slice(1).join(": ")}</p>}</td>
-    <td className={cell}><label className="sr-only" htmlFor={`covering-${window.id}`}>{room.label} covering {index + 1} type</label><AppSelect id={`covering-${window.id}`} triggerClassName={SELECT_FIELD} value={window.covering} onChange={(value) => onChange(changeCovering(window, value as CalculatorWindow["covering"], data.options, data.mesh?.colours))} options={[...COVERINGS]} /></td>
+    {tab === "curtains" && <td className={cell}><label className="sr-only" htmlFor={`covering-${window.id}`}>{room.label} covering {index + 1} type</label><AppSelect id={`covering-${window.id}`} triggerClassName={SELECT_FIELD} value={window.covering} onChange={(value) => onChange(changeCovering(window, value as CalculatorWindow["covering"], data.options, data.mesh?.colours))} options={[...COVERINGS]} /></td>}
     <td className={cell}><div className="grid grid-cols-2 gap-2">{hasDay && fabric("day", window.dayId, "dayId")}{hasNight && fabric("night", window.nightId, "nightId")}{isBlind && fabric("blind", window.blindId, "blindId")}{isMesh && <>{meshSelect("category")}{meshSelect("colour")}</>}</div></td>
     <td className={cell}>
     {isMesh ? <><label className="sr-only" htmlFor={`mesh-draw-${window.id}`}>{accessibleName} mesh draw</label><AppSelect id={`mesh-draw-${window.id}`} triggerClassName={SELECT_FIELD} value={window.meshDraw ?? ""} onChange={(value) => patch({ meshDraw: value as CalculatorWindow["meshDraw"] })} noneLabel="Select draw" options={MESH_DRAW_VALUES.map((draw) => ({ value: draw, label: draw }))} /><div className="mt-1 flex flex-wrap gap-x-3 gap-y-1"><label className="flex min-h-6 items-center gap-1.5 text-xs text-slate-600"><input type="checkbox" className="size-4 accent-teal-600" checked={window.meshSlidingDoor === true} onChange={(event) => patch({ meshSlidingDoor: event.target.checked })} />Sliding door</label><label className="flex min-h-6 items-center gap-1.5 text-xs text-slate-600"><input type="checkbox" className="size-4 accent-teal-600" checked={window.meshLShape === true} onChange={(event) => patch({ meshLShape: event.target.checked })} />L shape</label></div></> : addons.length > 0 ? <Dialog open={upgradesOpen} onOpenChange={setUpgradesOpen}><DialogTrigger render={<Button variant="outline" className="mt-1 min-h-11" aria-label={`${accessibleName} upgrades`} />}>Upgrades · {addons.filter((addon) => addon.selected).length}</DialogTrigger><DialogContent><DialogTitle>{accessibleName} upgrades</DialogTitle><DialogDescription>Select upgrades for this covering.</DialogDescription><div>{addons.map((addon) => <label key={addon.id} className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" className="size-4 accent-teal-600" checked={addon.selected} disabled={addon.locked} onChange={(e) => patch({ addonIds: e.target.checked ? [...window.addonIds, addon.id] : window.addonIds.filter((id) => id !== addon.id) })} />{addon.label}{addon.locked && <span className="text-xs text-slate-500">(automatic)</span>}</label>)}</div><DialogClose render={<Button variant="outline" className="min-h-11" />}>Back to worksheet</DialogClose></DialogContent></Dialog> : <span className="block py-3 text-sm text-slate-500">—</span>}
@@ -99,6 +112,6 @@ function WindowFields({ window, index, room, data, onChange, remove, addWindow, 
       {!isBlind && !isMesh && data.combos.length > 0 && <div><label htmlFor={`combo-${window.id}`} className="block text-sm font-medium">Combo</label><AppSelect id={`combo-${window.id}`} triggerClassName={SELECT_FIELD} value={window.comboId} onChange={(comboId) => patch({ comboId })} noneLabel="No combo" options={data.combos.map((combo) => ({ value: combo.id, label: combo.name }))} /></div>}
     </div><DialogClose render={<Button variant="outline" className="min-h-11" />}>Back to worksheet</DialogClose></DialogContent></Dialog>
     {index === 0 && <Button type="button" variant="ghost" className="min-h-11 min-w-11" aria-label={`Add another covering to ${room.label}`} onClick={addWindow}><Plus className="size-4" /></Button>}
-    <Button type="button" variant="ghost" className="min-h-11 min-w-11" aria-label={index === 0 ? `${room.preset ? "Clear" : "Remove"} ${room.label}` : `Remove covering ${index + 1} from ${room.label}`} onClick={remove}><Trash2 className="size-4" /></Button></div></td>
+    {!placeholder && <Button type="button" variant="ghost" className="min-h-11 min-w-11" aria-label={removeLabel} onClick={remove}><Trash2 className="size-4" /></Button>}</div></td>
   </tr>;
 }

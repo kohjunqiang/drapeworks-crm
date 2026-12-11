@@ -241,6 +241,7 @@ describe("mesh draw-rule display surfaces", () => {
       <RoomCard
         room={room}
         data={data}
+        tab="mesh"
         issues={result.issues}
         items={result.items}
         onChange={() => undefined}
@@ -264,6 +265,7 @@ describe("mesh draw-rule display surfaces", () => {
       <RoomCard
         room={room}
         data={data}
+        tab="mesh"
         issues={issues}
         items={result.items}
         onChange={() => undefined}

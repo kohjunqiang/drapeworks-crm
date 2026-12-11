@@ -82,6 +82,37 @@ const data: QuickQuoteData = {
   packages: [],
   combos: [],
 };
+const mixedData: QuickQuoteData = {
+  ...data,
+  mesh: {
+    assumptions: { ...assumptions, handymanMeshSgdCents: 6000 },
+    minMarginBps: 3500,
+    minMarginCarousellBps: 3000,
+    categories: [{ id: "home", name: "HomeGuard", selectable: true }],
+    colours: [{ id: "black", name: "Black", selectable: true }],
+    book: {
+      rules: {
+        home: {
+          name: "HomeGuard",
+          doubleDrawDynamicEnabled: false,
+          doubleDrawMinSurchargeBps: 1000,
+          doubleDrawMarginStepBps: 100,
+          singleDrawMaxCm: 300,
+          doubleDrawMaxCm: 600,
+          overLimitAction: "block",
+          allowsSlidingDoor: true,
+          allowsLShape: true,
+        },
+      },
+      rates: { home: { costRmbCentsPerSqm: 23800, saleSgdCentsPerSqm: 24000, minimumOrderSgdCents: 0 } },
+      colours: { black: { costRmbCents: null, saleSgdCents: null } },
+      costBasis: { fxSgdToRmb: 53000, gstBps: 900, otherCostBps: 1000, handymanMeshSgdCents: 6000 },
+      bands: [{ maxWidthCm: 380, singleSystem: "55", doubleSystem: "55" }],
+      doubleSurcharges: { "55": { costRmbCents: 1000 } },
+      minimumAreas: {},
+    },
+  },
+};
 
 function worksheet(): CalculatorValues {
   return {
@@ -100,9 +131,24 @@ function worksheet(): CalculatorValues {
   };
 }
 
-function estimate(overrides: Partial<LoadedAppointmentEstimate> = {}): LoadedAppointmentEstimate {
-  const values = worksheet();
-  const result = quickQuote(values, data);
+function meshWorksheet(includeCurtain: boolean): CalculatorValues {
+  const input = worksheet();
+  if (!includeCurtain) input.rooms[0].windows = [];
+  input.rooms[0].windows.push({
+    ...newCalculatorWindow("mesh", "mesh"),
+    active: true,
+    width: "200",
+    height: "150",
+    meshCategoryId: "home",
+    meshColourId: "black",
+    meshDraw: "Single Left",
+  });
+  return input;
+}
+
+function estimate(overrides: Partial<LoadedAppointmentEstimate> = {}, quoteData: QuickQuoteData = data): LoadedAppointmentEstimate {
+  const values = overrides.values ?? worksheet();
+  const result = quickQuote(values, quoteData);
   return {
     appointmentId: APPOINTMENT,
     leadId: LEAD,
@@ -139,6 +185,9 @@ describe("pricing calculator scratch and estimate modes", () => {
     expect(html).toContain("Attach to appointment");
     expect(html).toContain("Not saved until attached to an appointment. Attaching does not create an order or send a quotation.");
     expect(html).toContain("Reset");
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain("Curtains &amp; blinds · 0");
+    expect(html).toContain("Mesh · 0");
   });
 
   it("estimate mode does not touch the scratch draft store and renders the estimate controls", () => {
@@ -179,6 +228,71 @@ describe("pricing calculator scratch and estimate modes", () => {
 
     expect(note).not.toBeNull();
     expect(html).toContain(note!);
+  });
+
+  it("opens a saved mesh-only estimate on the Mesh tab with its row and a clean update state", () => {
+    const input = meshWorksheet(false);
+    const html = clean(renderToStaticMarkup(
+      <PricingCalculatorForm data={mixedData} profileId={PROFILE} estimate={estimate({ values: input }, mixedData)} />,
+    ));
+
+    expect(html).toContain("Curtains &amp; blinds · 0");
+    expect(html).toContain("Mesh · 1");
+    expect(html).toMatch(/<button[^>]*id="worksheet-tab-mesh"[^>]*aria-selected="true"/);
+    expect(html).toContain("Dimensions (cm) W/H");
+    expect(html).not.toContain(">Type</th>");
+    expect(html).toContain('id="width-mesh"');
+    expect(html).toContain('title="No changes to update"');
+  });
+
+  it("counts curtain and mesh rows separately while the saved mesh row is on the hidden tab", () => {
+    const input = meshWorksheet(true);
+    const html = clean(renderToStaticMarkup(
+      <PricingCalculatorForm data={mixedData} profileId={PROFILE} estimate={estimate({ values: input }, mixedData)} />,
+    ));
+
+    expect(html).toContain("Curtains &amp; blinds · 1");
+    expect(html).toContain("Mesh · 1");
+    expect(html).toMatch(/<button[^>]*id="worksheet-tab-curtains"[^>]*aria-selected="true"/);
+    expect(html).toContain('id="width-window"');
+    expect(html).not.toContain('id="width-mesh"');
+    expect(html).toContain('title="No changes to update"');
+  });
+
+  it("shows a textual Needs input marker on the tab with a pending included row", () => {
+    const input = meshWorksheet(false);
+    input.rooms[0].windows[0].meshCategoryId = "";
+    const html = clean(renderToStaticMarkup(
+      <PricingCalculatorForm data={mixedData} profileId={PROFILE} estimate={estimate({ values: input }, mixedData)} />,
+    ));
+
+    const tab = /<button[^>]*id="worksheet-tab-mesh"[\s\S]*?<\/button>/.exec(html)?.[0] ?? "";
+    expect(tab).toContain("Mesh · 1");
+    expect(tab).toContain("Needs input");
+  });
+
+  it("renders a stable mesh placeholder for a room with no mesh row and hides its trash control", () => {
+    const input = meshWorksheet(false);
+    input.rooms[0].id = "meshroom";
+    input.rooms[0].label = "Mesh Room";
+    input.rooms.push({ id: "empty", label: "Empty Room", windows: [] });
+    const html = clean(renderToStaticMarkup(
+      <PricingCalculatorForm data={mixedData} profileId={PROFILE} estimate={estimate({ values: input }, mixedData)} />,
+    ));
+
+    expect(html).toContain('id="width-empty-mesh"');
+    expect(html).not.toContain('aria-label="Remove Empty Room"');
+    expect(html).not.toContain('aria-label="Clear Empty Room"');
+  });
+
+  it("still renders an existing mesh row when the mesh catalogue is unavailable", () => {
+    const input = meshWorksheet(false);
+    const html = clean(renderToStaticMarkup(
+      <PricingCalculatorForm data={data} profileId={PROFILE} estimate={estimate({ values: input })} />,
+    ));
+
+    expect(html).toContain('id="width-mesh"');
+    expect(html).toContain('id="mesh-category-mesh"');
   });
 
   it("keeps a cancelled appointment editable but disables Update with the required reason", () => {

@@ -25,6 +25,7 @@ import {
 } from "@/lib/pricing/estimate-worksheet";
 import { clearWorksheetRoom, newQuickQuoteWindow, newWorksheet, quickQuote, type QuickQuoteData } from "@/lib/pricing/quick-quote";
 import { clearQuickQuoteDraft, readQuickQuoteDraft, writeQuickQuoteDraft } from "@/lib/pricing/quick-quote-draft";
+import { defaultWorksheetTab, tabCounts, tabRows, WORKSHEET_TABS, type WorksheetTab } from "@/lib/pricing/worksheet-tabs";
 import { type CalculatorValues } from "@/lib/validation/pricing-calculator";
 import { AttachEstimateControl } from "./attach-estimate";
 import { FIELD, SELECT_FIELD, RoomCard } from "./room-card";
@@ -86,10 +87,12 @@ export function PricingCalculatorForm({ data, profileId, estimate = null, notice
   const [moreRooms, setMoreRooms] = useState(false);
   const worksheetRef = useRef<HTMLDivElement>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<WorksheetTab>(() => defaultWorksheetTab(initialWorksheet.values));
   const [updateConflict, setUpdateConflict] = useState<EstimateSummary | null | undefined>(undefined);
   const [updatePending, startUpdate] = useTransition();
   const [removePending, startRemove] = useTransition();
   const result = quickQuote(values, data);
+  const worksheetCounts = tabCounts(values, result.issues);
   const readiness = attachmentReadiness(
     result.quote.discountedSaleSgdCents,
     result.quote.netCostSgdCents,
@@ -137,7 +140,7 @@ export function PricingCalculatorForm({ data, profileId, estimate = null, notice
   const set: UseFormSetValue<CalculatorValues> = (key, value) => form.setValue(key, value, { shouldDirty: true });
   const selectedPackage = data.packages.find((item) => item.id === values.packageId);
   const addRoom = () => {
-    const room = { id: crypto.randomUUID(), label: `Custom room ${values.rooms.filter((room) => !room.preset).length + 1}`, windows: [{ ...newQuickQuoteWindow(crypto.randomUUID(), data.options), active: true }] };
+    const room = { id: crypto.randomUUID(), label: `Custom room ${values.rooms.filter((room) => !room.preset).length + 1}`, windows: [{ ...newQuickQuoteWindow(crypto.randomUUID(), data.options, activeTab === "mesh" ? "mesh" : "both", data.mesh?.colours ?? []), active: true }] };
     set("rooms", [...values.rooms, room]);
     requestAnimationFrame(() => document.getElementById(`width-${room.windows[0].id}`)?.focus());
   };
@@ -145,7 +148,11 @@ export function PricingCalculatorForm({ data, profileId, estimate = null, notice
     const room = values.rooms.find((room) => room.id === roomId)!;
     const remaining = room.preset ? values.rooms.map((r) => r.id === roomId ? clearWorksheetRoom(r, data.options) : r) : values.rooms.filter((r) => r.id !== roomId);
     set("rooms", remaining);
-    requestAnimationFrame(() => document.getElementById(`width-${(remaining.find((r) => r.id === roomId) ?? remaining[0])?.windows[0]?.id}`)?.focus());
+    const focusRoom = remaining.find((r) => r.id === roomId) ?? remaining[0];
+    const focusWindow = focusRoom ? tabRows(focusRoom, activeTab, data.options, data.mesh?.colours ?? [])[0] : undefined;
+    requestAnimationFrame(() => {
+      if (focusWindow) document.getElementById(`width-${focusWindow.id}`)?.focus();
+    });
   };
   const visibleRooms = values.rooms.filter((room, index) => index < 5 || !room.preset || moreRooms || room.windows.some((window) => window.active !== false));
 
@@ -276,6 +283,9 @@ export function PricingCalculatorForm({ data, profileId, estimate = null, notice
   const title = estimate
     ? `Estimate for ${estimate.leadName} · ${SG_DATE.format(new Date(estimate.appointmentDate))}`
     : "Pricing Calculator";
+  const worksheetColumns = activeTab === "curtains"
+    ? { labels: ["Room", "Dimensions (cm)", "Type", "Material", "Options", "Item subtotal", "Actions"], widths: ["w-[110px]", "w-[220px]", "w-[150px]", "w-[310px]", "w-[180px]", "w-[140px]", "w-[180px]"], minWidth: "min-w-[1290px]" }
+    : { labels: ["Room", "Dimensions (cm) W/H", "Mesh", "Draw & options", "Item subtotal", "Actions"], widths: ["w-[110px]", "w-[220px]", "w-[310px]", "w-[220px]", "w-[140px]", "w-[180px]"], minWidth: "min-w-[1180px]" };
 
   return <main className="mx-auto max-w-[1600px] min-w-0 p-3 pb-60 sm:p-3 sm:pb-32">
     <div className="mb-1 flex min-h-11 flex-wrap items-center justify-between gap-3">
@@ -320,11 +330,31 @@ export function PricingCalculatorForm({ data, profileId, estimate = null, notice
 
     <section aria-label="Room worksheet" className="min-w-0">
       <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-xs text-slate-500"><p id="worksheet-scroll-help" className="min-w-[160px] flex-1">Enter width to include a room.<span className="block sm:inline"> Scroll across for more →</span></p><div className="flex gap-1"><Button id="add-custom-room" type="button" variant="outline" className="min-h-11" onClick={addRoom}>Add custom room</Button><Button type="button" variant="outline" className="min-h-11 min-w-11" aria-label="Scroll worksheet left" onClick={() => worksheetRef.current?.scrollBy({ left: -280, behavior: "smooth" })}>←</Button><Button type="button" variant="outline" className="min-h-11 min-w-11" aria-label="Scroll worksheet right" onClick={() => worksheetRef.current?.scrollBy({ left: 280, behavior: "smooth" })}>→</Button></div></div>
-      <div ref={worksheetRef} tabIndex={0} role="region" aria-label="Room pricing worksheet" aria-describedby="worksheet-scroll-help" className="w-full min-w-0 overflow-x-auto rounded-lg border border-slate-200 bg-white focus-visible:outline-2 focus-visible:outline-teal-600">
-        <table className="w-full min-w-[1290px] table-fixed text-left"><colgroup><col className="w-[110px]" /><col className="w-[220px]" /><col className="w-[150px]" /><col className="w-[310px]" /><col className="w-[180px]" /><col className="w-[140px]" /><col className="w-[180px]" /></colgroup><thead><tr className="bg-slate-50 text-xs text-slate-600">{["Room", "Dimensions (cm)", "Type", "Material", "Options", "Item subtotal", "Actions"].map((label, index) => <th key={label} scope="col" className={`px-2 py-3 ${index === 0 ? "sticky left-0 z-20 border-r border-slate-200 bg-slate-50" : ""}`}>{label}</th>)}</tr></thead><tbody>
-        {visibleRooms.map((room) => <RoomCard key={room.id} room={room} data={data} items={result.items} issues={result.issues.filter((issue) => issue.roomId === room.id)} onChange={(updated) => set("rooms", values.rooms.map((r) => r.id === room.id ? updated : r))} onRemove={() => removeRoom(room.id)} />)}
-        </tbody></table>
+      <div className="mb-2 border-b border-slate-200">
+        <div role="tablist" aria-label="Worksheet coverings" className="-mb-px flex gap-1 overflow-x-auto">
+          {WORKSHEET_TABS.map((tab) => {
+            const active = activeTab === tab;
+            return <button key={tab} type="button" role="tab" id={`worksheet-tab-${tab}`} aria-selected={active} aria-controls={`worksheet-panel-${tab}`} tabIndex={active ? 0 : -1} className={`min-h-11 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm focus-visible:outline-2 focus-visible:outline-teal-600 ${active ? "border-teal-600 font-medium text-teal-700" : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-700"}`} onClick={() => setActiveTab(tab)} onKeyDown={(event) => {
+              if (!["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+              event.preventDefault();
+              const index = WORKSHEET_TABS.indexOf(tab);
+              const next = WORKSHEET_TABS[(index + (event.key === "ArrowRight" ? 1 : -1) + WORKSHEET_TABS.length) % WORKSHEET_TABS.length];
+              setActiveTab(next);
+              requestAnimationFrame(() => document.getElementById(`worksheet-tab-${next}`)?.focus());
+            }}>
+              {tab === "curtains" ? `Curtains & blinds · ${worksheetCounts.curtains.count}` : `Mesh · ${worksheetCounts.mesh.count}`}
+              {worksheetCounts[tab].needsInput && <span className="ml-2 text-xs font-normal text-red-600">Needs input</span>}
+            </button>;
+          })}
+        </div>
       </div>
+      {WORKSHEET_TABS.map((tab) => <div key={tab} role="tabpanel" id={`worksheet-panel-${tab}`} aria-labelledby={`worksheet-tab-${tab}`} hidden={tab !== activeTab}>
+        {tab === activeTab && <div ref={worksheetRef} tabIndex={0} role="region" aria-label="Room pricing worksheet" aria-describedby="worksheet-scroll-help" className="w-full min-w-0 overflow-x-auto rounded-lg border border-slate-200 bg-white focus-visible:outline-2 focus-visible:outline-teal-600">
+          <table className={`w-full ${worksheetColumns.minWidth} table-fixed text-left`}><colgroup>{worksheetColumns.widths.map((width, index) => <col key={worksheetColumns.labels[index]} className={width} />)}</colgroup><thead><tr className="bg-slate-50 text-xs text-slate-600">{worksheetColumns.labels.map((label, index) => <th key={label} scope="col" className={`px-2 py-3 ${index === 0 ? "sticky left-0 z-20 border-r border-slate-200 bg-slate-50" : ""}`}>{label}</th>)}</tr></thead><tbody>
+          {visibleRooms.map((room) => <RoomCard key={room.id} room={room} data={data} tab={activeTab} items={result.items} issues={result.issues.filter((issue) => issue.roomId === room.id)} onChange={(updated) => set("rooms", values.rooms.map((r) => r.id === room.id ? updated : r))} onRemove={() => removeRoom(room.id)} />)}
+          </tbody></table>
+        </div>}
+      </div>)}
       <div className="my-3 flex flex-wrap items-center justify-between gap-2"><Button type="button" variant="ghost" className="min-h-11 max-w-full whitespace-normal text-left text-teal-700" aria-expanded={moreRooms} onClick={() => setMoreRooms(!moreRooms)}>{moreRooms ? "Fewer rooms" : "More rooms · toilets, kitchen, study, balcony, service yard"}</Button><p className="text-xs text-slate-500">{result.roomCount} rooms · {result.coveringCount} coverings included</p></div>
       <p className="mb-4 text-xs text-slate-500">Item subtotals include merchandise and upgrades. Packages, minimum order, discounts and other whole-home adjustments appear in pricing.</p>
       <details className="rounded-lg border border-slate-200 bg-white p-4"><summary className="min-h-11 cursor-pointer py-2 font-semibold">Pricing options<span className="mt-1 block text-xs font-normal text-slate-500">Freight, sales channel and installation</span></summary><div className="mt-3 grid gap-4 sm:grid-cols-2">

@@ -9,11 +9,13 @@ const customerRef = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("new"),
     name: z.string().trim().min(1, "Customer name is required").max(200),
-    // Required, because customers.mobile is NOT NULL. Worth knowing before you
-    // build the form: 146 of 244 leads have no mobile, so for most leads the
-    // consultant must type one at booking. Mark the field required in the
-    // picker rather than letting the server action be the first thing to say so.
-    mobile: z.string().trim().min(1, "Mobile is required").max(40).transform(v => canonicalizePhone(v) ?? v),
+    // Optional at the schema boundary: a lead that already has a mobile or a
+    // Telegram chat has a usable identity key. The action still requires one
+    // here when the lead has neither.
+    mobile: z.preprocess(
+      value => value === "" ? undefined : value,
+      z.string().trim().max(40).transform(v => canonicalizePhone(v) ?? v).optional(),
+    ),
     email: z.string().trim().email().optional().or(z.literal("")),
   }),
 ]);
@@ -24,6 +26,8 @@ export const appointmentCreateSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD"),
   time: z.string().regex(/^\d{2}:\d{2}$/, "Use HH:MM"),
   duration_mins: z.coerce.number().int().min(15).max(480).default(90),
+  expected_updated_at: z.preprocess(value => value === "" ? undefined : value, z.coerce.date().optional()),
+  link_customer_id: z.preprocess(value => value === "" ? undefined : value, z.string().uuid().optional()),
   development: z.string().trim().max(200).optional(),
   address: z
     .string()

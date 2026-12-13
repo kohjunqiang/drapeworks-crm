@@ -127,6 +127,8 @@ export const meshOrderCreateSchema = z.object({
   appointment_id: optionalAppointmentId,
   lead_id: optionalLeadId,
   customer_id: optionalCustomerId,
+  link_customer_id: optionalCustomerId,
+  lead_expected_updated_at: z.coerce.date().optional(),
 });
 
 // Draft variant — mirrors orderDraftSchema: only the customer name is
@@ -161,6 +163,8 @@ export const meshOrderDraftSchema = z.object({
   appointment_id: optionalAppointmentId,
   lead_id: optionalLeadId,
   customer_id: optionalCustomerId,
+  link_customer_id: optionalCustomerId,
+  lead_expected_updated_at: z.coerce.date().optional(),
 });
 
 // Edit variants — rooms and panels carry an optional id so the action can
@@ -187,6 +191,8 @@ export const meshOrderEditSchema = z
     customer: customerSchema,
     order: meshOrderMetaSchema,
     rooms: z.array(meshRoomEditSchema).min(1, "Add at least one room"),
+    link_customer_id: optionalCustomerId,
+    lead_expected_updated_at: z.coerce.date().optional(),
   })
   .superRefine(requireSiteAddressWhenNotDraft);
 

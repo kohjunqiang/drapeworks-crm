@@ -6,7 +6,13 @@ import { z } from "zod";
 import { leadBatchFetchSchema, leadBatchPatchSchema, leadBatchSaveSchema } from "@/lib/validation/lead-batch";
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
+import { findOrCreateCustomer, identityWriteError, mobileEditCollision, setCustomerContact } from "@/lib/customers/identity";
+import { mobileChanged } from "@/lib/customers/identity-key";
+import { abortWith, runAtomic } from "@/lib/customers/atomic";
 import type { LeadBatchError, LeadBatchSnapshot } from "@/lib/leads/batch-draft";
+import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
+import { collisionMessage } from "@/lib/customers/collision";
+import { UserFacingError } from "@/lib/user-facing-error";
 
 const TERMINAL_STAGES = new Set(["Lost", "Not Qualified"]);
 const MAX_BATCH = 50;
@@ -16,7 +22,7 @@ const revalidateLead = (id: string) => {
   revalidatePath(`/leads/${id}`); revalidatePath(`/leads/${id}/edit`);
 };
 
-type SnapshotRow = Omit<LeadBatchSnapshot, "updated_at"> & { updated_at: Date };
+type SnapshotRow = Omit<LeadBatchSnapshot, "updated_at"> & { updated_at: Date; customer_id: string | null; telegram_chat_id: string | null };
 const toSnapshot = (row: SnapshotRow): LeadBatchSnapshot => ({ ...row, updated_at: row.updated_at.toISOString() });
 
 const editableSelect = [
@@ -27,7 +33,7 @@ const editableSelect = [
   "source", "primary_product", "keys_collected", "interaction_summary",
   "quotation_breakdown", "historical_summary", "latest_quote_note",
   "renovation_buying_stage", "engagement_quality", "latest_quote_cents",
-  "assigned_consultant_id", "owner_id", "is_archived", "updated_at",
+  "assigned_consultant_id", "owner_id", "is_archived", "updated_at", "customer_id", "telegram_chat_id",
 ] as const;
 
 export async function getLeadBatchEditData(input: unknown): Promise<{ leads: LeadBatchSnapshot[] }> {
@@ -61,13 +67,16 @@ export async function saveLeadBatch(input: unknown): Promise<
   }
   const p = parsed.data;
   const items = [...p.leads].sort((a, b) => a.id.localeCompare(b.id));
-  const outcome = await db.transaction().execute(async (trx) => {
+  const zohoSyncCustomerIds: string[] = [];
+  // A deadlock, unique-key race or merged/unavailable customer is a definitive
+  // no-write: report it as a batch error, never a thrown (redacted) failure.
+  const outcome = await runAtomic(() => db.transaction().execute(async (trx) => {
     // Lock every row in id order so concurrent batches cannot deadlock.
     const beforeRows = await trx.selectFrom("leads").select(editableSelect)
       .where("id", "in", items.map(item => item.id)).orderBy("id").forUpdate().execute();
     const before = new Map(beforeRows.map(row => [row.id, row as SnapshotRow]));
     const errors: LeadBatchError[] = [];
-    const applicable: { item: (typeof items)[number]; row: SnapshotRow; set: Record<string, unknown> }[] = [];
+    const applicable: { item: (typeof items)[number]; row: SnapshotRow; set: Record<string, unknown>; contact?: { name: string; mobile: string | null } }[] = [];
     const skipped: string[] = [];
     for (const item of items) {
       const row = before.get(item.id);
@@ -114,13 +123,72 @@ export async function saveLeadBatch(input: unknown): Promise<
       if (TERMINAL_STAGES.has(effectiveStage) && !effectiveReason) {
         errors.push({ leadId: item.id, kind: "validation", field: "closure_reason", message: "Closure reason is required when closing a lead" }); continue;
       }
-      applicable.push({ item, row, set });
+      const nextName = patch.name !== undefined ? patch.name : row.name;
+      const nextMobile = patch.mobile !== undefined ? patch.mobile : row.mobile;
+      // Formatting-only mobile edits (same identity key) are not a change.
+      const mobileChanging = patch.mobile !== undefined && mobileChanged(patch.mobile, row.mobile);
+      const contactChanging = (patch.name !== undefined && patch.name !== row.name) || mobileChanging;
+      let contact: { name: string; mobile: string | null } | undefined;
+      if (contactChanging || !row.customer_id) {
+        contact = { name: nextName, mobile: nextMobile };
+        // A lead without a customer resolves one by find-or-create (an
+        // automatic match, not a repoint). A lead WITH a customer whose mobile
+        // edit lands on another customer's key is a collision: batch save is
+        // all-or-nothing, so the row is reported and nothing saves.
+        const collision = row.customer_id && mobileChanging
+          ? await mobileEditCollision(trx, row.customer_id, nextMobile, row.mobile)
+          : null;
+        if (collision) {
+          errors.push({
+            leadId: item.id,
+            kind: "validation",
+            field: "mobile",
+            message: `${collisionMessage(collision)}. Open the lead to link them.`,
+          });
+          continue;
+        }
+      }
+      applicable.push({ item, row, set, contact });
     }
     if (errors.length) return { ok: false as const, errors };
 
     const saved: string[] = [];
-    for (const { item, row, set } of applicable) {
+    for (const { item, row, set, contact } of applicable) {
       const patch = item.patch as Patch;
+      if (contact) {
+        let customerId = row.customer_id;
+        if (!customerId) {
+          const created = await findOrCreateCustomer(trx, {
+            name: contact.name,
+            mobile: contact.mobile,
+            telegramChatId: row.telegram_chat_id,
+            createdBy: session.user.id,
+          });
+          customerId = created.customerId;
+          set.customer_id = customerId;
+        } else {
+          const result = await setCustomerContact(trx, customerId, {
+            name: contact.name,
+            mobile: contact.mobile,
+          }, { base: { name: row.name, mobile: row.mobile } });
+          if (result.collision) {
+            abortWith({
+              ok: false as const,
+              errors: [{
+                leadId: item.id,
+                kind: "validation" as const,
+                field: "mobile",
+                message: `${collisionMessage(result.collision)}. Open the lead to link them.`,
+              }],
+            });
+          }
+          if (result.nameOrSalutationChanged) {
+            const customer = await trx.selectFrom("customers").select("salutation").where("id", "=", customerId).executeTakeFirst();
+            await queueZohoSalutationSync(trx, customerId, customer?.salutation ?? null);
+            zohoSyncCustomerIds.push(customerId);
+          }
+        }
+      }
       if (set.funnel_stage !== undefined || set.move_in_date !== undefined || set.last_outcome !== undefined) {
         set.dismissed_recommendations = sql`'{}'::text[]`;
       }
@@ -142,8 +210,15 @@ export async function saveLeadBatch(input: unknown): Promise<
       saved.push(item.id);
     }
     return { ok: true as const, saved, skipped };
+  })).catch((error: unknown) => {
+    const readable = identityWriteError(error);
+    if (readable instanceof UserFacingError) {
+      return { ok: false as const, errors: [{ leadId: "", kind: "validation" as const, message: readable.message }] };
+    }
+    throw error;
   });
   if (!outcome.ok) return outcome;
   for (const id of outcome.saved) revalidateLead(id);
+  for (const customerId of [...new Set(zohoSyncCustomerIds)]) await syncZohoSalutation(customerId);
   return outcome;
 }

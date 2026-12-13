@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Search } from "lucide-react";
 
 import { PhoneInput } from "@/components/forms/phone-input";
@@ -13,6 +13,18 @@ export type CustomerChoice =
   | { mode: "existing"; customer_id: string; label: string }
   | { mode: "new"; name: string; mobile: string };
 
+/** The customer a lead already belongs to (the picker's starting choice). */
+export type LeadCustomer = { id: string; name: string; mobile: string | null; telegram_chat_id: string | null };
+
+/** "<name> · <mobile or Telegram>", in plain words when neither is on file. */
+export function customerContactLabel(customer: { mobile: string | null; telegram_chat_id: string | null }): string {
+  return customer.mobile ?? (customer.telegram_chat_id ? `Telegram ${customer.telegram_chat_id}` : "No mobile or Telegram on file");
+}
+
+export function existingCustomerChoice(customer: LeadCustomer): CustomerChoice {
+  return { mode: "existing", customer_id: customer.id, label: `${customer.name} · ${customerContactLabel(customer)}` };
+}
+
 // Taken from the action rather than restated. order_count comes back as a
 // bigint, which node-pg does NOT parse — it arrives as a string at runtime even
 // though the column is numeric. Every use goes through Number().
@@ -21,11 +33,13 @@ type Match = Awaited<ReturnType<typeof searchCustomers>>[number];
 export function CustomerPicker({
   defaultName,
   defaultMobile,
+  mobileRequired = true,
   value,
   onChange,
 }: {
   defaultName: string;
   defaultMobile: string | null;
+  mobileRequired?: boolean;
   value: CustomerChoice;
   onChange: (choice: CustomerChoice) => void;
 }) {
@@ -34,12 +48,23 @@ export function CustomerPicker({
   const [searched, setSearched] = useState(false);
   const [pending, start] = useTransition();
 
-  function search() {
+  function search(value = term) {
     start(async () => {
-      setMatches(await searchCustomers(term));
+      setMatches(await searchCustomers(value));
       setSearched(true);
     });
   }
+
+  // The pre-filled mobile is searched as soon as the picker opens, so an
+  // existing customer with that number is offered without an extra click.
+  const autoSearched = useRef(false);
+  useEffect(() => {
+    if (autoSearched.current) return;
+    autoSearched.current = true;
+    if ((defaultMobile ?? "").replace(/\D/g, "").length >= 4) search(defaultMobile ?? "");
+    // Mount-only: later edits are searched on demand.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div className="rounded-lg border border-slate-200 p-3">
@@ -70,7 +95,7 @@ export function CustomerPicker({
           type="button"
           variant="outline"
           size="lg"
-          onClick={search}
+          onClick={() => search()}
           disabled={pending || term.trim().length < 2}
         >
           <Search aria-hidden />
@@ -89,13 +114,7 @@ export function CustomerPicker({
                 <button
                   type="button"
                   aria-pressed={selected}
-                  onClick={() =>
-                    onChange({
-                      mode: "existing",
-                      customer_id: m.id,
-                      label: `${m.name} · ${m.mobile}`,
-                    })
-                  }
+                  onClick={() => onChange(existingCustomerChoice({ id: m.id, name: m.name, mobile: m.mobile, telegram_chat_id: m.telegram_chat_id }))}
                   className={`w-full rounded-md border px-3 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-teal-600/50 ${
                     selected
                       ? "border-teal-600 bg-teal-50"
@@ -103,7 +122,7 @@ export function CustomerPicker({
                   }`}
                 >
                   <span className="font-medium text-slate-900">{m.name}</span>
-                  <span className="text-slate-500"> · {m.mobile}</span>
+                  <span className="text-slate-500"> · {customerContactLabel(m)}</span>
                   {/* Duplicate names are common; the order count disambiguates. */}
                   <span className="ml-2 text-xs text-slate-400">
                     {orders} order{orders === 1 ? "" : "s"}
@@ -158,22 +177,20 @@ export function CustomerPicker({
             />
           </div>
           <div>
-            {/* 146 of 244 leads have no mobile, and customers.mobile is NOT
-                NULL — for most leads this is a field the consultant has to fill
-                in at booking, not one that carries over. Marked required here
-                so the browser says so before the server action has to. */}
+            {/* Mobile is required only when the lead has no other identity key
+                (an existing mobile or Telegram chat). */}
             <Label
               htmlFor="customer-mobile"
               className="text-xs font-medium uppercase tracking-wide text-slate-500"
             >
-              Mobile <span className="text-red-600">*</span>
+              Mobile {mobileRequired ? <span className="text-red-600">*</span> : null}
             </Label>
             <PhoneInput
               id="customer-mobile"
               value={value.mobile}
               onChange={(mobile) => onChange({ ...value, mobile })}
               placeholder="e.g. 9843 9326"
-              required
+              required={mobileRequired}
               label="Mobile"
               inputClassName="mt-1 h-9 border-slate-200 w-full rounded-md bg-white px-3 text-sm outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
               selectClassName="mt-1 h-9 border-slate-200 w-full rounded-md bg-white px-3 text-sm outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-100"

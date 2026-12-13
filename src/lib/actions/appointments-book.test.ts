@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   lead: undefined as Record<string, unknown> | undefined,
   existingAppointment: undefined as { id: string } | undefined,
   consultant: undefined as { id: string } | undefined,
+  findOrCreateCustomer: vi.fn(), setCustomerContact: vi.fn(), findCollision: vi.fn(), lockLiveCustomer: vi.fn(),
   appointmentsWhere: [] as unknown[][],
   inserts: [] as { table: string; values: Record<string, unknown> }[],
 }));
@@ -16,6 +17,17 @@ vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.requireRole }));
 vi.mock("@/lib/calendar/sync", () => ({ syncAppointment: mocks.syncAppointment, unsyncAppointment: mocks.unsyncAppointment }));
 vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction } }));
+vi.mock("@/lib/customers/identity", () => ({
+  findOrCreateCustomer: mocks.findOrCreateCustomer,
+  setCustomerContact: mocks.setCustomerContact,
+  findCollision: mocks.findCollision,
+  lockLiveCustomer: mocks.lockLiveCustomer,
+}));
+vi.mock("@/lib/customers/confirm-link", () => ({
+  executeConfirmedCustomerLink: vi.fn(),
+  canActorLinkCustomers: vi.fn(async () => true),
+}));
+vi.mock("@/lib/zoho/salutation-sync", () => ({ queueZohoSalutationSync: vi.fn(), syncZohoSalutation: vi.fn() }));
 
 import { bookAppointment } from "./appointments";
 
@@ -45,12 +57,16 @@ const resultFor = (table: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.lead = { funnel_stage: "Qualify Lead", last_outcome: "Awaiting Customer", next_action_date: "2026-11-20", is_archived: false };
+  mocks.lead = { funnel_stage: "Qualify Lead", last_outcome: "Awaiting Customer", next_action_date: "2026-11-20", is_archived: false, customer_id: null, name: "Bren", mobile: null, telegram_chat_id: null, updated_at: new Date("2026-12-01T00:00:00Z") };
+  mocks.findOrCreateCustomer.mockResolvedValue({ customerId: "customer-1", matchedBy: null, savedName: "Bren" });
+  mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-1", changed: false, nameOrSalutationChanged: false });
+  mocks.findCollision.mockResolvedValue(null);
+  mocks.lockLiveCustomer.mockResolvedValue({ id: "customer-1" });
   mocks.existingAppointment = undefined;
   mocks.consultant = { id: CONSULTANT };
   mocks.appointmentsWhere = [];
   mocks.inserts = [];
-  mocks.requireRole.mockResolvedValue({ user: { id: OWNER } });
+  mocks.requireRole.mockResolvedValue({ user: { id: OWNER }, profile: { role: "consultant" } });
   mocks.syncAppointment.mockResolvedValue({ ok: true });
   mocks.selectFrom.mockImplementation((table: string) => {
     const builder: Record<string, unknown> = {};
@@ -101,8 +117,8 @@ describe("bookAppointment stage gating", () => {
   it("audits the move to Attend Appointment from the actual prior stage", async () => {
     mocks.lead!.funnel_stage = "Decision Pending";
     await bookAppointment(booking());
-    expect(mocks.inserts.map(entry => entry.table)).toEqual(["customers", "appointments", "appointment_events", "lead_stage_events"]);
-    expect(mocks.inserts[3].values).toMatchObject({
+    expect(mocks.inserts.map(entry => entry.table)).toEqual(["appointments", "appointment_events", "lead_stage_events"]);
+    expect(mocks.inserts[2].values).toMatchObject({
       lead_id: LEAD, from_stage: "Decision Pending", to_stage: "Attend Appointment", source: "system",
     });
   });
@@ -116,7 +132,7 @@ describe("bookAppointment stage gating", () => {
 
   it.each(["Won", "Lost", "Not Qualified"] as const)("rejects a %s lead before writing anything", async stage => {
     mocks.lead!.funnel_stage = stage;
-    await expect(bookAppointment(booking())).rejects.toThrow(/closed/);
+    await expect(bookAppointment(booking())).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/closed/) });
     expect(mocks.insertInto).not.toHaveBeenCalled();
     expect(mocks.updateTable).not.toHaveBeenCalled();
     expect(mocks.syncAppointment).not.toHaveBeenCalled();
@@ -125,7 +141,7 @@ describe("bookAppointment stage gating", () => {
 
   it.each([undefined, { is_archived: true }])("rejects a missing or archived lead before writing", async archived => {
     mocks.lead = archived === undefined ? undefined : { ...mocks.lead, is_archived: true };
-    await expect(bookAppointment(booking())).rejects.toThrow("no longer available");
+    await expect(bookAppointment(booking())).resolves.toMatchObject({ ok: false, error: expect.stringContaining("no longer available") });
     expect(mocks.insertInto).not.toHaveBeenCalled();
     expect(mocks.syncAppointment).not.toHaveBeenCalled();
   });
@@ -134,7 +150,7 @@ describe("bookAppointment stage gating", () => {
 describe("bookAppointment guards", () => {
   it("refuses a second booking while one is still scheduled", async () => {
     mocks.existingAppointment = { id: APPOINTMENT };
-    await expect(bookAppointment(booking())).rejects.toThrow("already has a scheduled appointment");
+    await expect(bookAppointment(booking())).resolves.toMatchObject({ ok: false, error: expect.stringContaining("already has a scheduled appointment") });
     expect(mocks.insertInto).not.toHaveBeenCalled();
     expect(mocks.syncAppointment).not.toHaveBeenCalled();
   });
@@ -147,7 +163,7 @@ describe("bookAppointment guards", () => {
 
   it("rejects an inactive or non-consultant assignee before writing", async () => {
     mocks.consultant = undefined;
-    await expect(bookAppointment(booking())).rejects.toThrow("Select an active consultant");
+    await expect(bookAppointment(booking())).resolves.toMatchObject({ ok: false, error: "Select an active consultant" });
     expect(mocks.insertInto).not.toHaveBeenCalled();
     expect(mocks.syncAppointment).not.toHaveBeenCalled();
   });

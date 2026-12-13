@@ -102,9 +102,12 @@ async function main() {
 
     // Manual Won now persists without a linked order and still derives status.
     const manualLeadId = randomUUID();
+    // Phase 18A: every lead has a customer (rollback-only, so a throwaway row).
+    const manualCustomerId = randomUUID();
+    await sql`insert into public.customers (id, name) values (${manualCustomerId}::uuid, 'Manual Won verification')`.execute(db);
     await sql`
-      insert into public.leads (id, lead_ref, name, contact_channel, owner_id, lead_status, funnel_stage, first_initiated_at)
-      values (${manualLeadId}::uuid, 'VERIFY-MANUAL-WON', 'Manual Won verification', 'Other', ${owner.id}::uuid, 'Active', 'Won', now())
+      insert into public.leads (id, customer_id, lead_ref, name, contact_channel, owner_id, lead_status, funnel_stage, first_initiated_at)
+      values (${manualLeadId}::uuid, ${manualCustomerId}::uuid, 'VERIFY-MANUAL-WON', 'Manual Won verification', 'Other', ${owner.id}::uuid, 'Active', 'Won', now())
     `.execute(db);
     await sql`set constraints all immediate`.execute(db);
     const derived = (await sql<{ lead_status: string }>`select lead_status from public.leads where id = ${manualLeadId}::uuid`.execute(db)).rows[0]?.lead_status;
@@ -163,9 +166,11 @@ async function main() {
       await sql`savepoint sp_enforce`.execute(db);
       let enforced = "";
       try {
+        const enforcedCustomerId = randomUUID();
+        await sql`insert into public.customers (id, name) values (${enforcedCustomerId}::uuid, 'Enforced Won verification')`.execute(db);
         await sql`
-          insert into public.leads (id, lead_ref, name, contact_channel, owner_id, lead_status, funnel_stage, first_initiated_at)
-          values (${randomUUID()}::uuid, 'VERIFY-ENFORCED-WON', 'Enforced Won verification', 'Other', ${owner.id}::uuid, 'Active', 'Won', now())
+          insert into public.leads (id, customer_id, lead_ref, name, contact_channel, owner_id, lead_status, funnel_stage, first_initiated_at)
+          values (${randomUUID()}::uuid, ${enforcedCustomerId}::uuid, 'VERIFY-ENFORCED-WON', 'Enforced Won verification', 'Other', ${owner.id}::uuid, 'Active', 'Won', now())
         `.execute(db);
         await sql`set constraints all immediate`.execute(db);
       } catch (error) { enforced = error instanceof Error ? error.message : String(error); }

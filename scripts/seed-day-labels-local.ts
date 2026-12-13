@@ -21,6 +21,7 @@
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import type { DB, FulfilmentStatus } from "../src/lib/db/schema";
+import { mobileKey } from "../src/lib/customers/identity-key";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
@@ -75,7 +76,8 @@ async function seed() {
     if (!(await existing("customers", [CUSTOMER_ID])).has(CUSTOMER_ID)) {
       await trx
         .insertInto("customers")
-        .values({ id: CUSTOMER_ID, name: "DAYLABEL-QA Fixture Customer", mobile: "90000001" })
+        // Phase 18A: keep the stored identity key in step with the mobile.
+        .values({ id: CUSTOMER_ID, name: "DAYLABEL-QA Fixture Customer", mobile: "90000001", mobile_key: mobileKey("90000001") })
         .execute();
     }
 

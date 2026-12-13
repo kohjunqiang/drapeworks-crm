@@ -141,8 +141,8 @@ describe("appointment new customer — mobile", () => {
     customer: { mode: "new" as const, name: "Bren", mobile },
   });
 
-  it("stays required and canonicalises readable numbers", () => {
-    expect(appointmentCreateSchema.safeParse(booking("")).success).toBe(false);
+  it("is optional at the schema boundary and canonicalises readable numbers", () => {
+    expect(appointmentCreateSchema.safeParse(booking("")).success).toBe(true);
     const parsed = appointmentCreateSchema.parse(booking("+60 12 345 6789"));
     expect(parsed.customer.mode === "new" && parsed.customer.mobile).toBe("+60123456789");
     const hidden = appointmentCreateSchema.parse(booking("\u200B+60\u202F12 345 6789"));

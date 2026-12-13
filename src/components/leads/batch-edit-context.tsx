@@ -425,7 +425,9 @@ export function LeadBatchProvider({ children, currentPage, actorId }: { children
               const errors = { ...entry.errors };
               if (error.field) errors[error.field] = error.message;
               else errors.__lead = error.message;
-              next[error.leadId] = { ...entry, errors, conflict: error.latest ?? entry.conflict };
+              // A field error (e.g. a mobile that matches another customer) may sit
+              // in the collapsed "More fields" panel — open it so the error shows.
+              next[error.leadId] = { ...entry, errors, conflict: error.latest ?? entry.conflict, expanded: entry.expanded || Boolean(error.field) };
             }
             return next;
           });

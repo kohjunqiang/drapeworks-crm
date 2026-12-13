@@ -8,12 +8,22 @@ const mocks = vi.hoisted(() => ({
   updates: [] as Record<string, unknown>[],
   updateResult: { id: "x" } as { id: string } | undefined,
   inserts: [] as { table: string; values: Record<string, unknown> }[],
+  findOrCreateCustomer: vi.fn(), setCustomerContact: vi.fn(), findCollision: vi.fn(),
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.requireRole }));
 vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction, selectFrom: mocks.selectFrom } }));
+vi.mock("@/lib/customers/identity", () => ({
+  findOrCreateCustomer: mocks.findOrCreateCustomer,
+  setCustomerContact: mocks.setCustomerContact,
+  findCollision: mocks.findCollision,
+  identityWriteError: (error: unknown) => error,
+  CustomerIdentityError: class CustomerIdentityError extends Error {},
+  mobileEditCollision: mocks.findCollision,
+}));
+vi.mock("@/lib/zoho/salutation-sync", () => ({ queueZohoSalutationSync: vi.fn(), syncZohoSalutation: vi.fn() }));
 
 import { getLeadBatchEditData, saveLeadBatch } from "./leads-batch";
 
@@ -32,6 +42,7 @@ const row = (id: string, over: Record<string, unknown> = {}) => ({
   interaction_summary: null, quotation_breakdown: null, historical_summary: null,
   latest_quote_note: null, renovation_buying_stage: null, engagement_quality: null,
   latest_quote_cents: null, assigned_consultant_id: owner, owner_id: owner,
+  customer_id: `customer-${id.slice(-1)}`, telegram_chat_id: null,
   ...over,
 });
 const item = (id: string, patch: Record<string, unknown>, expected = version) =>
@@ -43,7 +54,10 @@ beforeEach(() => {
   mocks.updates = [];
   mocks.updateResult = undefined;
   mocks.inserts = [];
-  mocks.requireRole.mockResolvedValue({ user: { id: owner } });
+  mocks.requireRole.mockResolvedValue({ user: { id: owner }, profile: { role: "consultant" } });
+  mocks.findOrCreateCustomer.mockImplementation(async (_trx: unknown, input: { name: string }) => ({ customerId: `customer-${input.name}`, matchedBy: null, savedName: input.name }));
+  mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-a", changed: false, nameOrSalutationChanged: false });
+  mocks.findCollision.mockResolvedValue(null);
   let requestedIds: string[] | null = null;
   const select = {
     select: vi.fn().mockReturnThis(),

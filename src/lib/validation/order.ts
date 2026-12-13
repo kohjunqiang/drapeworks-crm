@@ -406,6 +406,8 @@ export const orderCreateSchema = z.object({
   appointment_id: optionalAppointmentId,
   lead_id: optionalLeadId,
   customer_id: optionalCustomerId,
+  link_customer_id: optionalCustomerId,
+  lead_expected_updated_at: z.coerce.date().optional(),
 });
 
 // Draft variant: relaxed validation so consultants can persist a half-finished
@@ -468,6 +470,8 @@ export const orderDraftSchema = z.object({
   appointment_id: optionalAppointmentId,
   lead_id: optionalLeadId,
   customer_id: optionalCustomerId,
+  link_customer_id: optionalCustomerId,
+  lead_expected_updated_at: z.coerce.date().optional(),
 });
 
 export type OrderDraftInput = z.infer<typeof orderDraftSchema>;
@@ -507,6 +511,8 @@ export const orderEditSchema = z
     customer: customerSchema,
     order: orderMetaSchema,
     rooms: z.array(roomEditSchema).min(1, "Add at least one room"),
+    link_customer_id: optionalCustomerId,
+    lead_expected_updated_at: z.coerce.date().optional(),
   })
   .superRefine(requireSiteAddressWhenNotDraft);
 

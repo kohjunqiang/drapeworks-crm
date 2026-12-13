@@ -8,6 +8,7 @@ import { z } from "zod";
 import { Search } from "lucide-react";
 import { toast } from "sonner";
 
+import { CustomerMatchPanel, type CustomerMatch } from "@/components/customers/customer-match-panel";
 import { DialogActionBar } from "@/components/forms/form-action-bar";
 import { Button } from "@/components/ui/button";
 import {
@@ -44,7 +45,9 @@ type WonInput = z.input<typeof markAsWonSchema>;
 
 // The server re-checks everything; this is only so the dialog can explain
 // the next step instead of offering a dead-end confirm button.
-function blocker(order: OrderLike, leadId: string, leadCustomerId: string | null): string | null {
+// A different customer is no longer a client-side dead end: the server answers
+// with the identity match and the dialog offers Link (Phase 18A).
+function blocker(order: OrderLike, leadId: string): string | null {
   if (order.is_draft) {
     return "This order is still a draft consultation. Finish the consultation and record the deposit before marking the lead Won.";
   }
@@ -53,9 +56,6 @@ function blocker(order: OrderLike, leadId: string, leadCustomerId: string | null
   }
   if (statusIndex(order.current_status) < statusIndex("deposit_received")) {
     return `This order is at ${STATUS_LABELS[order.current_status]}. Record the deposit on the order first, then mark the lead Won.`;
-  }
-  if (leadCustomerId && order.customer_id !== leadCustomerId) {
-    return "This order belongs to a different customer than this lead. Choose an order for the same customer.";
   }
   return null;
 }
@@ -98,6 +98,7 @@ export function MarkAsWonDialog({
   const [searching, startSearch] = useTransition();
   const [pending, start] = useTransition();
   const [selected, setSelected] = useState<OrderLike | null>(null);
+  const [collision, setCollision] = useState<CustomerMatch | null>(null);
 
   const form = useForm<WonInput>({
     resolver: zodResolver(markAsWonSchema),
@@ -109,6 +110,7 @@ export function MarkAsWonDialog({
     setOpen(true);
     setLoading(true);
     setSelected(null);
+    setCollision(null);
     setResults([]);
     setSearched(false);
     setTerm("");
@@ -156,6 +158,8 @@ export function MarkAsWonDialog({
 
   function choose(order: OrderLike) {
     setSelected(order);
+    setCollision(null);
+    form.setValue("link_customer_id", undefined);
     form.setValue("order_id", order.id, { shouldValidate: true });
     form.setValue("replace_linked_order", false);
   }
@@ -165,9 +169,13 @@ export function MarkAsWonDialog({
       try {
         const result = await markLeadAsWon(values);
         if (!result.ok) {
+          setCollision(result.collision ?? null);
+          // A Link confirmation is good for one submission only.
+          form.setValue("link_customer_id", undefined);
           toast.error(result.error);
           return;
         }
+        setCollision(null);
         toast.success("Lead marked Won");
         setOpen(false);
         await onWon?.();
@@ -190,7 +198,7 @@ export function MarkAsWonDialog({
       && linkedStatusIdx >= statusIndex("deposit_received"),
   );
   const selectedBlocker = lead && selected
-    ? blocker(selected, lead.id, lead.customer_id)
+    ? blocker(selected, lead.id)
     : null;
   const replaceConfirmed = form.watch("replace_linked_order") === true;
   const canConfirm = Boolean(
@@ -321,6 +329,8 @@ export function MarkAsWonDialog({
                       )}
                     </div>
                   ) : null}
+
+                  {collision ? <CustomerMatchPanel match={collision} pending={pending} linkLabel="Link customers and mark Won" onLink={customerId => { form.setValue("link_customer_id", customerId, { shouldValidate: true }); void onSubmit(); }}/> : null}
 
                   <DialogActionBar className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2 sm:gap-3 pt-1">
                     <Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={pending} className="h-11 sm:h-8">Cancel</Button>

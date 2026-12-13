@@ -275,7 +275,7 @@ export default async function EditOrderPage({
       customer: {
         name: order.customer_name,
         salutation: order.customer_salutation ?? "",
-        mobile: order.customer_mobile,
+        mobile: order.customer_mobile ?? "",
         email: order.customer_email ?? "",
       },
       order: {
@@ -400,7 +400,7 @@ export default async function EditOrderPage({
   const defaultValues: OrderEditInput = {
     customer: {
       name: order.customer_name,
-      mobile: order.customer_mobile,
+      mobile: order.customer_mobile ?? "",
       email: order.customer_email ?? "",
       salutation: order.customer_salutation ?? "",
     },

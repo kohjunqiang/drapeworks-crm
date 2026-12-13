@@ -76,7 +76,7 @@ export async function loadRepeatCustomerRows() {
       customer = {
         customer_id: row.customer_id,
         customer_name: row.customer_name,
-        customer_mobile: row.customer_mobile,
+        customer_mobile: row.customer_mobile ?? "",
         development: row.development,
         has_pre_deposit_order: false,
       };
@@ -150,7 +150,7 @@ export async function loadCustomerPrefill(
     customer: {
       name: match.name,
       salutation: match.salutation ?? undefined,
-      mobile: match.mobile,
+      mobile: match.mobile ?? "",
       email: match.email ?? undefined,
     },
     development: match.development,

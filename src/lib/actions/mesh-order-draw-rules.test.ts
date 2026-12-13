@@ -30,7 +30,11 @@ vi.mock("@/lib/actions/order-customer", () => ({
     customerId: "customer",
     appointmentId: null,
     leadId: null,
+    resyncAppointmentIds: [],
   }),
+  applyCustomerContactEdit: vi.fn(async (_trx: unknown, input: { customerId: string }) => ({
+    customerId: input.customerId, nameOrSalutationChanged: false, resyncAppointmentIds: [],
+  })),
   completeAppointmentForOrder: mocks.completeAppointmentForOrder,
   updateOrderCustomerIdentity: vi.fn(),
 }));
@@ -47,6 +51,16 @@ vi.mock("@/lib/zoho/salutation-sync", () => ({
   queueZohoSalutationSync: mocks.queueZohoSalutationSync,
   syncZohoSalutation: mocks.syncZohoSalutation,
 }));
+vi.mock("@/lib/customers/identity", () => ({
+  findCollision: vi.fn(async () => null),
+  lockIdentityKeys: vi.fn(async () => {}),
+  identityWriteError: (error: unknown) => error,
+  setCustomerContact: vi.fn(async () => ({ collision: null, customerId: "customer", changed: false, nameOrSalutationChanged: false })),
+  CustomerIdentityError: class CustomerIdentityError extends Error {},
+  mobileEditCollision: vi.fn(async () => null),
+}));
+vi.mock("@/lib/customers/confirm-link", () => ({ executeConfirmedCustomerLink: vi.fn(), linkDecision: vi.fn(async () => ({ canLink: true, refusal: null })) }));
+vi.mock("@/lib/calendar/sync", () => ({ syncAppointment: vi.fn() }));
 
 import { createMeshOrder, createMeshOrderDraft, updateMeshOrder } from "./mesh-orders";
 
@@ -264,6 +278,7 @@ describe("mesh order draw-rule enforcement", () => {
       true,
     );
 
+    if ("refused" in result) throw new Error(result.error);
     expect(result.orderId).toBe(ORDER_ID);
     expect(mocks.loadMeshDrawRules).not.toHaveBeenCalled();
     const panelInsert = writes.find(

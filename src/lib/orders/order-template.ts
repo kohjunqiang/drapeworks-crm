@@ -223,7 +223,7 @@ export async function loadCurtainOrderTemplate(
       customer: {
         name: order.customer_name,
         salutation: order.customer_salutation ?? "",
-        mobile: order.customer_mobile,
+        mobile: order.customer_mobile ?? "",
         email: order.customer_email ?? "",
       },
       order: orderDefaults(order),
@@ -367,7 +367,7 @@ export async function loadMeshOrderTemplate(
       customer: {
         name: order.customer_name,
         salutation: order.customer_salutation ?? "",
-        mobile: order.customer_mobile,
+        mobile: order.customer_mobile ?? "",
         email: order.customer_email ?? "",
       },
       order: orderDefaults(order),

@@ -7,9 +7,11 @@ import { redirect } from "next/navigation";
 import type { Kysely, Transaction } from "kysely";
 
 import {
+  applyCustomerContactEdit,
   completeAppointmentForOrder,
   resolveOrderCustomer,
 } from "@/lib/actions/order-customer";
+import { identityRefusal, type CustomerCollisionRefusal } from "@/lib/customers/collision";
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
 import type { DB } from "@/lib/db/schema";
@@ -44,6 +46,7 @@ import {
   type MeshOrderEditInput,
 } from "@/lib/validation/mesh";
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
+import { syncAppointment } from "@/lib/calendar/sync";
 
 // Mesh consultations. Parallel to actions/orders.ts rather than branching
 // inside it: the line-item half shares nothing with curtains, while the order
@@ -164,7 +167,7 @@ function savedExemptionStillApplies(
   );
 }
 
-export async function createMeshOrder(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[] }> {
+export async function createMeshOrder(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[] } | CustomerCollisionRefusal> {
   const session = await requireRole(["consultant", "admin"]);
   const parsed: MeshOrderCreateInput = meshOrderCreateSchema.parse(input);
   await assertBuildable(parsed.rooms);
@@ -172,6 +175,7 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
   const copiedPhotoPaths: string[] = [];
   let orderId: string;
   let customerIdForSync: string | null = null;
+  const resyncAppointmentIds: string[] = [];
   const roomIds: string[] = [];
   try {
     orderId = await db.transaction().execute(async (trx) => {
@@ -182,8 +186,14 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
       parsed.customer,
       session.user.id,
       parsed.customer_id,
+      {
+        linkCustomerId: parsed.link_customer_id,
+        leadExpectedUpdatedAt: parsed.lead_expected_updated_at,
+        actorRole: session.profile.role === "admin" ? "admin" : "consultant",
+      },
     );
     customerIdForSync = customer.customerId;
+    resyncAppointmentIds.push(...customer.resyncAppointmentIds);
 
     const order = await trx
       .insertInto("orders")
@@ -261,10 +271,13 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
     });
   } catch (error) {
     await sweepPhotoStorage(copiedPhotoPaths, "createMeshOrder template rollback");
+    const refusal = identityRefusal(error);
+    if (refusal) return refusal;
     throw error;
   }
 
   await stampQuoteBaseline(orderId);
+  for (const appointmentId of [...new Set(resyncAppointmentIds)]) await syncAppointment(appointmentId);
 
   if (customerIdForSync) {
     await syncZohoSalutation(customerIdForSync);
@@ -279,7 +292,7 @@ export async function updateMeshOrder(
   orderId: string,
   input: unknown,
   returnRoomIds = false,
-): Promise<{ roomIds: string[] }> {
+): Promise<{ roomIds: string[] } | CustomerCollisionRefusal> {
   if (typeof orderId !== "string" || orderId.length === 0) {
     throw new Error("Invalid order id");
   }
@@ -288,9 +301,12 @@ export async function updateMeshOrder(
   const parsed: MeshOrderEditInput = meshOrderEditSchema.parse(input);
 
   const orphanStoragePaths: string[] = [];
+  const resyncAppointmentIds: string[] = [];
 
   let customerIdForSync: string | null = null;
-  const roomIds = await db.transaction().execute(async (trx) => {
+  let roomIds: string[];
+  try {
+  roomIds = await db.transaction().execute(async (trx) => {
     const order = await trx
       .selectFrom("orders")
       .select([
@@ -398,20 +414,30 @@ export async function updateMeshOrder(
       }
     }
 
-    await trx
-      .updateTable("customers")
-      .set({
-        name: parsed.customer.name,
-        salutation: parsed.customer.salutation?.trim() || null,
-        mobile: parsed.customer.mobile,
-        email: parsed.customer.email ?? null,
-      })
-      .where("id", "=", order.customer_id)
-      .execute();
+    // Explicit contact edit through the order form: a mobile that belongs to
+    // another customer is a collision (Link or ask an admin), never a silent
+    // overwrite. Refusals roll the transaction back and return readably.
+    const edited = await applyCustomerContactEdit(trx, {
+      customerId: order.customer_id,
+      leadId: order.lead_id,
+      customer: parsed.customer,
+      salutation: parsed.customer.salutation?.trim() || null,
+      userId: session.user.id,
+      options: {
+        linkCustomerId: parsed.link_customer_id,
+        leadExpectedUpdatedAt: parsed.lead_expected_updated_at,
+        actorRole: isAdmin ? "admin" : "consultant",
+      },
+    });
+    const effectiveCustomerId = edited.customerId;
+    customerIdForSync = effectiveCustomerId;
+    resyncAppointmentIds.push(...edited.resyncAppointmentIds);
 
-    // Queue the title push atomically with the save (same contract as the
-    // curtain order edit) so a lost post-commit sync stays visibly retryable.
-    await queueZohoSalutationSync(trx, order.customer_id, parsed.customer.salutation?.trim() || null);
+    // Queue the title push atomically with the save — the post-commit sync
+    // then confirms or leaves this marker visible for retry.
+    if (edited.nameOrSalutationChanged) {
+      await queueZohoSalutationSync(trx, effectiveCustomerId, parsed.customer.salutation?.trim() || null);
+    }
 
     // product_line is deliberately absent — an order's product line is
     // immutable, and no edit schema can express it.
@@ -508,9 +534,15 @@ export async function updateMeshOrder(
 
     return keepRoomIds;
   });
+  } catch (error) {
+    const refusal = identityRefusal(error);
+    if (refusal) return refusal;
+    throw error;
+  }
 
   await sweepPhotoStorage(orphanStoragePaths, "updateMeshOrder");
   await stampQuoteBaseline(orderId);
+  for (const appointmentId of [...new Set(resyncAppointmentIds)]) await syncAppointment(appointmentId);
 
   if (customerIdForSync) {
     await syncZohoSalutation(customerIdForSync);
@@ -526,13 +558,14 @@ export async function updateMeshOrder(
 
 // Saves a partially-filled mesh consultation. Only customer.name is required;
 // rooms and panels can be empty.
-export async function createMeshOrderDraft(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[] }> {
+export async function createMeshOrderDraft(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[] } | CustomerCollisionRefusal> {
   const session = await requireRole(["consultant", "admin"]);
   const parsed: MeshOrderDraftInput = meshOrderDraftSchema.parse(input);
 
   const copiedPhotoPaths: string[] = [];
   let orderId: string;
   let customerIdForSync: string | null = null;
+  const resyncAppointmentIds: string[] = [];
   const roomIds: string[] = [];
   try {
     orderId = await db.transaction().execute(async (trx) => {
@@ -543,8 +576,14 @@ export async function createMeshOrderDraft(input: unknown, returnRoomIds = false
       parsed.customer,
       session.user.id,
       parsed.customer_id,
+      {
+        linkCustomerId: parsed.link_customer_id,
+        leadExpectedUpdatedAt: parsed.lead_expected_updated_at,
+        actorRole: session.profile.role === "admin" ? "admin" : "consultant",
+      },
     );
     customerIdForSync = customer.customerId;
+    resyncAppointmentIds.push(...customer.resyncAppointmentIds);
 
     const order = await trx
       .insertInto("orders")
@@ -611,10 +650,13 @@ export async function createMeshOrderDraft(input: unknown, returnRoomIds = false
     });
   } catch (error) {
     await sweepPhotoStorage(copiedPhotoPaths, "createMeshOrderDraft template rollback");
+    const refusal = identityRefusal(error);
+    if (refusal) return refusal;
     throw error;
   }
 
   await stampQuoteBaseline(orderId);
+  for (const appointmentId of [...new Set(resyncAppointmentIds)]) await syncAppointment(appointmentId);
 
   if (customerIdForSync) {
     await syncZohoSalutation(customerIdForSync);

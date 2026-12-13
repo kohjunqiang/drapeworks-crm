@@ -5,6 +5,7 @@ import { sql, type Transaction } from "kysely";
 import type { DB } from "@/lib/db/schema";
 import { QUEUED_MESSAGE } from "@/lib/zoho/salutation-sync";
 import { UserFacingError } from "@/lib/user-facing-error";
+import { lockLiveCustomer } from "@/lib/customers/identity";
 
 // The Zoho customer link is customer-global — every order of the customer
 // shares it — so changing it must check ALL of them — not just the order in
@@ -66,6 +67,10 @@ export async function writeCustomerZohoLink(trx: Transaction<DB>, input: {
   // path takes, so a relink never holds the link lock while waiting on an
   // order or quotation lock that a claim already owns.
   await assertCustomerRelinkSafe(trx, input.customerId);
+  // A merged customer is no longer an identity row: its link would be
+  // invisible to the survivor (links never move), so refuse it here — after
+  // the order locks, matching the merge's orders → customers lock order.
+  await lockLiveCustomer(trx, input.customerId);
   const locked = await trx.selectFrom("customer_zoho_links").select("zoho_contact_id")
     .where("customer_id", "=", input.customerId).forUpdate().executeTakeFirst();
   if (locked?.zoho_contact_id === input.contactId) return false;

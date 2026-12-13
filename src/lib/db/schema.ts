@@ -636,10 +636,27 @@ export interface Customers {
   created_by: string | null;
   email: string | null;
   id: Generated<string>;
-  mobile: string;
+  identity_note: string | null;
+  identity_suppressed: Generated<boolean>;
+  merged_at: Timestamp | null;
+  merged_by: string | null;
+  merged_into_id: string | null;
+  mobile: string | null;
+  mobile_key: string | null;
   name: string;
   salutation: string | null;
+  telegram_chat_id: string | null;
   updated_at: Generated<Timestamp>;
+}
+
+export interface CustomerMerges {
+  actor_id: string;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  merged_id: string;
+  moved: Json;
+  source: string;
+  survivor_id: string;
 }
 
 export interface CustomerZohoLinks {
@@ -1649,6 +1666,7 @@ export interface DB {
   curtain_pricing_adjustments: CurtainPricingAdjustments;
   curtain_series: CurtainSeries;
   curtain_types: CurtainTypes;
+  customer_merges: CustomerMerges;
   customer_zoho_links: CustomerZohoLinks;
   customers: Customers;
   delivery_vendors: DeliveryVendors;

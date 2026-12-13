@@ -16,7 +16,19 @@ vi.mock("@/lib/zoho/books", () => ({
 // queueZohoSalutationSync writes through the passed transaction, never `db` —
 // but salutation-sync constructs the real client at import, so stub it off.
 vi.mock("@/lib/db/kysely", () => ({ db: {} }));
+vi.mock("@/lib/customers/identity", () => ({
+  findCollision: vi.fn(async () => null),
+  findOrCreateCustomer: vi.fn(async () => ({ customerId: "customer-1", matchedBy: null, savedName: "Kenny" })),
+  setCustomerContact: vi.fn(async () => ({ collision: null, customerId: "customer-1", changed: true, nameOrSalutationChanged: true })),
+  lockLiveCustomer: vi.fn(async () => ({ id: "customer-1" })),
+  lockIdentityKeys: vi.fn(async () => {}),
+  identityWriteError: (error: unknown) => error,
+  CustomerIdentityError: class CustomerIdentityError extends Error {},
+  mobileEditCollision: vi.fn(async () => null),
+}));
+vi.mock("@/lib/customers/confirm-link", () => ({ executeConfirmedCustomerLink: vi.fn(), linkDecision: vi.fn(async () => ({ canLink: true, refusal: null })) }));
 
+import { lockLiveCustomer, setCustomerContact } from "@/lib/customers/identity";
 import { completeAppointmentForOrder, resolveOrderCustomer } from "./order-customer";
 
 type Insert = { table: string; values: Record<string, unknown> };
@@ -167,8 +179,12 @@ describe("resolveOrderCustomer", () => {
         customer_id: leadCustomerId,
         funnel_stage: "Attend Appointment",
         is_archived: false,
+        name: "Kenny",
+        mobile: "91234567",
+        telegram_chat_id: null,
+        updated_at: new Date("2026-12-01T00:00:00Z"),
       },
-      customers: { id: "customer-1" },
+      customers: { id: "customer-1", name: "Appointment customer" },
       orders: undefined,
     };
 
@@ -176,6 +192,8 @@ describe("resolveOrderCustomer", () => {
       select: () => ResolveChain;
       where: () => ResolveChain;
       forUpdate: () => ResolveChain;
+      orderBy: () => ResolveChain;
+      limit: () => ResolveChain;
       returning: () => ResolveChain;
       set: () => ResolveChain;
       values: () => ResolveChain;
@@ -194,6 +212,8 @@ describe("resolveOrderCustomer", () => {
         select: () => chain,
         where: () => chain,
         forUpdate: () => chain,
+        orderBy: () => chain,
+        limit: () => chain,
         returning: () => chain,
         set: () => chain,
         values: () => chain,
@@ -244,17 +264,21 @@ describe("resolveOrderCustomer", () => {
       "user-1",
     );
 
-    expect(selectedTables).toEqual(["appointments", "leads", "orders"]);
+    // Locks stay appointments → leads → orders; the trailing customers read is
+    // the unlocked mobile comparison (setCustomerContact locks the row itself).
+    expect(selectedTables).toEqual(["appointments", "leads", "orders", "customers"]);
     expect(result).toEqual({
       customerId: "customer-1",
       appointmentId: "appointment-1",
       leadId: "lead-1",
+      resyncAppointmentIds: [],
     });
   });
 
   it("reuses a selected customer without attaching the new order to an old lead", async () => {
-    const { trx, selectedTables, updatedTables, updateWrites } =
+    const { trx, updatedTables, updateWrites } =
       fakeResolveTransaction();
+    vi.mocked(lockLiveCustomer).mockClear();
 
     const result = await resolveOrderCustomer(
       trx,
@@ -265,10 +289,10 @@ describe("resolveOrderCustomer", () => {
       "customer-1",
     );
 
-    expect(selectedTables).toEqual(["customers"]);
+    expect(lockLiveCustomer).toHaveBeenCalledWith(trx, "customer-1");
     // The durable Zoho title queue commits in the SAME transaction — a lost
     // post-commit sync leaves the new title visibly pending, not synced.
-    expect(updatedTables).toEqual(["customers", "customer_zoho_links"]);
+    expect(updatedTables).toEqual(["customer_zoho_links"]);
     expect(
       updateWrites.find((w) => w.table === "customer_zoho_links")?.values,
     ).toMatchObject({
@@ -281,6 +305,7 @@ describe("resolveOrderCustomer", () => {
       customerId: "customer-1",
       appointmentId: null,
       leadId: null,
+      resyncAppointmentIds: [],
     });
   });
 
@@ -326,7 +351,10 @@ describe("resolveOrderCustomer", () => {
       "user-1",
     );
 
-    expect(updatedTables).toEqual(["leads", "customers", "customer_zoho_links"]);
+    // The lead repair writes first; the customer contact write goes through
+    // setCustomerContact (mocked here), then the Zoho title is queued.
+    expect(updatedTables).toEqual(["leads", "customer_zoho_links"]);
+    expect(setCustomerContact).toHaveBeenCalledWith(trx, "customer-1", { name: "Kenny", mobile: "91234567", email: null, salutation: null });
     expect(
       updateWrites.find((w) => w.table === "customer_zoho_links")?.values,
     ).toMatchObject({

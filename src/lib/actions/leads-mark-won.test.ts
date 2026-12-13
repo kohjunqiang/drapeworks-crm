@@ -11,6 +11,11 @@ vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.requireRole }));
 vi.mock("@/lib/db/kysely", () => ({
   db: { transaction: mocks.transaction, selectFrom: mocks.selectFrom },
 }));
+vi.mock("@/lib/customers/confirm-link", () => ({
+  executeConfirmedCustomerLink: vi.fn(),
+  canActorLinkCustomers: vi.fn(async () => true),
+  linkDecision: vi.fn(async () => ({ canLink: true, refusal: null })),
+}));
 
 import { markLeadAsWon, searchWonLinkOrders } from "./leads";
 
@@ -123,7 +128,7 @@ const input = (overrides: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.requireRole.mockResolvedValue({ user: { id: ACTOR } });
+  mocks.requireRole.mockResolvedValue({ user: { id: ACTOR }, profile: { role: "consultant" } });
 });
 
 describe("markLeadAsWon", () => {
@@ -254,13 +259,13 @@ describe("markLeadAsWon", () => {
     expect(inserts).toEqual([]);
   });
 
-  it("rejects an order for a different customer without merging identities", async () => {
+  it("returns a customer collision for a different customer's order before merging identities", async () => {
     const { updates, inserts } = harness({
       lead: baseLead({ customer_id: OTHER_CUSTOMER }),
       orders: [baseOrder()],
     });
     await expect(markLeadAsWon(input()))
-      .resolves.toEqual({ ok: false, error: expect.stringContaining("different customer") });
+      .resolves.toMatchObject({ ok: false, error: expect.stringContaining("belongs to another customer") });
     expect(updates).toEqual([]);
     expect(inserts).toEqual([]);
   });

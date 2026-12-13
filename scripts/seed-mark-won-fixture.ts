@@ -2,10 +2,12 @@
 //
 // Synthetic fixture for QA of the manual Mark as Won flow on the disposable
 // cluster. Covers the confirmed shapes:
-//   A  lead with no customer_id + an advanced (locked, po_ready) unlinked order
+//   A  lead with its own customer + an advanced (locked, po_ready) unlinked order
+//      (Phase 18A: every lead has a customer — A and C were customer-less
+//      legacy shapes; they now resolve a fresh customer by the identity rules)
 //   B  lead linked to a pre-deposit order; same customer has a later locked
 //      unlinked order -> explicit replace-old-link path
-//   C  lead with no customer_id + an unlinked deposit_received order
+//   C  lead with its own customer + an unlinked deposit_received order
 //   D  lead with customer_id + an unlinked fulfilment order
 // plus an unlinked pre-deposit order and a draft order for the rejection
 // guidance. Insert-only with dedicated UUIDs; nothing deleted, no trigger
@@ -18,6 +20,8 @@ import { Kysely, PostgresDialect, sql, type Transaction } from "kysely";
 import { Pool } from "pg";
 
 import type { DB } from "../src/lib/db/schema";
+import { findOrCreateCustomer } from "../src/lib/customers/identity";
+import { mobileKey } from "../src/lib/customers/identity-key";
 import { STATUS_FLOW } from "../src/lib/status-flow";
 import type { FulfilmentStatus } from "../src/lib/db/schema";
 
@@ -120,7 +124,8 @@ async function main() {
     ] as const) {
       if (!(await exists(db, "customers", id))) {
         await db.insertInto("customers")
-          .values({ id, name, mobile }).execute();
+          // Phase 18A: fixed-id fixture customers keep their identity key in step.
+          .values({ id, name, mobile, mobile_key: mobileKey(mobile) }).execute();
       }
     }
 
@@ -131,6 +136,8 @@ async function main() {
       [LEAD_D, "WON FIXTURE LEAD D", "MW-FIX-D", CUSTOMER_D],
     ] as const) {
       if (!(await exists(db, "leads", id))) {
+        const leadCustomerId = customerId ?? await db.transaction().execute(async (trx) =>
+          (await findOrCreateCustomer(trx, { name, createdBy: ACTOR })).customerId);
         await db.insertInto("leads").values({
           id,
           lead_ref: ref,
@@ -140,7 +147,7 @@ async function main() {
           // authoritative value from the funnel fields.
           lead_status: "Active",
           funnel_stage: "Decision Pending",
-          customer_id: customerId,
+          customer_id: leadCustomerId,
           owner_id: ACTOR,
           assigned_consultant_id: ACTOR,
         }).execute();
@@ -187,9 +194,9 @@ async function main() {
     }
 
     console.log("mark-won fixture ready:");
-    console.log(`  lead A (null customer)        /leads/${LEAD_A} -> link ${ORDER_A_ADVANCED} (po_ready)`);
+    console.log(`  lead A (own customer)        /leads/${LEAD_A} -> link ${ORDER_A_ADVANCED} (po_ready)`);
     console.log(`  lead B (pre-deposit linked)   /leads/${LEAD_B} -> replace with ${ORDER_B_NEW} (delivered_checked)`);
-    console.log(`  lead C (null customer)        /leads/${LEAD_C} -> link ${ORDER_C_DEPOSIT} (deposit_received)`);
+    console.log(`  lead C (own customer)        /leads/${LEAD_C} -> link ${ORDER_C_DEPOSIT} (deposit_received)`);
     console.log(`  lead D (customer set)         /leads/${LEAD_D} -> link ${ORDER_D_FULFIL} (fulfilment)`);
     console.log(`  ineligible examples           ${ORDER_C_PREDEPOSIT} (order_recorded), ${ORDER_DRAFT} (draft)`);
   } finally {

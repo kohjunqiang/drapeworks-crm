@@ -10,9 +10,11 @@ async function main() {
       await up(trx);
       await sql`
         do $$
-        declare target uuid; n integer; d timestamptz;
+        declare target uuid; owner_customer uuid; n integer; d timestamptz;
         begin
-          insert into leads(lead_ref,name,contact_channel) values ('sync-verification-'||gen_random_uuid(),'Rollback-only verification','Other') returning id into target;
+          -- Phase 18A: every lead has a customer (rollback-only throwaway row).
+          insert into customers(name) values ('Rollback-only verification') returning id into owner_customer;
+          insert into leads(lead_ref,name,contact_channel,customer_id) values ('sync-verification-'||gen_random_uuid(),'Rollback-only verification','Other',owner_customer) returning id into target;
           insert into lead_interactions(lead_id,occurred_at,direction,interaction_type) values(target,now()-interval '2 days','Outbound','Follow-Up');
           select unanswered_followups into n from leads where id=target;
           if n<>1 then raise exception 'Existing no-baseline behavior failed'; end if;

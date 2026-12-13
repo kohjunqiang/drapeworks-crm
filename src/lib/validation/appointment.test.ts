@@ -30,13 +30,13 @@ describe("appointment booking validation", () => {
     ).toBe(false);
   });
 
-  it("requires a mobile number when creating the customer", () => {
+  it("allows a blank new-customer mobile at the schema boundary so a Telegram-keyed lead can book", () => {
     expect(
       appointmentCreateSchema.safeParse({
         ...validAppointment,
         customer: { ...validAppointment.customer, mobile: "" },
       }).success,
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("accepts a booking with both required contact details", () => {

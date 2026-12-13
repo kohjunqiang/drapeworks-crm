@@ -19,7 +19,9 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { bookAppointment } from "@/lib/actions/appointments";
 
-import { CustomerPicker, type CustomerChoice } from "./customer-picker";
+import { CustomerMatchPanel, type CustomerMatch } from "@/components/customers/customer-match-panel";
+
+import { CustomerPicker, existingCustomerChoice, type CustomerChoice, type LeadCustomer } from "./customer-picker";
 
 const LABEL = "text-xs font-medium uppercase tracking-wide text-slate-500";
 const FIELD = "mt-1 h-9 border-slate-200";
@@ -28,6 +30,9 @@ export function BookAppointmentDialog({
   leadId,
   leadName,
   leadMobile,
+  leadCustomer = null,
+  leadHasTelegram = false,
+  expectedUpdatedAt,
   development,
   consultants,
   onBooked,
@@ -36,6 +41,10 @@ export function BookAppointmentDialog({
   leadId: string;
   leadName: string;
   leadMobile: string | null;
+  /** The lead's current customer: the picker starts on it, not on "create new". */
+  leadCustomer?: LeadCustomer | null;
+  leadHasTelegram?: boolean;
+  expectedUpdatedAt?: string;
   development: string | null;
   consultants: { id: string; full_name: string | null }[];
   onBooked?: () => void | Promise<void>;
@@ -47,30 +56,39 @@ export function BookAppointmentDialog({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [pending, start] = useTransition();
-  const [customer, setCustomer] = useState<CustomerChoice>({
-    mode: "new",
-    name: leadName,
-    mobile: leadMobile ?? "",
-  });
+  const initialCustomer = (): CustomerChoice => leadCustomer
+    ? existingCustomerChoice(leadCustomer)
+    : { mode: "new", name: leadName, mobile: leadMobile ?? "" };
+  const [customer, setCustomer] = useState<CustomerChoice>(initialCustomer);
+  const [collision, setCollision] = useState<CustomerMatch | null>(null);
+  // A different customer choice is a different submission: drop a stale match.
+  const chooseCustomer = (choice: CustomerChoice) => { setCustomer(choice); setCollision(null); };
 
   // Deliberately onSubmit rather than <form action={fn}>: React resets a form
   // that has an action prop once the action settles, so a booking rejected for
   // a bad mobile would come back with every field blank.
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const formData = new FormData(event.currentTarget);
+    book(event.currentTarget);
+  }
+
+  // The confirmed Link target is passed explicitly by the Link button only.
+  function book(form: HTMLFormElement, linkCustomerId?: string) {
+    const formData = new FormData(form);
     // Convert optional blank fields to undefined. Duration can then use its
     // schema default instead of coercing an empty string to zero.
     const opt = (key: string) => String(formData.get(key) ?? "").trim() || undefined;
 
     start(async () => {
       try {
-        await bookAppointment({
+        const result = await bookAppointment({
           lead_id: leadId,
           consultant_id: formData.get("consultant_id"),
           date: formData.get("date"),
           time: formData.get("time"),
           duration_mins: opt("duration_mins"),
+          expected_updated_at: expectedUpdatedAt,
+          link_customer_id: linkCustomerId,
           development: opt("development"),
           address: formData.get("address"),
           notes: opt("notes"),
@@ -83,6 +101,12 @@ export function BookAppointmentDialog({
                   mobile: customer.mobile.trim(),
                 },
         });
+        if (!result.ok) {
+          setCollision(result.collision ?? null);
+          toast.error(result.error);
+          return;
+        }
+        setCollision(null);
         toast.success("Appointment booked");
         setOpen(false);
         // The booking is already committed at this point — a failed refresh
@@ -103,7 +127,7 @@ export function BookAppointmentDialog({
     <Dialog open={open} onOpenChange={setOpen}>
       {/* The trigger renders its own <button>, styled like every other teal CTA
           in the app — same as nav/mobile-menu.tsx and nav/user-menu.tsx. */}
-      <DialogTrigger type="button" onClick={event => { event.preventDefault(); if (beforeOpen && !beforeOpen()) return; setOpen(true); }} className="inline-flex shrink-0 items-center justify-center gap-2 bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 rounded font-medium text-sm outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
+      <DialogTrigger type="button" onClick={event => { event.preventDefault(); if (beforeOpen && !beforeOpen()) return; setCustomer(initialCustomer()); setCollision(null); setOpen(true); }} className="inline-flex shrink-0 items-center justify-center gap-2 bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 rounded font-medium text-sm outline-none focus-visible:ring-2 focus-visible:ring-teal-500">
         Book appointment
       </DialogTrigger>
       <DialogContent className="sm:max-w-lg max-h-[85dvh] overflow-y-auto md:scroll-pb-24">
@@ -207,9 +231,12 @@ export function BookAppointmentDialog({
           <CustomerPicker
             defaultName={leadName}
             defaultMobile={leadMobile}
+            mobileRequired={!leadMobile && !leadHasTelegram}
             value={customer}
-            onChange={setCustomer}
+            onChange={chooseCustomer}
           />
+
+          {collision ? <CustomerMatchPanel match={collision} pending={pending} linkLabel="Link customers and book" onLink={(customerId, form) => { if (form) book(form, customerId); }}/> : null}
 
           <p className="text-xs text-slate-500">
             Creates an event on the shared Drapeworks calendar. The customer is

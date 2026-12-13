@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useForm, useFieldArray, FormProvider } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -36,6 +36,8 @@ import {
   type CustomerLeadOption,
   type ExistingCustomerOption,
 } from "./customer-section";
+import { CustomerCollisionNotice } from "@/components/customers/customer-collision-notice";
+import { isCustomerCollisionRefusal, type CustomerCollisionRefusal } from "@/lib/customers/collision-types";
 import { LiveQuote } from "./live-quote";
 import { PricingSection } from "./pricing-section";
 import { QuickAddRoomBar, type RoomTemplate } from "./quick-add-room-bar";
@@ -324,10 +326,36 @@ export function ConsultationForm({
     router.push(`/orders/${saved.orderId}`);
   }
 
-  async function createWithPhotos(payload: unknown, draft: boolean) {
+  // Identity collision on the customer block: the server refused and saved
+  // nothing. Link re-submits the same save with the confirmed customer id.
+  // `draft` remembers which save was refused, so Link repeats that save.
+  const [collision, setCollision] = useState<{ refusal: CustomerCollisionRefusal; draft: boolean } | null>(null);
+  // An edited customer block is a different submission: drop the stale match
+  // so Link can never confirm a customer the user is no longer submitting.
+  useEffect(() => form.subscribe({
+    name: ["customer.name", "customer.mobile", "customer.email", "customer.salutation"],
+    formState: { values: true },
+    // Only a field edit names the field; submit/reset state updates do not,
+    // so the refusal a submit just produced is never cleared by that submit.
+    callback: ({ name }) => { if (name?.startsWith("customer.")) setCollision(null); },
+  }), [form]);
+
+  function refused(result: unknown, draft: boolean): result is CustomerCollisionRefusal {
+    if (!isCustomerCollisionRefusal(result)) return false;
+    setCollision({ refusal: result, draft });
+    toast.error(result.error);
+    return true;
+  }
+
+  async function createWithPhotos(payload: unknown, draft: boolean, linkCustomerId?: string) {
     const roomKeys = rooms.map((room) => room.id);
     const action = draft ? createOrderDraft : createOrder;
-    const result = await action(payload, true);
+    const result = await action({
+      ...(payload as Record<string, unknown>),
+      link_customer_id: linkCustomerId,
+    }, true);
+    if (refused(result, draft)) return;
+    setCollision(null);
     const saved = {
       ...result,
       roomKeys,
@@ -364,7 +392,9 @@ export function ConsultationForm({
     });
   }
 
-  const onSubmit = handleSubmit((values) => {
+  // Link re-runs this save with the confirmed customer id; handleSubmit is
+  // only invoked from event handlers.
+  const submitFinal = (linkCustomerId?: string) => handleSubmit((values) => {
     const normalised: OrderEditInput = {
       ...asFinalOrder(values),
       rooms: values.rooms.map((room, rIdx) => ({
@@ -379,11 +409,13 @@ export function ConsultationForm({
         if (mode === "edit") {
           if (!orderId) throw new Error("Missing order id for edit");
           const roomKeys = rooms.map((room) => room.id);
-          const result = await updateOrder(
+                    const result = await updateOrder(
             orderId,
-            normalised,
+            { ...normalised, link_customer_id: linkCustomerId },
             true,
           );
+          if (refused(result, false)) return;
+          setCollision(null);
           const windowKeyToIdMap = windowKeyToId(
             normalised.rooms,
             result.windowIds,
@@ -422,7 +454,7 @@ export function ConsultationForm({
             customer_id: appointment?.leadId
               ? undefined
               : appointment?.customerId,
-          }, false);
+          }, false, linkCustomerId);
         }
       } catch (e) {
         const msg = e instanceof Error ? e.message : "";
@@ -437,7 +469,7 @@ export function ConsultationForm({
     });
   });
 
-  function saveAsDraft() {
+  function saveAsDraft(linkCustomerId?: string) {
     // Use the raw current values (skip the strict Zod resolver so partial
     // input is allowed). The draft action does its own relaxed validation.
     const values = getValues();
@@ -487,7 +519,7 @@ export function ConsultationForm({
     };
     startTransition(async () => {
       try {
-        await createWithPhotos(payload, true);
+        await createWithPhotos(payload, true, linkCustomerId);
       } catch (e) {
         const msg = e instanceof Error ? e.message : "";
         if (msg === "NEXT_REDIRECT" || msg.includes("NEXT_REDIRECT")) {
@@ -512,7 +544,7 @@ export function ConsultationForm({
 
   return (
     <FormProvider {...form}>
-      <form onSubmit={onSubmit} inert={pending} aria-busy={pending}>
+      <form onSubmit={(event) => submitFinal()(event)} inert={pending} aria-busy={pending}>
         {savedWithPhotos && (
           <div role="alert" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm">
             <p>Your consultation is saved. Retry the remaining photos without creating another order.</p>
@@ -533,6 +565,16 @@ export function ConsultationForm({
             appointment?.leadId ? undefined : appointment?.customerId
           }
         />
+        {collision && (
+          <CustomerCollisionNotice
+            refusal={collision.refusal}
+            pending={pending}
+            onLink={(customerId) => {
+              if (collision.draft) saveAsDraft(customerId);
+              else void submitFinal(customerId)();
+            }}
+          />
+        )}
         <PricingSection promotions={promotions} curtainPackages={curtainPackages} savedPackageSnapshot={savedPackageSnapshot} />
 
         {calcConfig && (
@@ -654,7 +696,7 @@ export function ConsultationForm({
           {mode === "create" && (
             <button
               type="button"
-              onClick={saveAsDraft}
+              onClick={() => saveAsDraft()}
               disabled={pending}
               className="px-4 py-2 text-sm border border-slate-300 rounded hover:bg-slate-100 disabled:opacity-50"
             >

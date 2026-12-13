@@ -110,7 +110,10 @@ vi.mock("@/lib/db/mesh-catalogue", () => ({
 }));
 vi.mock("@/lib/orders/mesh-system", () => ({ meshSystemProblems: () => [] }));
 vi.mock("@/lib/actions/order-customer", () => ({
-  resolveOrderCustomer: async () => ({ customerId: "customer", appointmentId: null, leadId: null }),
+  resolveOrderCustomer: async () => ({ customerId: "customer", appointmentId: null, leadId: null, resyncAppointmentIds: [] }),
+  applyCustomerContactEdit: vi.fn(async (_trx: unknown, input: { customerId: string }) => ({
+    customerId: input.customerId, nameOrSalutationChanged: false, resyncAppointmentIds: [],
+  })),
   completeAppointmentForOrder: vi.fn(),
   updateOrderCustomerIdentity: vi.fn(),
 }));
@@ -134,7 +137,17 @@ vi.mock("@/lib/zoho/salutation-sync", () => ({
   queueZohoSalutationSync: vi.fn(),
 }));
 vi.mock("@/lib/calendar/google", () => ({ deleteEvent: vi.fn(), isCalendarConfigured: () => false }));
+vi.mock("@/lib/calendar/sync", () => ({ syncAppointment: vi.fn() }));
 vi.mock("@/lib/calendar/fulfilment-sync", () => ({ syncFulfilmentArrangement: vi.fn() }));
+vi.mock("@/lib/customers/identity", () => ({
+  findCollision: vi.fn(async () => null),
+  lockIdentityKeys: vi.fn(async () => {}),
+  identityWriteError: (error: unknown) => error,
+  setCustomerContact: vi.fn(async () => ({ collision: null, customerId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", changed: false, nameOrSalutationChanged: false })),
+  CustomerIdentityError: class CustomerIdentityError extends Error {},
+  mobileEditCollision: vi.fn(async () => null),
+}));
+vi.mock("@/lib/customers/confirm-link", () => ({ executeConfirmedCustomerLink: vi.fn(), linkDecision: vi.fn(async () => ({ canLink: true, refusal: null })) }));
 vi.mock("@/lib/supabase/admin", () => ({ adminClient: vi.fn() }));
 vi.mock("@/lib/db/window-addons", () => ({
   loadAddonCatalogue: async () => [],
@@ -282,11 +295,11 @@ describe("updateMeshOrder ownership checks", () => {
 
   it("saves owned room and panel ids plus new rows", async () => {
     const result = await updateMeshOrder(ORDER_ID, meshInput(), true);
+    if ("refused" in result) throw new Error(result.error);
 
     expect(result.roomIds).toHaveLength(2);
     expect(result.roomIds[0]).toBe(OWNED_ROOM_ID);
     expect(mocks.state.writes).toEqual(expect.arrayContaining([
-      { op: "update", table: "customers" },
       { op: "update", table: "orders" },
       { op: "update", table: "rooms" },
       { op: "insert", table: "rooms" },
@@ -315,13 +328,13 @@ describe("updateOrder ownership checks", () => {
 
   it("saves owned room and window ids plus new rows", async () => {
     const result = await updateOrder(ORDER_ID, curtainInput(), true);
+    if ("refused" in result) throw new Error(result.error);
 
     expect(result.roomIds).toHaveLength(2);
     expect(result.roomIds[0]).toBe(OWNED_ROOM_ID);
     expect(result.windowIds).toHaveLength(2);
     expect(result.windowIds[0][0]).toBe(OWNED_WINDOW_ID);
     expect(mocks.state.writes).toEqual(expect.arrayContaining([
-      { op: "update", table: "customers" },
       { op: "update", table: "orders" },
       { op: "update", table: "rooms" },
       { op: "insert", table: "rooms" },

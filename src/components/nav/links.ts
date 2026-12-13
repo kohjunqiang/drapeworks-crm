@@ -22,6 +22,12 @@ export const NAV_LINKS: NavLink[] = [
     match: (p) => p.startsWith("/leads"),
   },
   {
+    href: "/customers",
+    label: "Customers",
+    roles: ["consultant", "admin"],
+    match: (p) => p.startsWith("/customers"),
+  },
+  {
     href: "/orders",
     label: "Orders",
     match: (p) =>

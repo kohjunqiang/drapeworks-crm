@@ -99,7 +99,7 @@ async function loadAppointmentPrefill(
         customer: {
           name: booked.customer_name,
           salutation: booked.customer_salutation ?? undefined,
-          mobile: booked.customer_mobile,
+          mobile: booked.customer_mobile ?? "",
           email: booked.customer_email ?? undefined,
         },
         development: booked.development,
@@ -185,7 +185,7 @@ export default async function NewConsultationPage({
   const leadOptions: CustomerLeadOption[] = consultationLeads.map(item => ({
     leadId: item.lead_id,
     leadName: item.lead_name,
-    mobile: item.customer_mobile,
+    mobile: item.customer_mobile ?? "",
     development: item.appointment_development ?? item.lead_development,
   }));
   const leadCustomerIds = new Set(consultationLeads.map(item => item.customer_id));
@@ -196,7 +196,7 @@ export default async function NewConsultationPage({
     .map(item => ({
       customerId: item.customer_id,
       customerName: item.customer_name,
-      mobile: item.customer_mobile,
+      mobile: item.customer_mobile ?? "",
       development: item.development,
     }))
     .sort((a, b) => a.customerName.localeCompare(b.customerName));
@@ -205,7 +205,7 @@ export default async function NewConsultationPage({
     .map(item => ({
       customerId: item.customer_id,
       customerName: item.customer_name,
-      mobile: item.customer_mobile,
+      mobile: item.customer_mobile ?? "",
       development: item.development,
     }))
     .sort((a, b) => a.customerName.localeCompare(b.customerName));

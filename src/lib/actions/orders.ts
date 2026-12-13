@@ -9,15 +9,18 @@ import { sql, type Kysely, type Transaction } from "kysely";
 
 import { requireRole } from "@/lib/auth/require-role";
 import {
+  applyCustomerContactEdit,
   completeAppointmentForOrder,
   resolveOrderCustomer,
 } from "@/lib/actions/order-customer";
+import { identityRefusal, type CustomerCollisionRefusal } from "@/lib/customers/collision";
 import { db } from "@/lib/db/kysely";
 import type { DB } from "@/lib/db/schema";
 import { COMPLETION_PHOTO_BUCKET } from "@/lib/db/completion-photos";
 import { fulfilmentCalendarEventId } from "@/lib/calendar/fulfilment-event-id";
 import { syncFulfilmentArrangement } from "@/lib/calendar/fulfilment-sync";
 import { deleteEvent, isCalendarConfigured } from "@/lib/calendar/google";
+import { syncAppointment } from "@/lib/calendar/sync";
 import {
   loadAddonCatalogue,
   loadWindowAddonIds,
@@ -345,7 +348,7 @@ async function writeWindowAddons(
   }
 }
 
-export async function createOrder(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[]; windowIds: string[][] }> {
+export async function createOrder(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[]; windowIds: string[][] } | CustomerCollisionRefusal> {
   const session = await requireRole(["consultant", "admin"]);
   const parsed: OrderCreateInput = orderCreateSchema.parse(input);
   const packageSnapshot = await resolveCurtainPackage(parsed.order);
@@ -358,6 +361,7 @@ export async function createOrder(input: unknown, returnRoomIds = false): Promis
   const copiedWindowPhotoPaths: string[] = [];
   let orderId: string;
   let customerIdForSync: string | null = null;
+  const resyncAppointmentIds: string[] = [];
   const roomIds: string[] = [];
   const windowIds: string[][] = [];
   try {
@@ -373,8 +377,14 @@ export async function createOrder(input: unknown, returnRoomIds = false): Promis
       parsed.customer,
       session.user.id,
       parsed.customer_id,
+      {
+        linkCustomerId: parsed.link_customer_id,
+        leadExpectedUpdatedAt: parsed.lead_expected_updated_at,
+        actorRole: session.profile.role === "admin" ? "admin" : "consultant",
+      },
     );
     customerIdForSync = customer.customerId;
+    resyncAppointmentIds.push(...customer.resyncAppointmentIds);
 
     const order = await trx
       .insertInto("orders")
@@ -498,10 +508,13 @@ export async function createOrder(input: unknown, returnRoomIds = false): Promis
   } catch (error) {
     await sweepPhotoStorage(copiedPhotoPaths, "createOrder template rollback");
     await sweepWindowPhotoStorage(copiedWindowPhotoPaths, "createOrder template rollback");
+    const refusal = identityRefusal(error);
+    if (refusal) return refusal;
     throw error;
   }
 
   await stampQuoteBaseline(orderId);
+  for (const appointmentId of [...new Set(resyncAppointmentIds)]) await syncAppointment(appointmentId);
 
   // Post-commit: push the title to an already-linked Zoho contact. Never
   // throws — a failure parks the value on the link row for retry.
@@ -518,7 +531,7 @@ export async function updateOrder(
   orderId: string,
   input: unknown,
   returnRoomIds = false,
-): Promise<{ roomIds: string[]; windowIds: string[][] }> {
+): Promise<{ roomIds: string[]; windowIds: string[][] } | CustomerCollisionRefusal> {
   if (typeof orderId !== "string" || orderId.length === 0) {
     throw new Error("Invalid order id");
   }
@@ -559,6 +572,7 @@ export async function updateOrder(
 
   const orphanStoragePaths: string[] = [];
   const orphanWindowStoragePaths: string[] = [];
+  const resyncAppointmentIds: string[] = [];
   // Window photos cloned into a NEW window during this edit — swept if the
   // transaction rolls back after the copy, exactly like the create paths.
   const copiedWindowPhotoPaths: string[] = [];
@@ -621,20 +635,29 @@ export async function updateOrder(
     // window" mean between validation and write.
     await assertCurtainSelectionsAllowed(trx, parsed.rooms, orderId);
 
-    await trx
-      .updateTable("customers")
-      .set({
-        name: parsed.customer.name,
-        mobile: parsed.customer.mobile,
-        email: parsed.customer.email ?? null,
-        salutation: parsed.customer.salutation?.trim() || null,
-      })
-      .where("id", "=", order.customer_id)
-      .execute();
+    // Explicit contact edit through the order form: a mobile that belongs to
+    // another customer is a collision (Link or ask an admin), never a silent
+    // overwrite. Refusals roll the transaction back and return readably.
+    const edited = await applyCustomerContactEdit(trx, {
+      customerId: order.customer_id,
+      leadId: order.lead_id,
+      customer: parsed.customer,
+      salutation: parsed.customer.salutation?.trim() || null,
+      userId: session.user.id,
+      options: {
+        linkCustomerId: parsed.link_customer_id,
+        leadExpectedUpdatedAt: parsed.lead_expected_updated_at,
+        actorRole: isAdmin ? "admin" : "consultant",
+      },
+    });
+    const effectiveCustomerId = edited.customerId;
+    resyncAppointmentIds.push(...edited.resyncAppointmentIds);
 
     // Queue the title push atomically with the save — the post-commit sync
     // then confirms or leaves this marker visible for retry.
-    await queueZohoSalutationSync(trx, order.customer_id, parsed.customer.salutation?.trim() || null);
+    if (edited.nameOrSalutationChanged) {
+      await queueZohoSalutationSync(trx, effectiveCustomerId, parsed.customer.salutation?.trim() || null);
+    }
 
     await trx
       .updateTable("orders")
@@ -737,7 +760,7 @@ export async function updateOrder(
               sourceWindowId: win.template_window_id,
               targetWindowId: insertedWin.id,
               targetOrderId: orderId,
-              customerId: order.customer_id,
+              customerId: effectiveCustomerId,
               productLine: "curtain",
               uploadedBy: session.user.id,
               copiedPaths: copiedWindowPhotoPaths,
@@ -792,10 +815,12 @@ export async function updateOrder(
       );
     }
 
-    return { roomIds: keepRoomIds, windowIds, customerId: order.customer_id };
+    return { roomIds: keepRoomIds, windowIds, customerId: effectiveCustomerId };
     });
   } catch (error) {
     await sweepWindowPhotoStorage(copiedWindowPhotoPaths, "updateOrder template rollback");
+    const refusal = identityRefusal(error);
+    if (refusal) return refusal;
     throw error;
   }
 
@@ -803,6 +828,7 @@ export async function updateOrder(
   await sweepWindowPhotoStorage(orphanWindowStoragePaths, "updateOrder");
 
   await stampQuoteBaseline(orderId);
+  for (const appointmentId of [...new Set(resyncAppointmentIds)]) await syncAppointment(appointmentId);
 
   // Post-commit: push the saved title to the linked Zoho contact. It never
   // throws — a Zoho outage parks the value on the link row for retry instead
@@ -1233,7 +1259,7 @@ export async function deleteOrder(input: {
 // required; rooms can be empty; phone/email/dates are not strictly validated.
 // The order's is_draft flag is set so the dashboard can surface drafts
 // separately later.
-export async function createOrderDraft(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[]; windowIds: string[][] }> {
+export async function createOrderDraft(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[]; windowIds: string[][] } | CustomerCollisionRefusal> {
   const session = await requireRole(["consultant", "admin"]);
   const parsed: OrderDraftInput = orderDraftSchema.parse(input);
   const packageSnapshot = await resolveCurtainPackage(parsed.order);
@@ -1243,6 +1269,7 @@ export async function createOrderDraft(input: unknown, returnRoomIds = false): P
   const copiedWindowPhotoPaths: string[] = [];
   let orderId: string;
   let customerIdForSync: string | null = null;
+  const resyncAppointmentIds: string[] = [];
   const roomIds: string[] = [];
   const windowIds: string[][] = [];
   try {
@@ -1259,8 +1286,14 @@ export async function createOrderDraft(input: unknown, returnRoomIds = false): P
       parsed.customer,
       session.user.id,
       parsed.customer_id,
+      {
+        linkCustomerId: parsed.link_customer_id,
+        leadExpectedUpdatedAt: parsed.lead_expected_updated_at,
+        actorRole: session.profile.role === "admin" ? "admin" : "consultant",
+      },
     );
     customerIdForSync = customer.customerId;
+    resyncAppointmentIds.push(...customer.resyncAppointmentIds);
 
     const order = await trx
       .insertInto("orders")
@@ -1379,10 +1412,13 @@ export async function createOrderDraft(input: unknown, returnRoomIds = false): P
   } catch (error) {
     await sweepPhotoStorage(copiedPhotoPaths, "createOrderDraft template rollback");
     await sweepWindowPhotoStorage(copiedWindowPhotoPaths, "createOrderDraft template rollback");
+    const refusal = identityRefusal(error);
+    if (refusal) return refusal;
     throw error;
   }
 
   await stampQuoteBaseline(orderId);
+  for (const appointmentId of [...new Set(resyncAppointmentIds)]) await syncAppointment(appointmentId);
 
   if (customerIdForSync) {
     await syncZohoSalutation(customerIdForSync);

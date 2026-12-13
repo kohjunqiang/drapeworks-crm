@@ -1,6 +1,9 @@
 /** Local-only batch-edit QA fixture; never imported by application/startup. */
-import { Kysely, PostgresDialect, sql } from "kysely";
+import { Kysely, PostgresDialect, sql, type Transaction } from "kysely";
 import { Pool } from "pg";
+
+import type { DB } from "../src/lib/db/schema";
+import { findOrCreateCustomer } from "../src/lib/customers/identity";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) throw new Error("Pass the isolated local DATABASE_URL explicitly");
@@ -31,18 +34,25 @@ async function main() {
     const terminal = stage === "Lost" || stage === "Not Qualified" || stage === "Won";
     // Terminal rows must carry a reason — the BEFORE INSERT trigger rejects a
     // null closure_reason on Lost/Not Qualified/Won leads.
+    const name = `Bulk QA Lead ${index}`;
+    const mobile = `9${String(1000000 + index).slice(0, 7)}`;
+    await db.transaction().execute(async (trx) => {
+    // Phase 18A: every lead has a customer, resolved by the identity rules
+    // (a re-run matches the customer by mobile instead of creating another).
+    const { customerId } = await findOrCreateCustomer(trx as unknown as Transaction<DB>, { name, mobile, createdBy: TESTER });
     await sql`
       insert into leads (
-        lead_ref, name, mobile, development, contact_channel, source, inbound_outbound,
+        customer_id, lead_ref, name, mobile, development, contact_channel, source, inbound_outbound,
         primary_product, owner_id, assigned_consultant_id, lead_status, funnel_stage,
         closure_reason, last_outcome, first_initiated_at, next_action_date, move_in_date,
         action_detail, interaction_summary, historical_summary, latest_quote_note,
         quotation_breakdown, keys_collected, renovation_buying_stage, engagement_quality,
         latest_quote_cents
       ) values (
+        ${customerId}::uuid,
         ${`BULK-QA-${String(index).padStart(3, "0")}`},
-        ${`Bulk QA Lead ${index}`},
-        ${`9${String(1000000 + index).slice(0, 7)}`},
+        ${name},
+        ${mobile},
         ${`QA Residences Block ${index}`},
         ${channels[index % channels.length]}::lead_contact_channel,
         ${sources[index % sources.length]}::lead_source,
@@ -66,7 +76,8 @@ async function main() {
         ${qualities[index % qualities.length]}::lead_engagement_quality,
         ${(index % 7) * 25000 + 50000}
       )
-      on conflict (lead_ref) do nothing`.execute(db);
+      on conflict (lead_ref) do nothing`.execute(trx);
+    });
   }
   console.log(`${COUNT} synthetic BULK-QA leads ensured (existing tester edits preserved).`);
 }

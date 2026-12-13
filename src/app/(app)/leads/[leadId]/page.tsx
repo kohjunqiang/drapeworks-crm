@@ -12,6 +12,8 @@ import { isCalendarConfigured } from "@/lib/calendar/google";
 import { db } from "@/lib/db/kysely";
 import { deriveLead } from "@/lib/leads/funnel-engine";
 import { leadFollowUpLabel } from "@/lib/leads/follow-up";
+import { loadPastCustomers } from "@/lib/customers/past-customer";
+import { LeadCustomerMarkers } from "@/components/customers/lead-customer-markers";
 import { todayInSingapore, toSgDate, type SgDate } from "@/lib/leads/sg-date";
 
 export const dynamic = "force-dynamic";
@@ -64,6 +66,13 @@ export default async function Page({ params, searchParams }: { params: Promise<{
     .where("lead_id", "=", id)
     .where("status", "=", "completed")
     .executeTakeFirst();
+  // Phase 18A: Past customer badge (computed) and the link to the customer page.
+  const pastCustomer = (await loadPastCustomers(db, [lead.id])).has(lead.id);
+  // The booking picker starts on the lead's own customer (not "create new").
+  const leadCustomer = lead.customer_id
+    ? await db.selectFrom("customers").select(["id", "name", "mobile", "telegram_chat_id"])
+        .where("id", "=", lead.customer_id).where("merged_into_id", "is", null).executeTakeFirst() ?? null
+    : null;
   const followUpLabel = leadFollowUpLabel({ funnelStage: lead.funnel_stage, isArchived: lead.is_archived, lastCompletedAt: lastCompleted?.last_at ?? null, today: todayInSingapore() });
   const consultants = profiles.filter(profile => profile.is_active && (profile.role === "consultant" || profile.role === "admin")).map(profile => ({ id: profile.id, full_name: profile.full_name }));
   const stats = [["Status", lead.lead_status], ["Action", derived.actionRequired], ["Due", derived.dueStatus], ["Funnel readiness", derived.buyingReadiness ?? "—"], ["Owner", derived.currentOwnerId ? names.get(derived.currentOwnerId) ?? "Unknown" : "Unassigned"], ["Follow-ups", String(lead.unanswered_followups)]];
@@ -73,11 +82,11 @@ export default async function Page({ params, searchParams }: { params: Promise<{
       href={justCreated ? `/leads?view=all&created=${id}` : "/leads?view=work"}
       className="mb-4 inline-flex text-sm font-medium text-slate-500 hover:text-slate-900"
     >{justCreated ? "← Back to All Leads" : "← Back to Active Queue"}</Link>
-    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><h1 className="break-words text-2xl font-bold">{lead.name}</h1><p className="text-slate-500">{lead.lead_ref} · {lead.mobile ?? "No mobile"}</p><FollowUpLabel label={followUpLabel}/></div><Link href={`/leads/${id}/edit`} className="inline-flex h-10 w-fit shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50">Edit details</Link></div>
+    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><h1 className="break-words text-2xl font-bold">{lead.name}</h1><p className="text-slate-500">{lead.lead_ref} · {lead.mobile ?? "No mobile"}</p><FollowUpLabel label={followUpLabel}/><LeadCustomerMarkers customerId={lead.customer_id} pastCustomer={pastCustomer}/></div><Link href={`/leads/${id}/edit`} className="inline-flex h-10 w-fit shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50">Edit details</Link></div>
     <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">{stats.map(([label, value]) => <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm" key={label}><div className="text-xs font-medium text-slate-500">{label}</div><div className="mt-1 break-words text-sm font-semibold text-slate-900">{value}</div></div>)}</div>
     <PriorityBreakdown lead={lead}/>
     {derived.recommendations.length > 0 && <div className="mb-4 space-y-2">{derived.recommendations.map(recommendation => <RecommendationBanner key={recommendation.code} leadId={id} recommendation={recommendation}/>)}</div>}
-    <LeadDetailPanels lead={lead} consultants={consultants} hasScheduledAppointment={appointment?.status === "scheduled"} appointmentCard={appointment ? <AppointmentCard key={`${appointment.id}-${new Date(appointment.updated_at).toISOString()}`} appointment={appointment} estimate={appointmentEstimate} calendarConfigured={isCalendarConfigured()}/> : null}/>
+    <LeadDetailPanels lead={lead} leadCustomer={leadCustomer} consultants={consultants} hasScheduledAppointment={appointment?.status === "scheduled"} appointmentCard={appointment ? <AppointmentCard key={`${appointment.id}-${new Date(appointment.updated_at).toISOString()}`} appointment={appointment} estimate={appointmentEstimate} calendarConfigured={isCalendarConfigured()}/> : null}/>
     <section className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"><h2 className="mb-4 font-semibold">Timeline</h2>{interactions.length === 0 ? <p className="text-sm text-slate-500">No activity recorded yet.</p> : <div className="space-y-4">{interactions.map(interaction => <div key={interaction.id} className="border-l-2 border-slate-200 pl-3"><div className="text-sm font-medium">{interaction.interaction_type} {interaction.direction && `· ${interaction.direction}`}</div><div className="text-xs text-slate-500">{new Date(interaction.occurred_at).toLocaleString("en-SG")} · {interaction.full_name ?? "System"}</div>{interaction.note && <p className="mt-1 whitespace-pre-wrap text-sm">{interaction.note}</p>}</div>)}</div>}</section>
     <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><h2 className="font-semibold">Interaction summary</h2><p className="mt-2 whitespace-pre-wrap text-sm text-slate-700">{lead.interaction_summary ?? "No summary yet."}</p></section>
   </main>;

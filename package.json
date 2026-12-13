@@ -16,6 +16,7 @@
     "leads:check": "tsx scripts/verify-derivations.ts",
     "leads:migrations:check": "tsx scripts/verify-phase16-migrations.ts",
     "leads:fixture:seed": "tsx scripts/seed-phase15-fixture.ts",
+    "phase18:repair": "tsx scripts/phase18-repair.ts",
     "calendar:consent": "tsx scripts/google-oauth-consent.ts"
   },
   "dependencies": {

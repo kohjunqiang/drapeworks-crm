@@ -33,6 +33,7 @@ import type {
   LeadFunnelStage,
 } from "../src/lib/db/schema";
 import { STATUS_FLOW } from "../src/lib/status-flow";
+import { mobileKey } from "../src/lib/customers/identity-key";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
@@ -159,6 +160,8 @@ async function seed() {
           id: CUSTOMER,
           name: "REMQA Fixture Customer",
           mobile: "90000010",
+          // Phase 18A: keep the stored identity key in step with the mobile.
+          mobile_key: mobileKey("90000010"),
         })
         .execute();
     }

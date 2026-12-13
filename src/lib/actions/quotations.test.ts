@@ -1487,15 +1487,31 @@ describe("Zoho customer link identity", () => {
     // The link write runs inside a transaction: no orders under the fake
     // customer, so the relink guard's orders scan returns empty and the link
     // row reads come back absent — the same default the real guard would
-    // produce for a customer with no financial state.
+    // produce for a customer with no financial state. The customer row itself
+    // is live (Phase 18A: a merged customer cannot take a Zoho link).
     mocks.transaction.mockReturnValue({
       execute: async (cb: (tx: unknown) => unknown) => cb({
-        selectFrom: () => builder(undefined),
+        selectFrom: (table: string) => builder(table === "customers" ? { id: "customer-1", merged_into_id: null } : undefined),
         updateTable: (table: string) => mocks.updateTable(table),
         insertInto: () => builder({}),
         getExecutor,
       }),
     });
+  });
+
+  it("refuses to link a Zoho contact to a merged customer and writes nothing", async () => {
+    mocks.transaction.mockReturnValue({
+      execute: async (cb: (tx: unknown) => unknown) => cb({
+        selectFrom: (table: string) => builder(table === "customers" ? { id: "customer-1", merged_into_id: "survivor-1" } : undefined),
+        updateTable: (table: string) => mocks.updateTable(table),
+        insertInto: () => builder({}),
+        getExecutor,
+      }),
+    });
+    mocks.getZohoContact.mockResolvedValue({ contact_id: "c-9", contact_name: "Tan Wei Ming", status: "active", contact_type: "customer" });
+    await expect(confirmZohoCustomer({ orderId: ORDER_ID, zohoContactId: "c-9" }))
+      .rejects.toThrow("This customer has been merged. Open the surviving customer instead.");
+    expect(insertCalls).toHaveLength(0);
   });
 
   it("confirmZohoCustomer returns the confirmed contact and parks the title push", async () => {

@@ -5,14 +5,29 @@ const mocks = vi.hoisted(() => ({
   selectFrom: vi.fn(), updateTable: vi.fn(), insertInto: vi.fn(),
   forUpdate: vi.fn(), updateWhere: vi.fn(), set: vi.fn(),
   before: {} as Record<string, unknown>,
+  existingLead: undefined as Record<string, unknown> | undefined,
   updated: undefined as { id: string } | undefined,
   inserts: [] as { table: string; values: Record<string, unknown> }[],
+  findOrCreateCustomer: vi.fn(), setCustomerContact: vi.fn(),
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.requireRole }));
 vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction, selectFrom: mocks.selectFrom, updateTable: mocks.updateTable, insertInto: mocks.insertInto } }));
+vi.mock("@/lib/customers/identity", () => ({
+  findOrCreateCustomer: mocks.findOrCreateCustomer,
+  setCustomerContact: mocks.setCustomerContact,
+  findCollision: vi.fn(async () => null),
+  lockIdentityKeys: vi.fn(async () => {}),
+  lockLiveCustomer: vi.fn(async (_trx: unknown, id: string) => ({ id })),
+  identityWriteError: (error: unknown) => error,
+  CustomerIdentityError: class CustomerIdentityError extends Error {},
+  mobileEditCollision: vi.fn(async () => null),
+}));
+vi.mock("@/lib/customers/confirm-link", () => ({ executeConfirmedCustomerLink: vi.fn(), canActorLinkCustomers: vi.fn(async () => true), linkDecision: vi.fn(async () => ({ canLink: true, refusal: null })) }));
+vi.mock("@/lib/calendar/sync", () => ({ syncAppointment: vi.fn() }));
+vi.mock("@/lib/zoho/salutation-sync", () => ({ queueZohoSalutationSync: vi.fn(), syncZohoSalutation: vi.fn() }));
 
 import { createLead, editLeadDetails, logLeadUpdate, quickEditLead } from "./leads";
 
@@ -34,21 +49,35 @@ const savedInteraction = { table: "lead_interactions", values: {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.before = { funnel_stage: "Qualify Lead", move_in_date: null,
-    last_outcome: null, quote_valid_days: 7 };
+  mocks.before = { id, funnel_stage: "Qualify Lead", move_in_date: null,
+    last_outcome: null, quote_valid_days: 7, name: "Customer", mobile: null,
+    telegram_chat_id: null, customer_id: "customer-1", updated_at: new Date(version) };
   mocks.updated = { id };
+  mocks.existingLead = undefined;
   mocks.inserts = [];
-  mocks.requireRole.mockResolvedValue({ user: { id: owner } });
-  const select = {
-    select: vi.fn().mockReturnThis(), where: vi.fn().mockReturnThis(),
-    forUpdate: mocks.forUpdate.mockReturnThis(),
-    executeTakeFirstOrThrow: vi.fn(async () => mocks.before),
+  mocks.requireRole.mockResolvedValue({ user: { id: owner }, profile: { role: "consultant" } });
+  mocks.findOrCreateCustomer.mockResolvedValue({ customerId: "customer-1", matchedBy: null, savedName: "Customer" });
+  mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-1", changed: false, nameOrSalutationChanged: false });
+  const makeSelect = () => {
+    let selected: unknown = undefined;
+    const builder: Record<string, unknown> = {};
+    const result = () => Array.isArray(selected) && selected.includes("lead_status") && !selected.includes("updated_at")
+      ? mocks.existingLead
+      : mocks.before;
+    builder.select = vi.fn((value: unknown) => { selected = value; return builder; });
+    builder.where = vi.fn(() => builder);
+    builder.orderBy = vi.fn(() => builder);
+    builder.limit = vi.fn(() => builder);
+    builder.forUpdate = vi.fn(() => { mocks.forUpdate(); return builder; });
+    builder.executeTakeFirst = vi.fn(async () => result());
+    builder.executeTakeFirstOrThrow = vi.fn(async () => result());
+    return builder;
   };
   const update = {
     set: mocks.set.mockReturnThis(), where: mocks.updateWhere.mockReturnThis(),
     returning: vi.fn().mockReturnThis(), executeTakeFirst: vi.fn(async () => mocks.updated),
   };
-  mocks.selectFrom.mockReturnValue(select);
+  mocks.selectFrom.mockImplementation(() => makeSelect());
   mocks.updateTable.mockReturnValue(update);
   mocks.insertInto.mockImplementation((table: string) => ({
     values: (values: Record<string, unknown>) => {
@@ -63,23 +92,39 @@ beforeEach(() => {
 });
 
 describe("Versioned lead saves", () => {
-  it.each([quickEditLead, logLeadUpdate])("rejects a stale version before writing history or refreshing UI", async action => {
+  it("returns a structured stale-version failure from quick edit before writing history or refreshing UI", async () => {
     mocks.updated = undefined;
-    await expect(action(action === quickEditLead ? edit() : log())).rejects.toThrow("changed since you opened");
+    await expect(quickEditLead(edit())).resolves.toMatchObject({ ok: false, error: expect.stringContaining("changed since you opened") });
+    expect(mocks.insertInto).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale version before writing history or refreshing UI", async () => {
+    mocks.updated = undefined;
+    await expect(logLeadUpdate(log())).rejects.toThrow("changed since you opened");
     expect(mocks.forUpdate).toHaveBeenCalledOnce();
     expect(mocks.insertInto).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
-  it("places the fetched timestamp in the update predicate", async () => {
+  // Phase 18A: a confirmed Link merges customers inside the same transaction,
+  // and the merge bumps leads.updated_at. The version token is therefore
+  // compared against the row locked FOR UPDATE before any write, instead of in
+  // the final UPDATE predicate (which the merge would always invalidate).
+  it("compares the fetched timestamp under the row lock before any write", async () => {
+    mocks.before = { ...mocks.before, updated_at: new Date("2026-08-31T10:00:00.456Z") };
+    await expect(quickEditLead(edit())).resolves.toMatchObject({ ok: false, error: expect.stringContaining("changed since you opened") });
+    expect(mocks.forUpdate).toHaveBeenCalledOnce();
+    expect(mocks.updateTable).not.toHaveBeenCalled();
+    expect(mocks.setCustomerContact).not.toHaveBeenCalled();
+    expect(mocks.insertInto).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("updates the locked lead by id once the version matches", async () => {
     await quickEditLead(edit());
+    expect(mocks.forUpdate).toHaveBeenCalled();
     expect(mocks.updateWhere).toHaveBeenNthCalledWith(1, "id", "=", id);
-    const predicate = mocks.updateWhere.mock.calls[1][0] as { toOperationNode(): {
-      sqlFragments: string[]; parameters: { value: unknown }[];
-    } };
-    const node = predicate.toOperationNode();
-    expect(node.sqlFragments.join("")).toContain("date_trunc('milliseconds', updated_at)");
-    expect(node.parameters[0].value).toEqual(new Date(version));
   });
 
   it("audits stage changes and resets dismissed recommendations", async () => {
@@ -204,6 +249,14 @@ describe("Lead creation", () => {
     expect(mocks.revalidatePath).toHaveBeenCalled();
   });
 
+  it("reports Saved as <stored name> only when the lead matched an existing customer (never renamed)", async () => {
+    mocks.findOrCreateCustomer.mockResolvedValueOnce({ customerId: "customer-1", matchedBy: "mobile", savedName: "Stored Name" });
+    await expect(createLead({ ...create(), mobile: "+65 8123 4567" })).resolves.toEqual({ ok: true, id, savedAs: "Stored Name" });
+    const result = await createLead(create());
+    expect(result).toEqual({ ok: true, id });
+    expect(result).not.toHaveProperty("savedAs", "Customer");
+  });
+
   it("defaults the category and derives a blank next action date from the initiated date", async () => {
     await expect(createLead({ ...create(), next_action_date: "" })).resolves.toEqual({ ok: true, id });
     expect(mocks.inserts[0].values).toMatchObject({ funnel_stage: "Qualify Lead", next_action_date: "2026-09-02" });
@@ -224,19 +277,29 @@ describe("Lead creation", () => {
     expect(mocks.inserts[0].values).toMatchObject({ funnel_stage: "Book Appointment", next_action_date: "2026-09-02" });
   });
 
+  // Validation refusals are returned (readable), never thrown: production
+  // redacts thrown Server Action errors.
   it.each(["2026-02-30", "2026-13-01", "31/12/2026", "not-a-date"])("rejects the invalid next action date %s before writing", async next_action_date => {
-    await expect(createLead({ ...create(), next_action_date })).rejects.toThrow();
+    await expect(createLead({ ...create(), next_action_date })).resolves.toEqual({ ok: false, error: expect.any(String) });
     expect(mocks.insertInto).not.toHaveBeenCalled();
+    expect(mocks.findOrCreateCustomer).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("rejects an unknown category before writing", async () => {
-    await expect(createLead({ ...create(), funnel_stage: "Cold Lead" })).rejects.toThrow();
+    await expect(createLead({ ...create(), funnel_stage: "Cold Lead" })).resolves.toEqual({ ok: false, error: expect.any(String) });
+    expect(mocks.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("returns a readable error for a non-numeric Telegram chat ID before writing", async () => {
+    await expect(createLead({ ...create(), contact_channel: "Telegram", telegram_chat_id: "@handle" }))
+      .resolves.toEqual({ ok: false, error: expect.stringMatching(/Telegram chat ID/i) });
+    expect(mocks.findOrCreateCustomer).not.toHaveBeenCalled();
     expect(mocks.insertInto).not.toHaveBeenCalled();
   });
 
   it.each(["Lost", "Not Qualified"])("requires a closure reason when creating a %s lead", async funnel_stage => {
-    await expect(createLead({ ...create(), funnel_stage })).rejects.toThrow();
+    await expect(createLead({ ...create(), funnel_stage })).resolves.toEqual({ ok: false, error: expect.any(String) });
     expect(mocks.insertInto).not.toHaveBeenCalled();
     await expect(createLead({ ...create(), funnel_stage, closure_reason: "Price / Budget" })).resolves.toEqual({ ok: true, id });
     expect(mocks.inserts[0].values).toMatchObject({ funnel_stage, closure_reason: "Price / Budget" });

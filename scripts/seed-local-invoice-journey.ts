@@ -234,7 +234,7 @@ async function main() {
         'order',jsonb_build_object('product',o.product_line,'package',o.curtain_package_id,'packageRules',o.curtain_package_rules,'packagePrice',o.curtain_package_sale_sgd_cents,'discount',o.discount_bps,'installation',o.extra_install_sgd_cents,'freight',o.freight_mode,'channel',o.channel),
         'rooms',(select coalesce(jsonb_agg(to_jsonb(r)-'created_at' order by r.id),'[]') from public.rooms r where r.order_id=o.id),
         'windows',(select coalesce(jsonb_agg(to_jsonb(w)-'created_at'-'updated_at' order by w.id),'[]') from public.windows w join public.rooms r on r.id=w.room_id where r.order_id=o.id),
-        'mesh',(select coalesce(jsonb_agg(to_jsonb(m)-'created_at' order by m.id),'[]') from public.mesh_panels m join public.rooms r on r.id=m.room_id where r.order_id=o.id),
+        'mesh',(select coalesce(jsonb_agg(to_jsonb(m)-'created_at'-'label' order by m.id),'[]') from public.mesh_panels m join public.rooms r on r.id=m.room_id where r.order_id=o.id),
         'addons',(select coalesce(jsonb_agg(to_jsonb(a)-'created_at' order by a.window_id,a.addon_id),'[]') from public.window_addons a join public.windows w on w.id=a.window_id join public.rooms r on r.id=w.room_id where r.order_id=o.id)
       ) as context from public.orders o where o.id=${ORDER_ID}::uuid`.execute(trx)).rows[0].context;
       const sourceFingerprint = quotePayloadHash(source);

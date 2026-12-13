@@ -784,10 +784,15 @@ export async function confirmQuotationSent(input: unknown) {
   const parsed = sendQuotationSchema.parse(input);
   const row = await db.selectFrom("order_quotations").selectAll().where("id", "=", parsed.quotationId).executeTakeFirst();
   if (!row) throw new UserFacingError("Quotation not found");
-  if (row.sent_at) throw new UserFacingError("This quotation has already been sent. Sync your changes to update it.");
+  const resend = Boolean(row.sent_at);
+  const alreadySentMessage = "This quotation has already been sent. Sync your changes to update it.";
+  const orderStatusAllowsSend = (status: string) => resend ? status === "order_recorded" : status === "order_recorded" || status === "quotation_sent";
   const { session, order } = await authorizedOrder(row.order_id, true);
-  if (order.current_status !== "order_recorded" && order.current_status !== "quotation_sent") throw new UserFacingError("This order is no longer at the quotation stage");
-  if (row.status !== "zoho_draft" || !row.zoho_estimate_id || !row.synced_payload_hash || !row.pdf_storage_path || !row.pdf_sha256) throw new UserFacingError("Sync and preview the latest quotation before confirming it sent");
+  if (!orderStatusAllowsSend(order.current_status)) throw new UserFacingError(resend ? alreadySentMessage : "This order is no longer at the quotation stage");
+  const requiredQuotationStatus = resend ? "sent" : "zoho_draft";
+  if (row.status !== requiredQuotationStatus || !row.zoho_estimate_id || !row.synced_payload_hash || !row.pdf_storage_path || !row.pdf_sha256 || (resend && row.zoho_invoice_id)) {
+    throw new UserFacingError(resend ? alreadySentMessage : "Sync and preview the latest quotation before confirming it sent");
+  }
   const remote = await getZohoEstimate(row.zoho_estimate_id);
   if (remote.last_modified_time && remote.last_modified_time !== row.zoho_last_modified_time) {
     await db.updateTable("order_quotations").set({ status: "conflict", sync_error: "Zoho changed after the last preview" }).where("id", "=", row.id).execute();
@@ -797,10 +802,10 @@ export async function confirmQuotationSent(input: unknown) {
   await db.transaction().execute(async (trx) => {
     await assertZohoConnectionWritable(trx);
     const locked = await trx.selectFrom("orders").select(["current_status", "lead_id", "appointment_id"]).where("id", "=", row.order_id).forUpdate().executeTakeFirstOrThrow();
-    if (locked.current_status !== "order_recorded" && locked.current_status !== "quotation_sent") throw new UserFacingError("This order is no longer at the quotation stage");
+    if (!orderStatusAllowsSend(locked.current_status)) throw new UserFacingError(resend ? alreadySentMessage : "This order is no longer at the quotation stage");
     const claimed = await trx.updateTable("order_quotations").set({ status: "sending", sync_error: null, sync_claim_token: sendClaimToken, sync_claimed_at: new Date() })
       .where("id", "=", row.id)
-      .where("status", "=", "zoho_draft")
+      .where("status", "=", requiredQuotationStatus)
       .where(sql<boolean>`date_trunc('milliseconds', updated_at) = ${row.updated_at}`)
       .returning("id").executeTakeFirst();
     if (!claimed) throw new UserFacingError("Quotation changed or is already being sent. Refresh and try again.");
@@ -811,17 +816,17 @@ export async function confirmQuotationSent(input: unknown) {
     const afterSend = await getZohoEstimate(row.zoho_estimate_id);
     await db.transaction().execute(async (trx) => {
       const locked = await trx.selectFrom("orders").select(["current_status", "lead_id", "appointment_id"]).where("id", "=", row.order_id).forUpdate().executeTakeFirstOrThrow();
-      if (locked.current_status !== "order_recorded" && locked.current_status !== "quotation_sent") throw new UserFacingError("This order changed while the quotation was being sent");
+      if (!orderStatusAllowsSend(locked.current_status)) throw new UserFacingError(resend ? alreadySentMessage : "This order changed while the quotation was being sent");
     const sentAt = new Date();
       const sentQuote = await trx.updateTable("order_quotations").set({ status: "sent", zoho_status: "sent", sent_at: sentAt, sent_by: session.user.id, sent_channel: parsed.channel, sent_note: parsed.note || null, zoho_last_modified_time: afterSend.last_modified_time ?? null, sync_claim_token: null, sync_claimed_at: null }).where("id", "=", row.id).where("status", "=", "sending").where("sync_claim_token", "=", sendClaimToken).returning("id").executeTakeFirst();
       if (!sentQuote) throw new UserFacingError("Quotation changed while it was being sent");
-      await trx.insertInto("order_quotation_versions").values({
+      if (!resend) await trx.insertInto("order_quotation_versions").values({
         quotation_id: row.id, version: 1, lines: JSON.stringify(linesOf(row)) as Json,
         quoted_total_cents: row.quoted_total_cents, pdf_storage_path: row.pdf_storage_path!, created_by: session.user.id,
       }).execute();
       await trx.updateTable("orders").set({ price_quoted_cents: row.quoted_total_cents, updated_at: sentAt }).where("id", "=", row.order_id).execute();
     if (locked.current_status === "order_recorded") {
-      await trx.insertInto("order_status_events").values({ order_id: row.order_id, status: "quotation_sent", note: `Quotation ${row.zoho_estimate_number ?? ""} sent via ${parsed.channel}`.trim(), created_by: session.user.id }).execute();
+      await trx.insertInto("order_status_events").values({ order_id: row.order_id, status: "quotation_sent", note: `${resend ? "Revised quotation" : "Quotation"} ${row.zoho_estimate_number ?? ""} sent via ${parsed.channel}`.trim(), created_by: session.user.id }).execute();
       const lead = await resolveLeadForOrderSync(trx, { lead_id: locked.lead_id, appointment_id: locked.appointment_id });
       if (lead) {
         const milestone = leadMilestoneForOrderStatus("quotation_sent");

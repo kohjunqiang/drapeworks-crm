@@ -336,18 +336,33 @@ function quoteFlowZohoDraftRow(expiryDate: string | null) {
   };
 }
 
+function quoteFlowPreviouslySentRow() {
+  return {
+    ...quoteFlowZohoDraftRow(null),
+    status: "sent",
+    zoho_status: "sent",
+    zoho_last_modified_time: "t1",
+    zoho_invoice_id: null,
+    sent_at: new Date("2026-12-10T02:00:00.000Z"),
+    sent_by: "consult-1",
+    sent_channel: "WhatsApp",
+  };
+}
+
 // quotationReads feeds db.selectFrom("order_quotations") in call order: the
 // import reads the draft, then the already-linked check (undefined), then
 // confirmQuotationSent re-reads the just-imported row.
-function setupQuoteFlow({ quotationReads, remote }: { quotationReads: unknown[]; remote: ReturnType<typeof makeRemote> }) {
+function setupQuoteFlow({ quotationReads, remote, orderStatus = "order_recorded" }: { quotationReads: unknown[]; remote: ReturnType<typeof makeRemote>; orderStatus?: string }) {
+  const order = { ...QUOTE_FLOW_ORDER, current_status: orderStatus };
+  const lockedOrder = { ...QUOTE_FLOW_LOCKED_ORDER, current_status: orderStatus };
   const dbResults: Record<string, unknown[]> = {
     order_quotations: [...quotationReads],
-    orders: [QUOTE_FLOW_ORDER, QUOTE_FLOW_ORDER],
+    orders: [order, order],
   };
   mocks.selectFrom.mockImplementation((table: string) =>
     builder(table === "customer_zoho_links" ? { zoho_contact_id: "contact-1" } : dbResults[table]?.shift()));
   const trxResults: Record<string, unknown[]> = {
-    orders: [QUOTE_FLOW_LOCKED_ORDER, QUOTE_FLOW_LOCKED_ORDER],
+    orders: [lockedOrder, lockedOrder],
     leads: [QUOTE_FLOW_LEAD],
   };
   const trx = {
@@ -884,6 +899,42 @@ describe("confirmQuotationSent first send", () => {
 
     expect(setCalls.find((values) => values.status === "sent")).toMatchObject({ zoho_last_modified_time: "after-send" });
     expect(insertCalls.find((values) => "version" in values)).toMatchObject({ quotation_id: QUOTE_ID, version: 1 });
+  });
+});
+
+describe("confirmQuotationSent revised send", () => {
+  it("records the re-send at order_recorded without writing another version", async () => {
+    const row = quoteFlowPreviouslySentRow();
+    setupQuoteFlow({ quotationReads: [row], remote: makeRemote({ status: "sent", last_modified_time: "t1" }) });
+
+    await confirmQuotationSent({ quotationId: QUOTE_ID, channel: "Telegram", note: "Revised requirements" });
+
+    const sentUpdate = setCalls.find((values) => values.status === "sent");
+    expect(sentUpdate).toMatchObject({ zoho_status: "sent", sent_channel: "Telegram", sent_note: "Revised requirements", zoho_last_modified_time: "t1" });
+    expect(sentUpdate?.sent_at).toBeInstanceOf(Date);
+    expect((sentUpdate?.sent_at as Date).getTime()).toBeGreaterThan(row.sent_at.getTime());
+    expect(insertCalls.find((values) => values.status === "quotation_sent")).toMatchObject({
+      order_id: ORDER_ID,
+      note: "Revised quotation QT-677815 sent via Telegram",
+    });
+    expect(insertCalls.find((values) => "version" in values)).toBeUndefined();
+    expect(setCalls.find((values) => "funnel_stage" in values)).toMatchObject({
+      funnel_stage: "Decision Pending",
+      last_outcome: "Quotation Sent",
+      quotation_sent_at: sentUpdate?.sent_at,
+      latest_quote_cents: row.quoted_total_cents,
+    });
+    expect(mocks.markZohoEstimateSent).not.toHaveBeenCalled();
+  });
+
+  it("still refuses a previously-sent quotation while the order remains quotation_sent", async () => {
+    setupQuoteFlow({ quotationReads: [quoteFlowPreviouslySentRow()], remote: makeRemote({ status: "sent", last_modified_time: "t1" }), orderStatus: "quotation_sent" });
+
+    await expect(confirmQuotationSent({ quotationId: QUOTE_ID, channel: "WhatsApp", note: "" }))
+      .rejects.toThrow("already been sent");
+
+    expect(mocks.getZohoEstimate).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
   });
 });
 

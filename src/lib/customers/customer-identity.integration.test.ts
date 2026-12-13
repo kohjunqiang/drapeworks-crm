@@ -2,16 +2,17 @@
 // cluster only). Run:
 //   CUSTOMER_IDENTITY_TEST_DATABASE_URL=postgresql://127.0.0.1:55439/drapeworks_priority_local \
 //     npx vitest run src/lib/customers/customer-identity.integration.test.ts
-// and again with CUSTOMER_IDENTITY_ENFORCE=1, which applies the draft enforce
-// SQL (scripts/phase18a-enforce.sql) for the run and reverts it afterwards;
-// the repair-script cases need customer-less leads and are skipped then.
+// and again with CUSTOMER_IDENTITY_ENFORCE=1, which runs the enforce
+// migration's up() (data/migrations/20261214100000_customer_identity_enforce.ts)
+// for the run and its down() afterwards; the repair-script cases need
+// customer-less leads and are skipped then.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { sql } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ role: vi.fn(), session: vi.fn() }));
@@ -26,6 +27,10 @@ vi.mock("@/lib/zoho/salutation-sync", async (original) => ({
 }));
 
 import { db } from "@/lib/db/kysely";
+import {
+  down as enforceDown,
+  up as enforceUp,
+} from "../../../data/migrations/20261214100000_customer_identity_enforce";
 import { bookAppointment } from "@/lib/actions/appointments";
 import { mergeCustomers, previewCustomerMerge, updateCustomerContact } from "@/lib/actions/customers";
 import { createLead, editLeadDetails, quickEditLead } from "@/lib/actions/leads";
@@ -36,6 +41,9 @@ import { loadPastCustomers } from "./past-customer";
 const url = process.env.CUSTOMER_IDENTITY_TEST_DATABASE_URL;
 const enforce = process.env.CUSTOMER_IDENTITY_ENFORCE === "1";
 const repoRoot = path.resolve(__dirname, "../../..");
+// Migrations take an untyped Kysely (repo convention); the enforce migration
+// runs on the app's own connection so the suite sees exactly what it applied.
+const migrationDb = () => db as unknown as Kysely<unknown>;
 const RUN = randomUUID().slice(0, 6);
 const admin = randomUUID();
 const consultant = randomUUID();
@@ -108,23 +116,28 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     await profile(consultant, "consultant");
     if (enforce) {
       // Repair whatever earlier runs left (customer-less leads, duplicate keys)
-      // so the draft enforce preflight passes, then apply it for this run.
+      // so the enforce migration's preflight passes, then apply it for this run.
       for (const step of ["1", "2"]) settle(step);
-      await sql.raw(await fs.readFile(path.join(repoRoot, "scripts/phase18a-enforce.sql"), "utf8")).execute(db);
+      await enforceUp(migrationDb());
     }
   }, 120_000);
 
   afterAll(async () => {
-    if (enforce) await sql.raw(await fs.readFile(path.join(repoRoot, "scripts/phase18a-enforce-down.sql"), "utf8")).execute(db);
+    if (enforce) await enforceDown(migrationDb());
     await db.destroy();
   });
 
-  it.runIf(enforce)("runs with the draft enforce constraints applied", async () => {
-    const applied = await sql<{ idx: string | null; nullable: string }>`
-      select to_regclass('public.customers_mobile_key_unique_idx')::text as idx,
+  it.runIf(enforce)("runs with the enforce migration applied", async () => {
+    const applied = await sql<{ mobileIdx: string | null; telegramIdx: string | null; nullable: string }>`
+      select to_regclass('public.customers_mobile_key_unique_idx')::text as "mobileIdx",
+             to_regclass('public.customers_telegram_chat_id_unique_idx')::text as "telegramIdx",
              (select is_nullable from information_schema.columns where table_schema='public' and table_name='leads' and column_name='customer_id') as nullable
     `.execute(db);
-    expect(applied.rows[0]).toEqual({ idx: "customers_mobile_key_unique_idx", nullable: "NO" });
+    expect(applied.rows[0]).toEqual({
+      mobileIdx: "customers_mobile_key_unique_idx",
+      telegramIdx: "customers_telegram_chat_id_unique_idx",
+      nullable: "NO",
+    });
   });
 
   describe("findOrCreateCustomer", () => {

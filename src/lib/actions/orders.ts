@@ -46,7 +46,7 @@ import { makePackageContext, packagePricingSignature, readPackageContext, resolv
 import { toCalcAddons } from "@/lib/orders/window-addons";
 import { isLocked } from "@/lib/status-flow";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
-import { enqueueStorageCleanup } from "@/lib/storage-cleanup/jobs";
+import { adminClient } from "@/lib/supabase/admin";
 import {
   cloneTemplateRoomPhotos,
   cloneTemplateWindowPhotos,
@@ -1074,6 +1074,37 @@ export async function deleteOrder(input: {
     throw new Error(`Type ${orderIdentifier} exactly to confirm deletion`);
   }
 
+  // Capture every photo's storage_path before the cascade fires so we can
+  // sweep the bucket after the DB commits.
+  const photos = await db
+    .selectFrom("room_photos")
+    .innerJoin("rooms", "rooms.id", "room_photos.room_id")
+    .select("room_photos.storage_path as storage_path")
+    .where("rooms.order_id", "=", order.id)
+    .execute();
+  const windowPhotos = await db
+    .selectFrom("window_photos")
+    .innerJoin("windows", "windows.id", "window_photos.window_id")
+    .innerJoin("rooms", "rooms.id", "windows.room_id")
+    .select("window_photos.storage_path as storage_path")
+    .where("rooms.order_id", "=", order.id)
+    .execute();
+
+  const completionPhotos = await db
+    .selectFrom("order_completion_photos")
+    .select("storage_path")
+    .where("order_id", "=", order.id)
+    .execute();
+  const purchaseOrders = await db
+    .selectFrom("manufacture_pos")
+    .select("storage_path")
+    .where("order_id", "=", order.id)
+    .execute();
+  const customerQuotations = await db
+    .selectFrom("order_quotations")
+    .select(["pdf_storage_path", "zoho_estimate_id", "zoho_invoice_id", "invoice_sync_state", "zoho_payment_id", "payment_sync_state"])
+    .where("order_id", "=", order.id)
+    .execute();
   // Cheap preflight BEFORE Calendar side effects — the authoritative recheck
   // under the order lock inside the transaction below stays the real guard.
   if (await orderFinancialTrailExists(order.id, db, false)) {
@@ -1106,72 +1137,6 @@ export async function deleteOrder(input: {
     }
 
     await db.transaction().execute(async (trx) => {
-      // Lock before capturing: a path-bearing INSERT holds FOR KEY SHARE on
-      // its parent row, so FOR UPDATE here makes an in-flight photo/PO/quote
-      // insert wait — after this transaction commits it fails the FK check
-      // rather than orphaning a file whose row cascaded away post-capture.
-      // Rooms and windows are locked explicitly, not via the photo joins,
-      // because empty parent rows would otherwise stay insertable mid-delete.
-      const lockedOrder = await trx
-        .selectFrom("orders")
-        .select("id")
-        .where("id", "=", order.id)
-        .forUpdate()
-        .executeTakeFirst();
-      if (!lockedOrder) throw new Error("Order not found");
-      await trx
-        .selectFrom("rooms")
-        .select("id")
-        .where("order_id", "=", order.id)
-        .forUpdate()
-        .execute();
-      await trx
-        .selectFrom("windows")
-        .innerJoin("rooms", "rooms.id", "windows.room_id")
-        .select("windows.id")
-        .where("rooms.order_id", "=", order.id)
-        .forUpdate()
-        .execute();
-
-      // Every path family, read only now that writers are locked out. The
-      // joined photo rows and the path rows themselves are locked too, so a
-      // concurrent confirm-upload or path UPDATE cannot slip a new path in
-      // after this snapshot.
-      const photos = await trx
-        .selectFrom("room_photos")
-        .innerJoin("rooms", "rooms.id", "room_photos.room_id")
-        .select("room_photos.storage_path as storage_path")
-        .where("rooms.order_id", "=", order.id)
-        .forUpdate()
-        .execute();
-      const windowPhotos = await trx
-        .selectFrom("window_photos")
-        .innerJoin("windows", "windows.id", "window_photos.window_id")
-        .innerJoin("rooms", "rooms.id", "windows.room_id")
-        .select("window_photos.storage_path as storage_path")
-        .where("rooms.order_id", "=", order.id)
-        .forUpdate()
-        .execute();
-      const completionPhotos = await trx
-        .selectFrom("order_completion_photos")
-        .select("storage_path")
-        .where("order_id", "=", order.id)
-        .forUpdate()
-        .execute();
-      const purchaseOrders = await trx
-        .selectFrom("manufacture_pos")
-        .select("storage_path")
-        .where("order_id", "=", order.id)
-        .forUpdate()
-        .execute();
-      const lockedQuotations = await trx
-        .selectFrom("order_quotations")
-        .select("pdf_storage_path")
-        .where("order_id", "=", order.id)
-        .forUpdate()
-        .execute();
-      const quotationPaths = lockedQuotations.flatMap((quote) => quote.pdf_storage_path ? [quote.pdf_storage_path] : []);
-
       if (arrangement) {
         await trx
           .deleteFrom("fulfilment_arrangement_events")
@@ -1182,10 +1147,11 @@ export async function deleteOrder(input: {
           .where("id", "=", arrangement.id)
           .execute();
       }
-      // Re-verify under the order row lock held by this transaction: an
-      // invoice claim, link or legacy operation committed between the typed
-      // confirmation and this point must still stop the delete, and a claim
-      // starting now waits on this lock then sees the order gone.
+      // Re-verify under the order row lock inside the deletion transaction:
+      // an invoice claim, link or legacy operation committed between the
+      // typed confirmation and this point must still stop the delete, and a
+      // claim starting now waits on this lock then sees the order gone.
+      await trx.selectFrom("orders").select("id").where("id", "=", order.id).forUpdate().executeTakeFirstOrThrow();
       if (await orderFinancialTrailExists(order.id, trx, true)) {
         throw new Error("This order is linked to a Zoho quotation, invoice, or payment and cannot be deleted from the CRM. Preserve the financial audit trail.");
       }
@@ -1198,23 +1164,6 @@ export async function deleteOrder(input: {
       // Cascades: orders → rooms/windows/photos, completion photos, generated PO
       // rows and status events. The customer remains for cross-order history.
       await trx.deleteFrom("orders").where("id", "=", order.id).execute();
-
-      // Every captured Storage path becomes a pending cleanup job in the SAME
-      // transaction — a rolled-back delete leaves no jobs, a committed one
-      // can't strand files. The worker sweeps the buckets afterwards, so a
-      // slow Storage never holds the redirect and dead paths retry on their
-      // own schedule rather than being lost between log lines.
-      await enqueueStorageCleanup(
-        trx,
-        [
-          ...photos.map((p) => ({ bucket: PHOTO_BUCKET, path: p.storage_path })),
-          ...windowPhotos.map((p) => ({ bucket: WINDOW_PHOTO_BUCKET, path: p.storage_path })),
-          ...completionPhotos.map((photo) => ({ bucket: COMPLETION_PHOTO_BUCKET, path: photo.storage_path })),
-          ...purchaseOrders.map((po) => ({ bucket: "manufacture-pos", path: po.storage_path })),
-          ...quotationPaths.map((path) => ({ bucket: "customer-quotations", path })),
-        ],
-        { orderId: order.id, context: "deleteOrder" },
-      );
     });
   } catch (error) {
     // Google was changed first so a failed database delete must restore the
@@ -1230,6 +1179,50 @@ export async function deleteOrder(input: {
       }
     }
     throw error;
+  }
+
+  if (photos.length > 0) {
+    const { error } = await adminClient()
+      .storage.from(PHOTO_BUCKET)
+      .remove(photos.map((p) => p.storage_path));
+    if (error) {
+      console.error(
+        "room-photo storage sweep failed during deleteOrder:",
+        error.message,
+      );
+    }
+  }
+
+  if (windowPhotos.length > 0) {
+    const { error } = await adminClient()
+      .storage.from(WINDOW_PHOTO_BUCKET)
+      .remove(windowPhotos.map((p) => p.storage_path));
+    if (error) {
+      console.error(
+        "window-photo storage sweep failed during deleteOrder:",
+        error.message,
+      );
+    }
+  }
+
+  if (completionPhotos.length > 0) {
+    const { error } = await adminClient()
+      .storage.from(COMPLETION_PHOTO_BUCKET)
+      .remove(completionPhotos.map((photo) => photo.storage_path));
+    if (error) console.error("completion-photo storage sweep failed during deleteOrder:", error.message);
+  }
+
+  if (purchaseOrders.length > 0) {
+    const { error } = await adminClient()
+      .storage.from("manufacture-pos")
+      .remove(purchaseOrders.map((po) => po.storage_path));
+    if (error) console.error("purchase-order storage sweep failed during deleteOrder:", error.message);
+  }
+
+  const quotationPaths = customerQuotations.flatMap((quote) => quote.pdf_storage_path ? [quote.pdf_storage_path] : []);
+  if (quotationPaths.length > 0) {
+    const { error } = await adminClient().storage.from("customer-quotations").remove(quotationPaths);
+    if (error) console.error("customer-quotation storage sweep failed during deleteOrder:", error.message);
   }
 
   revalidatePath("/orders");

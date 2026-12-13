@@ -13,14 +13,10 @@
     "db:migrate:up": "tsx data/migrate.ts up",
     "db:migrate:down": "tsx data/migrate.ts down",
     "db:codegen": "kysely-codegen --out-file src/lib/db/schema.ts",
-    "db:codegen:storage-cleanup": "kysely-codegen --include-pattern public.storage_cleanup_jobs --out-file src/lib/db/storage-cleanup-schema.ts",
     "leads:check": "tsx scripts/verify-derivations.ts",
     "leads:migrations:check": "tsx scripts/verify-phase16-migrations.ts",
     "leads:fixture:seed": "tsx scripts/seed-phase15-fixture.ts",
-    "calendar:consent": "tsx scripts/google-oauth-consent.ts",
-    "storage:worker": "tsx scripts/storage-cleanup-worker.ts",
-    "storage:worker:once": "tsx scripts/storage-cleanup-worker.ts --once",
-    "storage:jobs": "tsx scripts/storage-cleanup-worker.ts --status"
+    "calendar:consent": "tsx scripts/google-oauth-consent.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.5.0",

@@ -119,8 +119,6 @@ export type SalesChannel = "carousell" | "standard";
 
 export type StorageBuckettype = "ANALYTICS" | "STANDARD" | "VECTOR";
 
-export type StorageCleanupJobStatus = "completed" | "failed" | "pending";
-
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
 export type UserRole = "admin" | "consultant" | "ops";
@@ -1393,24 +1391,6 @@ export interface StorageBucketsVectors {
   updated_at: Generated<Timestamp>;
 }
 
-export interface StorageCleanupJobs {
-  attempts: Generated<number>;
-  bucket: string;
-  claimed_by: string | null;
-  completed_at: Timestamp | null;
-  context: string;
-  created_at: Generated<Timestamp>;
-  id: Generated<string>;
-  last_error: string | null;
-  lease_expires_at: Timestamp | null;
-  max_attempts: Generated<number>;
-  next_attempt_at: Generated<Timestamp>;
-  order_id: string | null;
-  status: Generated<StorageCleanupJobStatus>;
-  storage_path: string;
-  updated_at: Generated<Timestamp>;
-}
-
 export interface StorageMigrations {
   executed_at: Generated<Timestamp | null>;
   hash: string;
@@ -1716,7 +1696,6 @@ export interface DB {
   room_photos: RoomPhotos;
   room_type_labels: RoomTypeLabels;
   rooms: Rooms;
-  storage_cleanup_jobs: StorageCleanupJobs;
   "storage.buckets": StorageBuckets;
   "storage.buckets_analytics": StorageBucketsAnalytics;
   "storage.buckets_vectors": StorageBucketsVectors;

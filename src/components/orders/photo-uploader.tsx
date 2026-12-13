@@ -17,6 +17,8 @@ import {
   requestWindowPhotoUpload,
 } from "@/lib/actions/window-photos";
 
+import { PhotoLightbox } from "./photo-strip";
+
 export type UploaderPhoto = {
   id: string;
   signedUrl: string;
@@ -165,6 +167,37 @@ export function PhotoUploader({ roomId, photos }: Props) {
   );
 }
 
+/**
+ * Room photos on the order page, at any stage of the order. Each upload
+ * commits at once; tiles enlarge like the read-only strip; the remove button
+ * only shows when the viewer may delete (ops may add but never delete — the
+ * server refuses their deletes regardless). Read-only renders (the installer
+ * page) never mount this.
+ */
+export function OrderRoomPhotos({
+  roomId,
+  photos,
+  canDelete,
+}: {
+  roomId: string;
+  photos: UploaderPhoto[];
+  canDelete: boolean;
+}) {
+  return (
+    <div className="border-t border-slate-100 px-4 py-3 bg-white">
+      <div className="text-xs font-medium text-slate-600 mb-2">
+        Reference photos {photos.length > 0 && `(${photos.length})`}
+      </div>
+      <PersistedPhotoUploader
+        photos={photos}
+        uploadFile={(file) => uploadRoomPhotoFile(roomId, file)}
+        deletePhoto={canDelete ? deleteRoomPhoto : undefined}
+        enlargeable
+      />
+    </div>
+  );
+}
+
 /** Detail photos on a persisted window; each upload/delete commits at once. */
 export function WindowPhotoUploader({
   windowId,
@@ -186,14 +219,19 @@ function PersistedPhotoUploader({
   photos,
   uploadFile,
   deletePhoto,
+  enlargeable = false,
 }: {
   photos: UploaderPhoto[];
   uploadFile: (file: File) => Promise<void>;
-  deletePhoto: (photoId: string) => Promise<unknown>;
+  /** Omitted: add-only, no remove button on the tiles. */
+  deletePhoto?: (photoId: string) => Promise<unknown>;
+  /** Tiles open full size in the same lightbox as the read-only strip. */
+  enlargeable?: boolean;
 }) {
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [lightbox, setLightbox] = useState<UploaderPhoto | null>(null);
   const [, startTransition] = useTransition();
 
   async function handleFile(file: File) {
@@ -218,6 +256,7 @@ function PersistedPhotoUploader({
   }
 
   function handleDelete(photoId: string) {
+    if (!deletePhoto) return;
     startTransition(async () => {
       try {
         await deletePhoto(photoId);
@@ -237,20 +276,39 @@ function PersistedPhotoUploader({
             key={p.id}
             className="relative aspect-square bg-slate-100 rounded border border-slate-200 overflow-hidden group"
           >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={p.signedUrl}
-              alt={p.originalName ?? "Room photo"}
-              className="w-full h-full object-cover"
-            />
-            <button
-              type="button"
-              onClick={() => handleDelete(p.id)}
-              aria-label="Remove photo"
-              className="absolute top-1 right-1 w-6 h-6 rounded-full bg-white/90 text-slate-600 hover:text-red-600 text-sm leading-none flex items-center justify-center shadow"
-            >
-              ×
-            </button>
+            {enlargeable ? (
+              <button
+                type="button"
+                onClick={() => setLightbox(p)}
+                title="Click to enlarge"
+                aria-label={`View ${p.originalName ?? "Room photo"}`}
+                className="block w-full h-full cursor-zoom-in transition hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500"
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={p.signedUrl}
+                  alt={p.originalName ?? "Room photo"}
+                  className="w-full h-full object-cover"
+                />
+              </button>
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={p.signedUrl}
+                alt={p.originalName ?? "Room photo"}
+                className="w-full h-full object-cover"
+              />
+            )}
+            {deletePhoto && (
+              <button
+                type="button"
+                onClick={() => handleDelete(p.id)}
+                aria-label="Remove photo"
+                className="absolute top-1 right-1 w-6 h-6 rounded-full bg-white/90 text-slate-600 hover:text-red-600 text-sm leading-none flex items-center justify-center shadow"
+              >
+                ×
+              </button>
+            )}
           </div>
         ))}
         <button
@@ -276,6 +334,9 @@ function PersistedPhotoUploader({
         className="hidden"
         onChange={handlePicked}
       />
+      {enlargeable && (
+        <PhotoLightbox photo={lightbox} onClose={() => setLightbox(null)} />
+      )}
     </div>
   );
 }

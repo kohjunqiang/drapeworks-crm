@@ -72,6 +72,7 @@ export function MeshRoomCard({
   function addPanel() {
     append({
       position: fields.length,
+      label: "",
       category_id: "",
       colour_id: "",
       width_cm: null,

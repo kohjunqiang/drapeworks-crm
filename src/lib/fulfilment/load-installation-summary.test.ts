@@ -13,6 +13,7 @@ type MeshPanelRow = {
   id: string;
   room_id: string;
   position: number;
+  label?: string | null;
   width_cm: number | null;
   height_cm: number | null;
   draw: string | null;
@@ -178,6 +179,32 @@ describe("loadInstallationSummary mesh openings", () => {
     const { text } = await load();
     expect(text).toContain("Draw: Double");
     expect(text).not.toContain("2 × Single draw");
+  });
+
+  it("names a panel by its window name, and leaves an unnamed single panel as the room", async () => {
+    setup({ panels: [{ ...splitPanel, label: "Window 1 (smaller window)" }] });
+    const named = await load();
+    expect(named.text).toContain("Living Room - Window 1 (smaller window): Mesh");
+    expect(
+      queriedColumns.find((query) => query.table === "mesh_panels")?.columns,
+    ).toContain("label");
+
+    setup({ panels: [{ ...splitPanel, label: null }] });
+    const unnamed = await load();
+    expect(unnamed.text).toContain("Living Room: Mesh");
+    expect(unnamed.text).not.toContain("Living Room -");
+  });
+
+  it("keeps the positional fallback for unnamed panels sharing a room", async () => {
+    setup({
+      panels: [
+        { ...splitPanel, id: "p1", position: 0, label: "Bigger window" },
+        { ...splitPanel, id: "p2", position: 1, label: null },
+      ],
+    });
+    const { text } = await load();
+    expect(text).toContain("Living Room - Bigger window: Mesh");
+    expect(text).toContain("Living Room - Window 2: Mesh");
   });
 });
 

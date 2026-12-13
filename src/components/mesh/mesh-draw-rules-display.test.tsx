@@ -102,6 +102,7 @@ function MeshPanelHarness() {
         position: 0,
         panels: [{
           position: 0,
+          label: "Window 1 (smaller window)",
           category_id: HOME,
           colour_id: WHITE,
           width_cm: 300,
@@ -186,6 +187,14 @@ describe("mesh draw-rule display surfaces", () => {
   it("renders the shared surcharge badge with the exact amount on the consultation form", () => {
     const html = clean(renderToStaticMarkup(createElement(MeshPanelHarness)));
     expect(html).toContain(BADGE);
+  });
+
+  it("offers an optional window name as the panel's first field", () => {
+    const html = clean(renderToStaticMarkup(createElement(MeshPanelHarness)));
+    expect(html).toContain("Window name");
+    expect(html).toContain('placeholder="e.g. Window 1 (smaller window)"');
+    expect(html).toContain('name="rooms.0.panels.0.label"');
+    expect(html.indexOf("Window name")).toBeLessThan(html.indexOf("Category"));
   });
 
   it("renders the same badge, warn notices and vendor-cost note on the quote card used by the order page", () => {

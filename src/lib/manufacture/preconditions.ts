@@ -16,7 +16,7 @@ import {
   checkMeshPanelRules,
   type MeshDrawRulesByCategory,
 } from "@/lib/orders/mesh-draw-rules";
-import { windowLabel } from "@/lib/orders/window-label";
+import { meshPanelLabel, windowLabel } from "@/lib/orders/window-label";
 import { STATUS_LABELS } from "@/lib/status-flow";
 
 import { mfgConstrainingLeaf } from "./double-draw-split";
@@ -65,7 +65,7 @@ function locate(line: ManufactureLine): string {
   // exist on the page they are staring at.
   return line.kind === "window"
     ? `${line.roomLabel} ${windowLabel(line.position, line.windowName)}`
-    : `${line.roomLabel} Panel ${line.position + 1}`;
+    : `${line.roomLabel} ${meshPanelLabel(line.position, line.windowName)}`;
 }
 
 export function checkConfirmPreconditions(

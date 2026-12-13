@@ -954,6 +954,7 @@ export interface MeshPanels {
   height_cm: number | null;
   id: Generated<string>;
   is_l_shape: Generated<boolean>;
+  label: string | null;
   notes: string | null;
   opening_type: Generated<string>;
   position: number;

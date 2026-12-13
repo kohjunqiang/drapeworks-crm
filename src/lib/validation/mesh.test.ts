@@ -219,6 +219,52 @@ describe("meshPanelSchema", () => {
   });
 });
 
+describe("meshPanelSchema window name", () => {
+  it("is optional — an unnamed panel still parses", () => {
+    const r = meshPanelSchema.safeParse(panel());
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.label).toBeUndefined();
+  });
+
+  it("keeps the name verbatim apart from surrounding spaces", () => {
+    const r = meshPanelSchema.safeParse(
+      panel({ label: "  Window 1 (smaller window)  " }),
+    );
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.label).toBe("Window 1 (smaller window)");
+  });
+
+  it("trims a whitespace-only name to empty, which persists as null", () => {
+    const r = meshPanelSchema.safeParse(panel({ label: "   " }));
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.label).toBe("");
+  });
+
+  it("accepts 200 characters and rejects 201 with a field error on label", () => {
+    expect(meshPanelSchema.safeParse(panel({ label: "a".repeat(200) })).success).toBe(true);
+    const r = meshPanelSchema.safeParse(panel({ label: "a".repeat(201) }));
+    expect(r.success).toBe(false);
+    if (!r.success) {
+      expect(r.error.issues).toHaveLength(1);
+      expect(r.error.issues[0].path).toEqual(["label"]);
+      expect(r.error.issues[0].message).toBe(
+        "Window name must be 200 characters or fewer",
+      );
+    }
+  });
+
+  it("carries the name through create, edit and draft payloads", () => {
+    const named = panel({ label: "Window 2" });
+    const rooms = [{ type: "Living Room", label: "Living", position: 0, panels: [named] }];
+    const created = meshOrderCreateSchema.parse(order({ rooms }));
+    expect(created.rooms[0].panels[0].label).toBe("Window 2");
+    const edited = meshOrderEditSchema.parse(order({ rooms }));
+    expect(edited.rooms[0].panels[0].label).toBe("Window 2");
+    const draft = meshOrderDraftSchema.parse(order({ rooms }));
+    expect(draft.rooms[0].panels[0].label).toBe("Window 2");
+  });
+});
+
 describe("meshDrawIsDouble", () => {
   it("is true only for Double", () => {
     expect(meshDrawIsDouble("Double")).toBe(true);

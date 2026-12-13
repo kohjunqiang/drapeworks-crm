@@ -332,6 +332,7 @@ export async function loadMeshOrderTemplate(
         .selectFrom("mesh_panels")
         .select([
           "room_id",
+          "label",
           "category_id",
           "colour_id",
           "width_cm",
@@ -377,6 +378,7 @@ export async function loadMeshOrderTemplate(
         position: roomIndex,
         panels: (panelsByRoom.get(room.id) ?? []).map((panel, panelIndex) => ({
           position: panelIndex,
+          label: panel.label ?? "",
           category_id: panel.category_id ?? "",
           colour_id: panel.colour_id ?? "",
           width_cm: panel.width_cm ?? null,

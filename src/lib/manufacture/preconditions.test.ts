@@ -244,6 +244,28 @@ describe("checkConfirmPreconditions", () => {
     if (result.ok) return;
     expect(result.reasons.join(" ")).toMatch(/Balcony Panel 4/);
   });
+
+  it("names a mesh panel by its window name when the consultant gave one", () => {
+    const result = checkConfirmPreconditions(
+      [
+        line({
+          kind: "mesh_panel",
+          line: "mesh",
+          widthCm: null,
+          roomLabel: "Balcony",
+          position: 3,
+          windowName: "Window 2 (bigger window)",
+        }),
+      ],
+      BOOK,
+      "deposit_received",
+      overrides(),
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reasons.join(" ")).toMatch(/Balcony Window 2 \(bigger window\)/);
+    expect(result.reasons.join(" ")).not.toMatch(/Panel 4/);
+  });
 });
 
 describe("checkConfirmPreconditions — mesh draw rules", () => {

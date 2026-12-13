@@ -54,7 +54,7 @@ import {
   resolveAllowance,
 } from "@/lib/manufacture/allowance";
 import { meshVendorDecidesOrderNotes } from "@/lib/manufacture/mesh-vendor-decides";
-import { windowLabel } from "@/lib/orders/window-label";
+import { meshPanelLabel, windowLabel } from "@/lib/orders/window-label";
 import type { AllowanceLine } from "@/lib/manufacture/allowance";
 import {
   CURTAIN_HEIGHT_PREFERENCES,
@@ -109,7 +109,7 @@ const LINE_LABELS: Record<AllowanceLine, string> = {
 function labelOf(line: ManufactureLine): string {
   return line.kind === "window"
     ? windowLabel(line.position, line.windowName)
-    : `Panel ${line.position + 1}`;
+    : meshPanelLabel(line.position, line.windowName);
 }
 
 // Lines arrive ordered by room position then item position, so rooms group by

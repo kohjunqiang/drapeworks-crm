@@ -32,7 +32,7 @@ import {
 import { checkConfirmPreconditions } from "@/lib/manufacture/preconditions";
 import { materializeShipmentManifest } from "@/lib/logistics/load";
 import { checkMeshPanelRules } from "@/lib/orders/mesh-draw-rules";
-import { windowLabel } from "@/lib/orders/window-label";
+import { meshPanelLabel, windowLabel } from "@/lib/orders/window-label";
 import { STATUS_LABELS } from "@/lib/status-flow";
 import {
   allowanceSchema,
@@ -672,7 +672,7 @@ export async function amendManufactureMeasurements(
           )) {
             if (issue.level === "block") {
               throw new AuthoredError(
-                `${facts.roomLabel} Panel ${facts.position + 1}: ${issue.message}`,
+                `${facts.roomLabel} ${meshPanelLabel(facts.position, facts.windowName)}: ${issue.message}`,
               );
             }
           }

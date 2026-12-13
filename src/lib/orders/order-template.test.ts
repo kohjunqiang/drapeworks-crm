@@ -260,6 +260,7 @@ describe("loadMeshOrderTemplate", () => {
     mocks.state.datasets.mesh_panels = [
       {
         room_id: "room-mesh-open",
+        label: "Window 1 (smaller window)",
         category_id: "cat-1",
         colour_id: "col-1",
         width_cm: 150,
@@ -280,6 +281,7 @@ describe("loadMeshOrderTemplate", () => {
     const template = await loadMeshOrderTemplate("c4");
     expect(template?.sourceDisplayId).toBe("ORD-mesh-open");
     expect(template?.defaults.rooms[0].panels[0]).toMatchObject({
+      label: "Window 1 (smaller window)",
       width_cm: 150,
       category_id: "cat-1",
       opening_type: "sliding_door",

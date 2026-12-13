@@ -362,6 +362,37 @@ describe("mesh order draw-rule enforcement", () => {
     expect(mocks.completeAppointmentForOrder).toHaveBeenCalled();
   });
 
+  it("keeps the exemption when only the panel's window name changes", async () => {
+    // The name is a display label, not a rule-shape field: naming or renaming
+    // a grandfathered panel must not revoke its exemption and block the save.
+    const { writes } = setupTransaction({
+      savedPanels: [savedPanel(239.6, true)],
+    });
+    const base = editInput(239.6, false);
+    const input = {
+      ...base,
+      rooms: [
+        {
+          ...base.rooms[0],
+          panels: [{ ...base.rooms[0].panels[0], label: "Window 2 (bigger window)" }],
+        },
+      ],
+    };
+
+    await expect(
+      updateMeshOrder(ORDER_ID, input, true),
+    ).resolves.toEqual({ roomIds: [ROOM_ID] });
+
+    const panelUpdate = writes.find(
+      (write) => write.kind === "update" && write.table === "mesh_panels",
+    );
+    expect(panelUpdate?.values).toMatchObject({
+      label: "Window 2 (bigger window)",
+      width_cm: 239.6,
+      draw_rules_exempt: true,
+    });
+  });
+
   it("revokes the exemption when even a grandfathered width changes, then blocks the submit", async () => {
     const { writes } = setupTransaction({
       savedPanels: [savedPanel(239.6, true)],

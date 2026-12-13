@@ -14,7 +14,7 @@ import { canScheduleInstallation } from "@/lib/fulfilment/status";
 import { loadCompletedAt } from "@/lib/fulfilment/load-completed-at";
 import { loadRoomSummaries } from "@/lib/orders/load-room-summaries";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
-import { windowLabel } from "@/lib/orders/window-label";
+import { meshPanelLabel, windowLabel } from "@/lib/orders/window-label";
 
 export const dynamic = "force-dynamic";
 
@@ -118,7 +118,10 @@ export default async function InstallerPage({
       ? (panelsByRoom.get(room.id) ?? []).map((panel, index, panels) => ({
           id: panel.id,
           roomId: room.id,
-          subLabel: panels.length > 1 ? `Panel ${index + 1}` : null,
+          subLabel:
+            panels.length > 1 || panel.label?.trim()
+              ? meshPanelLabel(index, panel.label)
+              : null,
           detail: panel.category_name ?? "Mesh",
           widthCm: panel.installation_width_cm ?? panel.width_cm,
           heightCm: panel.installation_height_cm ?? panel.height_cm,

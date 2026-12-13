@@ -2,6 +2,7 @@ import {
   meshOpeningTypeOf,
 } from "./mesh-draw-rules";
 import { meshPanelIssues } from "./mesh-system";
+import { meshPanelLabel } from "./window-label";
 import {
   meshDoubleDrawSurcharge,
   panelSaleArea,
@@ -12,6 +13,8 @@ import {
 export type MeshAreaBreakdownPanel = {
   room_id: string;
   position: number;
+  /** Consultant-written window name; unnamed panels keep "Panel N". */
+  label?: string | null;
   category_id: string | null;
   colour_id: string | null;
   width_cm: number | null;
@@ -74,7 +77,7 @@ export function buildMeshAreaBreakdown(
       meshBook.rules,
     ).filter((issue) => issue.level !== "block");
     return [{
-      label: `${roomLabels.get(panel.room_id) ?? "Room"} · Panel ${panel.position + 1}`,
+      label: `${roomLabels.get(panel.room_id) ?? "Room"} · ${meshPanelLabel(panel.position, panel.label)}`,
       dimensions: `${panel.width_cm} × ${panel.height_cm} cm`,
       measuredSqm: area.actualCm2 / 10_000,
       // Customer area: measured, rounded up per panel to 0.1 m². The vendor

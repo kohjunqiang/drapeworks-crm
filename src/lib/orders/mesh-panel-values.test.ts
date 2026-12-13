@@ -6,6 +6,7 @@ describe("meshPanelValues", () => {
   it("maps every column and preserves the position", () => {
     const v = meshPanelValues(
       {
+        label: "Window 1 (smaller window)",
         category_id: "cat",
         colour_id: "col",
         width_cm: 240,
@@ -20,6 +21,7 @@ describe("meshPanelValues", () => {
     );
     expect(v).toEqual({
       position: 3,
+      label: "Window 1 (smaller window)",
       category_id: "cat",
       colour_id: "col",
       width_cm: 240,
@@ -117,6 +119,7 @@ describe("meshPanelValues", () => {
     // installation, and no inset.
     expect(meshPanelValues({}, 0)).toEqual({
       position: 0,
+      label: null,
       category_id: null,
       colour_id: null,
       width_cm: null,
@@ -136,6 +139,16 @@ describe("meshPanelValues", () => {
 
   it("normalises an empty notes string to null", () => {
     expect(meshPanelValues({ notes: "" }, 0).notes).toBeNull();
+  });
+
+  it("stores the window name verbatim, and a blank one as null", () => {
+    // Case and punctuation are the consultant's — only surrounding spaces go.
+    expect(
+      meshPanelValues({ label: "  living RM window 2 (bigger)  " }, 0).label,
+    ).toBe("living RM window 2 (bigger)");
+    expect(meshPanelValues({ label: "" }, 0).label).toBeNull();
+    expect(meshPanelValues({ label: "   " }, 0).label).toBeNull();
+    expect(meshPanelValues({ label: null }, 0).label).toBeNull();
   });
 });
 

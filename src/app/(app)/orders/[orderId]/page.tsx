@@ -8,6 +8,7 @@ import { DeliveryNumbersCard } from "@/components/orders/delivery-numbers-card";
 import { EditPaymentDialog } from "@/components/orders/edit-payment-dialog";
 import { FulfilmentArrangementCard } from "@/components/orders/fulfilment-arrangement-card";
 import { OrderReferenceField } from "@/components/orders/order-reference-field";
+import { OrderRoomPhotos } from "@/components/orders/photo-uploader";
 import { PrintButton } from "@/components/orders/print-button";
 import { QuoteCard } from "@/components/orders/quote-card";
 import { OrderInvoiceWorkspace } from "@/components/orders/order-invoice-workspace";
@@ -42,6 +43,7 @@ import { todayInSingapore } from "@/lib/leads/sg-date";
 import { formatSGD } from "@/lib/money";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
 import { buildMeshAreaBreakdown } from "@/lib/orders/mesh-area-breakdown";
+import { buildMeshQuotationDescription } from "@/lib/orders/mesh-quotation-description";
 import { computeOrderQuote } from "@/lib/pricing/order-quote";
 import { isZohoBooksConfigured } from "@/lib/zoho/books";
 import type { QuotationLineInput } from "@/lib/validation/quotation";
@@ -170,6 +172,13 @@ export default async function OrderDetailPage({
     })),
   });
 
+  // A new mesh quotation's line description defaults to the room-by-room draw
+  // summary the team used to type into Zoho Books by hand; the workspace also
+  // offers it as a "Fill from rooms" reset. Curtain orders get none.
+  const meshQuotationDescription = isMesh
+    ? buildMeshQuotationDescription(rooms, meshPanels)
+    : undefined;
+
   const events = await db
     .selectFrom("order_status_events")
     .select(["id", "status", "note", "created_at"])
@@ -215,6 +224,26 @@ export default async function OrderDetailPage({
     !locked &&
     (session.profile.role === "admin" ||
       order.consultant_id === session.user.id);
+  // Room photos can be added at every stage, locked orders included: the
+  // order's consultant, admins and ops may add; only the consultant who owns
+  // the order and admins may delete. The server enforces the same split.
+  const isOrderConsultant =
+    session.profile.role === "consultant" &&
+    order.consultant_id === session.user.id;
+  const canAddRoomPhotos =
+    isOrderConsultant ||
+    session.profile.role === "admin" ||
+    session.profile.role === "ops";
+  const canDeleteRoomPhotos =
+    isOrderConsultant || session.profile.role === "admin";
+  const photoManagerFor = (roomId: string) =>
+    canAddRoomPhotos ? (
+      <OrderRoomPhotos
+        roomId={roomId}
+        photos={photosByRoom.get(roomId) ?? []}
+        canDelete={canDeleteRoomPhotos}
+      />
+    ) : undefined;
   const lockedAt = locked
     ? earliestStatusEventAt(events, "sent_to_vendor")
     : null;
@@ -434,6 +463,7 @@ export default async function OrderDetailPage({
               productLine={order.product_line}
               quotedCents={order.price_quoted_cents}
               defaultNotes={defaultQuotationNotes}
+              generatedDescription={meshQuotationDescription}
               hasTrackOnly={windows.some((w) => w.track_only)}
               depositCents={order.deposit_cents}
               quote={currentQuotation ? {
@@ -564,6 +594,7 @@ export default async function OrderDetailPage({
                   type={r.type}
                   panels={panelsByRoom.get(r.id) ?? []}
                   photos={photosByRoom.get(r.id) ?? []}
+                  photoManager={photoManagerFor(r.id)}
                   roomNote={roomNotes.get(r.id) ?? null}
                   orderControls={canReorderRooms ? (
                     <RoomOrderControls
@@ -582,6 +613,7 @@ export default async function OrderDetailPage({
                   type={r.type}
                   windows={windowsByRoom.get(r.id) ?? []}
                   photos={photosByRoom.get(r.id) ?? []}
+                  photoManager={photoManagerFor(r.id)}
                   roomNote={roomNotes.get(r.id) ?? null}
                   orderControls={canReorderRooms ? (
                     <RoomOrderControls

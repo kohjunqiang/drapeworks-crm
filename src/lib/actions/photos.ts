@@ -22,7 +22,14 @@ const ALLOWED_MIME = new Set([
 ]);
 const MAX_BYTES = 10 * 1024 * 1024;
 
-async function assertCanWriteRoom(
+// Who may ADD room photos. Photos can be added at every stage of an order —
+// locked (PO created, sent to vendor) included — so there is deliberately no
+// lock check: room_photos is not a manufacturing input. Consultants are
+// limited to their own orders; admins and ops may add to any order.
+// Deleting stays with the owning consultant and admins (deleteRoomPhoto).
+const ADD_ROLES = ["consultant", "admin", "ops"] as const;
+
+async function assertCanAddRoomPhoto(
   session: SessionData,
   roomId: string,
 ): Promise<string> {
@@ -36,7 +43,8 @@ async function assertCanWriteRoom(
 
   const isOwner = row.consultant_id === session.user.id;
   const isAdmin = session.profile.role === "admin";
-  if (!isOwner && !isAdmin) throw new Error("Forbidden");
+  const isOps = session.profile.role === "ops";
+  if (!isOwner && !isAdmin && !isOps) throw new Error("Forbidden");
   return row.order_id;
 }
 
@@ -54,7 +62,7 @@ const requestSchema = z.object({
 });
 
 export async function requestRoomPhotoUpload(input: unknown) {
-  const session = await requireRole(["consultant", "admin"]);
+  const session = await requireRole([...ADD_ROLES]);
   const parsed = requestSchema.parse(input);
   if (!ALLOWED_MIME.has(parsed.mime)) {
     throw new Error("Unsupported file type");
@@ -63,7 +71,7 @@ export async function requestRoomPhotoUpload(input: unknown) {
     throw new Error("File too large (max 10MB)");
   }
 
-  const orderId = await assertCanWriteRoom(session, parsed.roomId);
+  const orderId = await assertCanAddRoomPhoto(session, parsed.roomId);
   const path = `orders/${orderId}/rooms/${parsed.roomId}/${randomUUID()}.${extForMime(parsed.mime)}`;
 
   const admin = adminClient();
@@ -86,9 +94,9 @@ const confirmSchema = z.object({
 });
 
 export async function confirmRoomPhotoUpload(input: unknown) {
-  const session = await requireRole(["consultant", "admin"]);
+  const session = await requireRole([...ADD_ROLES]);
   const parsed = confirmSchema.parse(input);
-  const orderId = await assertCanWriteRoom(session, parsed.roomId);
+  const orderId = await assertCanAddRoomPhoto(session, parsed.roomId);
 
   // Sanity check: path must live under this room's folder.
   const expectedPrefix = `orders/${orderId}/rooms/${parsed.roomId}/`;
@@ -174,16 +182,29 @@ const cleanupSchema = z.object({
 
 // Best-effort cleanup when a client-side PUT to a signed upload URL succeeds
 // but confirmRoomPhotoUpload fails. Without this, the bucket accrues orphan
-// objects. We re-verify ownership of the room so the action can't be abused
-// to delete arbitrary paths.
+// objects. We re-verify the caller may add to the room so the action can't be
+// abused to delete arbitrary paths, and refuse any object a saved photo row
+// points at — ops may add but never delete, so this must only ever remove a
+// true orphan.
 export async function cleanupOrphanUpload(input: unknown) {
-  const session = await requireRole(["consultant", "admin"]);
+  const session = await requireRole([...ADD_ROLES]);
   const parsed = cleanupSchema.parse(input);
-  const orderId = await assertCanWriteRoom(session, parsed.roomId);
+  const orderId = await assertCanAddRoomPhoto(session, parsed.roomId);
 
   const expectedPrefix = `orders/${orderId}/rooms/${parsed.roomId}/`;
   if (!parsed.path.startsWith(expectedPrefix)) {
     throw new Error("Cleanup path does not match room");
+  }
+
+  // A confirm that committed after the client gave up owns this object now —
+  // removing it would leave a live photo row pointing at a deleted file.
+  const referenced = await db
+    .selectFrom("room_photos")
+    .select("id")
+    .where("storage_path", "=", parsed.path)
+    .executeTakeFirst();
+  if (referenced) {
+    throw new Error("That photo is already saved to the order");
   }
 
   const admin = adminClient();

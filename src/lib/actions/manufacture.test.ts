@@ -900,6 +900,25 @@ describe("amendManufactureMeasurements mesh draw rules", () => {
     expect(mocks.generateOrderPos).not.toHaveBeenCalled();
   });
 
+  it("names a blocked amended panel by its window name", async () => {
+    mocks.loadManufactureLines.mockResolvedValue([
+      { ...doubleMeshLine(false), windowName: "Window 2 (bigger window)" },
+    ]);
+    mocks.loadMeshDrawRules.mockResolvedValue(meshRules);
+    const { writes } = setupOrder("po_ready", [storedDoubleMesh]);
+
+    await expect(
+      amendManufactureMeasurements({
+        orderId,
+        reason: "site re-measure",
+        lines: [{ lineId: panelId, mfgWidthCm: 240, mfgHeightCm: 240 }],
+      }),
+    ).rejects.toThrow(
+      "Balcony Window 2 (bigger window): Left leaf 1.60 m is over the 1.5 m leaf max.",
+    );
+    expect(writes).toEqual([]);
+  });
+
   it("lets the same scaled leaf amendment through on an exempt panel", async () => {
     mocks.loadManufactureLines.mockResolvedValue([doubleMeshLine(true)]);
     mocks.loadMeshDrawRules.mockResolvedValue(meshRules);

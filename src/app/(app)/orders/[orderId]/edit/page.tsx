@@ -230,6 +230,7 @@ export default async function EditOrderPage({
               "id",
               "room_id",
               "position",
+              "label",
               "category_id",
               "colour_id",
               "width_cm",
@@ -305,6 +306,7 @@ export default async function EditOrderPage({
         panels: (panelsByRoom.get(r.id) ?? []).map((p, pIdx) => ({
           id: p.id,
           position: pIdx,
+          label: p.label ?? "",
           category_id: p.category_id ?? "",
           colour_id: p.colour_id ?? "",
           width_cm: p.width_cm ?? null,

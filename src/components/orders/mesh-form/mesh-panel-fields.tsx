@@ -1,6 +1,6 @@
 "use client";
 
-import { useFormContext, useWatch } from "react-hook-form";
+import { useFormContext, useFormState, useWatch } from "react-hook-form";
 
 import { FormSelect } from "@/components/ui/app-select";
 import { MeshSurchargeBadge } from "@/components/mesh/mesh-surcharge-badge";
@@ -80,6 +80,9 @@ export function MeshPanelFields({
 }: Props) {
   const { control, register } = useFormContext<MeshOrderEditInput>();
   const base = `rooms.${roomIndex}.panels.${panelIndex}` as const;
+  const { errors } = useFormState({ control, name: `${base}.label` });
+  const labelError =
+    errors.rooms?.[roomIndex]?.panels?.[panelIndex]?.label?.message;
 
   const draw = useWatch({ control, name: `${base}.draw` });
   const categoryId = useWatch({ control, name: `${base}.category_id` });
@@ -192,6 +195,26 @@ export function MeshPanelFields({
 
   return (
     <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 sm:gap-3">
+      {/* Optional. Tells two openings in one room apart on the order, the
+          factory sheet, the installer page and the quotation description;
+          left blank, the panel keeps its positional "Panel N". */}
+      <div className="col-span-2 sm:col-span-6">
+        <label className="block text-xs font-medium text-slate-600 mb-1">
+          Window name
+        </label>
+        <input
+          type="text"
+          aria-label="Window name"
+          aria-invalid={labelError ? true : undefined}
+          placeholder="e.g. Window 1 (smaller window)"
+          className={INPUT_CLS}
+          {...register(`${base}.label`)}
+        />
+        {labelError && (
+          <p className="mt-1 text-xs text-red-600">{labelError}</p>
+        )}
+      </div>
+
       <div className="col-span-2 sm:col-span-3">
         <label className="block text-xs font-medium text-slate-600 mb-1">
           Category

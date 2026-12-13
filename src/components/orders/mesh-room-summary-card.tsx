@@ -11,6 +11,8 @@ import { PhotoStrip, type PhotoTile } from "./photo-strip";
 export type MeshPanelSummary = {
   id: string;
   position: number;
+  /** Consultant-written window name; unnamed panels show only their number. */
+  label?: string | null;
   category_name: string | null;
   colour_name: string | null;
   width_cm: number | null;
@@ -52,6 +54,12 @@ type Props = {
   orderControls?: ReactNode;
   /** Internal pages show priced-range/grandfather notices; installer output does not. */
   showRuleNotices?: boolean;
+  /**
+   * Order page only: an editable room-photo section (OrderRoomPhotos), shown
+   * even before the room has any photos. Absent — as on the installer page —
+   * the photos render read-only exactly as before.
+   */
+  photoManager?: ReactNode;
 };
 
 const cm = (v: number | null): string => (v == null ? "—" : `${v}`);
@@ -93,7 +101,7 @@ function split(p: MeshPanelSummary): string {
   return `${cm(p.split_left_cm)} + ${cm(p.split_right_cm)}`;
 }
 
-export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, orderControls, showRuleNotices = true }: Props) {
+export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, orderControls, showRuleNotices = true, photoManager }: Props) {
   const hasInstallation = panels.some(
     (panel) =>
       panel.installation_width_cm != null ||
@@ -146,7 +154,14 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
             {panels.map((p, i) => (
               <Fragment key={p.id}>
               <tr>
-                <td className="px-4 py-2 text-slate-500">{i + 1}</td>
+                <td className="px-4 py-2 text-slate-500">
+                  {i + 1}
+                  {p.label?.trim() && (
+                    <span className="mt-0.5 block min-w-[7rem] font-medium text-slate-800">
+                      {p.label.trim()}
+                    </span>
+                  )}
+                </td>
                 <td className="px-4 py-2 text-slate-900">
                   <span className="block">{p.category_name ?? "—"}</span>
                   {(p.opening_type === "sliding_door" || p.is_l_shape) && (
@@ -252,11 +267,12 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
         </div>
       )}
 
-      {photos.length > 0 && (
-        <div className="px-4 py-3 border-t border-slate-100">
-          <PhotoStrip photos={photos} />
-        </div>
-      )}
+      {photoManager ??
+        (photos.length > 0 && (
+          <div className="px-4 py-3 border-t border-slate-100">
+            <PhotoStrip photos={photos} />
+          </div>
+        ))}
     </div>
   );
 }

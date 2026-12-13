@@ -145,6 +145,7 @@ export async function loadRoomSummaries(order: {
             "mesh_panels.id as id",
             "mesh_panels.room_id as room_id",
             "mesh_panels.position as position",
+            "mesh_panels.label as label",
             "mesh_panels.width_cm as width_cm",
             "mesh_panels.height_cm as height_cm",
             "mesh_panels.has_window as has_window",

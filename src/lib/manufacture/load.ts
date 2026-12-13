@@ -116,6 +116,7 @@ export async function loadManufactureLines(
       .select([
         "mesh_panels.id as id",
         "mesh_panels.position as position",
+        "mesh_panels.label as label",
         "mesh_panels.width_cm as width_cm",
         "mesh_panels.height_cm as height_cm",
         "mesh_panels.category_id as category_id",
@@ -141,6 +142,8 @@ export async function loadManufactureLines(
       roomLabel: p.room_label,
       roomPosition: p.room_position,
       position: p.position,
+      // The consultant's window name, shown in place of "Panel N" when set.
+      windowName: p.label,
       line: "mesh" as const,
       // Catalogue names verbatim — vendor codes are the customer's language.
       description: joinParts([p.category_name, p.colour_name]),

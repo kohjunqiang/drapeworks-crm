@@ -52,6 +52,12 @@ type Props = {
   /** Ops room-level installation note saved on the booking. */
   roomNote?: string | null;
   orderControls?: ReactNode;
+  /**
+   * Order page only: an editable room-photo section (OrderRoomPhotos) that
+   * replaces the read-only strip. Absent — as on the installer page — the
+   * photos render read-only exactly as before.
+   */
+  photoManager?: ReactNode;
 };
 
 function dim(a: number | null, b: number | null): string {
@@ -255,7 +261,7 @@ function BlindTable({ windows }: { windows: WindowSummary[] }) {
   );
 }
 
-export function RoomSummaryCard({ label, windows, photos, roomNote, orderControls }: Props) {
+export function RoomSummaryCard({ label, windows, photos, roomNote, orderControls, photoManager }: Props) {
   // A room can mix all three — curtains on one window, a blind on the next, a
   // bare rail on the third — so the split is per window, not per room.
   const blindWindows = windows.filter((w) => w.is_blind && !w.track_only);
@@ -388,7 +394,7 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
         {blindWindows.length > 0 && <BlindTable windows={blindWindows} />}
         {trackWindows.length > 0 && <TrackTable windows={trackWindows} />}
       </div>
-      <PhotoStrip photos={photos} />
+      {photoManager ?? <PhotoStrip photos={photos} />}
     </div>
   );
 }

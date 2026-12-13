@@ -49,26 +49,42 @@ export function PhotoStrip({ photos }: Props) {
           ))}
         </div>
       )}
-      <Dialog
-        open={!!lightbox}
-        onOpenChange={(open) => {
-          if (!open) setLightbox(null);
-        }}
-      >
-        <DialogContent className="w-full max-w-[95vw] sm:max-w-2xl p-0 overflow-hidden">
-          <DialogTitle className="px-4 py-3 text-sm font-medium text-slate-900 border-b border-slate-200">
-            {lightbox?.originalName ?? "Room photo"}
-          </DialogTitle>
-          {lightbox && (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              src={lightbox.signedUrl}
-              alt={lightbox.originalName ?? "Room photo"}
-              className="block w-full h-auto max-h-[80vh] object-contain bg-slate-100"
-            />
-          )}
-        </DialogContent>
-      </Dialog>
+      <PhotoLightbox photo={lightbox} onClose={() => setLightbox(null)} />
     </div>
+  );
+}
+
+/**
+ * Full-size view of one photo. Shared by the read-only strip and the order
+ * page's editable room photos so both enlarge a photo the same way.
+ */
+export function PhotoLightbox({
+  photo,
+  onClose,
+}: {
+  photo: PhotoTile | null;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog
+      open={!!photo}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent className="w-full max-w-[95vw] sm:max-w-2xl p-0 overflow-hidden">
+        <DialogTitle className="px-4 py-3 text-sm font-medium text-slate-900 border-b border-slate-200">
+          {photo?.originalName ?? "Room photo"}
+        </DialogTitle>
+        {photo && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={photo.signedUrl}
+            alt={photo.originalName ?? "Room photo"}
+            className="block w-full h-auto max-h-[80vh] object-contain bg-slate-100"
+          />
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }

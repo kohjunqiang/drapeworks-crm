@@ -93,6 +93,19 @@ describe("buildMeshAreaBreakdown", () => {
     expect(item.surchargePct).toBeCloseTo((8000 / 72000) * 100, 6);
   });
 
+  it("labels a panel by its window name, keeping Panel N for unnamed ones", () => {
+    const items = breakdown([
+      panel({ position: 0, label: "Window 1 (smaller window)" }),
+      panel({ position: 1, label: null }),
+      panel({ position: 2, label: "   " }),
+    ]);
+    expect(items.map((item) => item.label)).toEqual([
+      "Balcony · Window 1 (smaller window)",
+      "Balcony · Panel 2",
+      "Balcony · Panel 3",
+    ]);
+  });
+
   it("carries no surcharge badge data for a zero-surcharge category or a single draw", () => {
     for (const row of [
       panel({ category_id: AIR }),

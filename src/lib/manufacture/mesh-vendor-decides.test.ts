@@ -46,7 +46,20 @@ describe("meshVendorDecidesOrderNotes", () => {
         RULES,
       ),
     ).toEqual([
-      "When ordering: Balcony panel 2, MaxGuard 8.00 m double — track system to be decided by vendor.",
+      "When ordering: Balcony Panel 2, MaxGuard 8.00 m double — track system to be decided by vendor.",
+    ]);
+  });
+
+  it("names the panel by its window name when the consultant gave one", () => {
+    expect(
+      meshVendorDecidesOrderNotes(
+        [line({ windowName: "Window 2 (bigger window)" })],
+        new Map([["panel-1", 800]]),
+        BANDS,
+        RULES,
+      ),
+    ).toEqual([
+      "When ordering: Balcony Window 2 (bigger window), MaxGuard 8.00 m double — track system to be decided by vendor.",
     ]);
   });
 

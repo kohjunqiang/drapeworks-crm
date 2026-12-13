@@ -62,6 +62,14 @@ const optionalMeasurement = z.preprocess(
 
 export const meshPanelSchema = z.object({
   position: z.number().int().min(0),
+  // Consultant-written window name ("Window 1 (smaller window)") that tells
+  // two openings in one room apart. Stored verbatim apart from the trim; blank
+  // stores null (meshPanelValues) and every display falls back to "Panel N".
+  label: z
+    .string()
+    .trim()
+    .max(200, "Window name must be 200 characters or fewer")
+    .optional(),
   category_id: optionalTypeId,
   colour_id: optionalTypeId,
   width_cm: optionalMeasurement,

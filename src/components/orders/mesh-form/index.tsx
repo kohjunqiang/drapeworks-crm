@@ -79,6 +79,7 @@ type Props = {
 function makePanel(position: number) {
   return {
     position,
+    label: "",
     category_id: "",
     colour_id: "",
     width_cm: null,

@@ -10,6 +10,7 @@ type MeshOpeningType = (typeof MESH_OPENING_TYPE_VALUES)[number];
 // edit and draft panel shapes structurally so all three persistence paths share
 // one mapping — the same arrangement as windowValues for curtains.
 export type MeshPanelLike = {
+  label?: string | null;
   category_id?: string;
   colour_id?: string;
   width_cm?: number | null;
@@ -28,6 +29,7 @@ export type MeshPanelLike = {
 
 export type MeshPanelColumnValues = {
   position: number;
+  label: string | null;
   category_id: string | null;
   colour_id: string | null;
   width_cm: number | null;
@@ -67,6 +69,9 @@ export function meshPanelValues(
 
   return {
     position,
+    // The consultant's window name, verbatim. Blank (or whitespace) is
+    // "unnamed", which every display renders as the positional "Panel N".
+    label: panel.label?.trim() || null,
     category_id: panel.category_id ?? null,
     colour_id: panel.colour_id ?? null,
     width_cm: panel.width_cm ?? null,

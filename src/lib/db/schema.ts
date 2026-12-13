@@ -816,7 +816,7 @@ export interface Leads {
   commercial_value_score: Generated<number | null>;
   contact_channel: LeadContactChannel;
   created_at: Generated<Timestamp>;
-  customer_id: string | null;
+  customer_id: string;
   development: string | null;
   dismissed_recommendations: Generated<string[]>;
   engagement_quality: LeadEngagementQuality | null;

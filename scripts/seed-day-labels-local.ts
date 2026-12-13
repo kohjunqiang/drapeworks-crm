@@ -103,6 +103,10 @@ async function seed() {
         .insertInto("leads")
         .values({
           id: id(lead.key),
+          // Phase 18A: every lead belongs to a customer (leads.customer_id is
+          // NOT NULL). The fixture customer above also owns these leads'
+          // appointments and orders, so lead and children agree.
+          customer_id: CUSTOMER_ID,
           lead_ref: lead.ref,
           name: lead.name,
           mobile: "90000002",

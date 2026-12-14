@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Drapeworks CRM — Phase 19 mesh PO mockup</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { font-family: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Noto Sans SC", sans-serif; }
+    .po-table th, .po-table td { border: 1px solid #94a3b8; padding: 4px 5px; vertical-align: top; }
+    .po-table th { background: #0f766e; color: #fff; font-weight: 600; font-size: 10px; line-height: 1.25; }
+    .po-table td { font-size: 10px; line-height: 1.35; }
+    .new-badge { font-size: 10px; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+  <!-- Mockup only — fictional sample data, no real customers. Phase 19 spec:
+       docs/specs/phase-19-mesh-procurement-po.md -->
+  <header class="bg-white border-b border-slate-200">
+    <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center gap-3">
+      <span class="font-semibold text-teal-700">Drapeworks CRM</span>
+      <span class="text-xs text-slate-400">Phase 19 mockup — mesh PO</span>
+      <nav class="ml-auto flex flex-wrap gap-1" id="tabs"></nav>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-6">
+    <p class="mb-4 text-xs text-slate-500">
+      Items marked <span class="new-badge rounded bg-teal-100 px-1.5 py-0.5 font-medium text-teal-800">New</span> are what Phase 19 adds. Everything else is what the screen shows today.
+    </p>
+
+    <!-- ───────────── 1. Consultation form ───────────── -->
+    <section data-tab="form">
+      <h1 class="text-lg font-semibold">New mesh consultation — panel</h1>
+      <p class="mt-1 text-sm text-slate-500">Change the category to see which inputs each product shows.</p>
+
+      <div class="mt-4 rounded-lg border border-slate-200 bg-white">
+        <div class="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+          <div>
+            <span class="text-sm font-semibold">Living Room</span>
+            <span class="ml-2 text-xs text-slate-400">Room 1</span>
+          </div>
+          <span class="text-xs text-teal-700 font-medium">+ Add panel</span>
+        </div>
+
+        <div class="px-4 py-4">
+          <div class="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-400">Panel 1</div>
+          <div class="grid grid-cols-2 sm:grid-cols-6 gap-3">
+            <div class="col-span-2 sm:col-span-6">
+              <label class="block text-xs font-medium text-slate-600 mb-1">Window name</label>
+              <input class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white" value="Sliding window" />
+            </div>
+            <div class="col-span-2 sm:col-span-3">
+              <label class="block text-xs font-medium text-slate-600 mb-1">Category</label>
+              <select id="f-cat" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white">
+                <option value="air">AirGuard</option>
+                <option value="home">HomeGuard</option>
+                <option value="max">MaxGuard</option>
+                <option value="two">MaxGuard 2-in-1 MeshBlind</option>
+              </select>
+            </div>
+            <div class="col-span-2 sm:col-span-3">
+              <label class="block text-xs font-medium text-slate-600 mb-1">Colour</label>
+              <select id="f-colour" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white">
+                <option value="Black">Black</option><option value="White">White</option><option value="Grey">Grey</option><option value="Brown">Brown</option>
+              </select>
+            </div>
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-medium text-slate-600 mb-1">Width (cm)</label>
+              <input id="f-w" type="number" step="0.01" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white" value="240" />
+            </div>
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-medium text-slate-600 mb-1">Height (cm)</label>
+              <input id="f-h" type="number" step="0.01" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white" value="130" />
+            </div>
+            <div class="col-span-2 sm:col-span-2">
+              <span class="block text-xs font-medium text-slate-600 mb-1">Inset</span>
+              <div class="flex flex-col gap-1">
+                <label class="flex items-center gap-2"><input id="f-ih" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-teal-600" /><span class="text-xs text-slate-600">Horizontal <span class="text-slate-400">— wall left &amp; right</span></span></label>
+                <label class="flex items-center gap-2"><input id="f-iv" type="checkbox" class="h-4 w-4 rounded border-slate-300 text-teal-600" /><span class="text-xs text-slate-600">Vertical <span class="text-slate-400">— wall top &amp; bottom</span></span></label>
+                <label class="flex items-center gap-2"><input type="checkbox" class="h-4 w-4 rounded border-slate-300 text-teal-600" /><span class="text-xs text-slate-600">L shape</span></label>
+              </div>
+            </div>
+            <div class="col-span-2 sm:col-span-2">
+              <label class="block text-xs font-medium text-slate-600 mb-1">Draw</label>
+              <select id="f-draw" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white">
+                <option>Double</option><option>Single Left</option><option>Single Right</option>
+              </select>
+            </div>
+            <div class="col-span-2 sm:col-span-4" id="split-wrap">
+              <label class="block text-xs font-medium text-slate-600 mb-1">Leaf split (cm)</label>
+              <div class="flex items-center gap-2">
+                <input id="f-sl" type="number" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white" placeholder="Left" value="120" />
+                <span class="text-slate-400 text-sm">+</span>
+                <input id="f-sr" type="number" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white" placeholder="Right" value="120" />
+              </div>
+            </div>
+          </div>
+
+          <!-- NEW: product-specific inputs -->
+          <div class="mt-4 rounded-md border border-teal-200 bg-teal-50/40 px-3 py-3">
+            <div class="mb-2 flex items-center gap-2">
+              <span class="text-xs font-semibold text-slate-700">Installation &amp; PO details</span>
+              <span class="new-badge rounded bg-teal-100 px-1.5 py-0.5 font-medium text-teal-800">New</span>
+              <span id="no-inputs" class="text-xs text-slate-400 hidden">Nothing to choose for this product.</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-6 gap-3">
+              <div class="col-span-2 sm:col-span-3" data-show="drill">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Top track installation</label>
+                <select id="f-tt" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white">
+                  <option value="">— Select —</option><option value="front" selected>Front 正面</option><option value="upward">Upward 垂直向上</option>
+                </select>
+                <label class="mt-1.5 flex items-center gap-2"><input type="checkbox" class="h-4 w-4 rounded border-slate-300 text-teal-600" /><span class="text-xs text-slate-600">Top track has concrete</span></label>
+              </div>
+              <div class="col-span-2 sm:col-span-3" data-show="drill">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Bottom track installation</label>
+                <select id="f-bt" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white">
+                  <option value="">— Select —</option><option value="front" selected>Front 正面</option><option value="downward">Downward 垂直向下</option>
+                </select>
+                <label class="mt-1.5 flex items-center gap-2"><input type="checkbox" class="h-4 w-4 rounded border-slate-300 text-teal-600" /><span class="text-xs text-slate-600">Bottom track has concrete</span></label>
+              </div>
+
+              <div class="col-span-2 sm:col-span-2" data-show="frame">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Support frame</label>
+                <select id="f-frame" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white">
+                  <option value="">— Select —</option><option value="yes" selected>Yes — 带幅框</option><option value="no">No — 不带护栏</option>
+                </select>
+              </div>
+              <div class="col-span-2 sm:col-span-4 hidden" id="frame-dirs">
+                <div class="rounded border border-slate-200 bg-white px-3 py-2">
+                  <div class="text-[11px] font-medium text-slate-500 mb-1.5">Support frame drilling</div>
+                  <div class="grid grid-cols-3 gap-2">
+                    <div>
+                      <label class="block text-[11px] text-slate-500 mb-0.5">Top frame</label>
+                      <select id="f-ft" class="w-full px-2 py-1.5 border border-slate-200 rounded text-sm bg-white"><option value="">— Select —</option><option value="front" selected>Front</option><option value="upward">Upward</option></select>
+                    </div>
+                    <div>
+                      <label class="block text-[11px] text-slate-500 mb-0.5">Bottom frame</label>
+                      <select id="f-fb" class="w-full px-2 py-1.5 border border-slate-200 rounded text-sm bg-white"><option value="">— Select —</option><option value="front" selected>Front</option><option value="downward">Downward</option></select>
+                    </div>
+                    <div>
+                      <label class="block text-[11px] text-slate-500 mb-0.5">Side frames</label>
+                      <select id="f-fs" class="w-full px-2 py-1.5 border border-slate-200 rounded text-sm bg-white"><option value="">— Select —</option><option value="front" selected>Front</option><option value="outward">Outward</option></select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="col-span-2 sm:col-span-2" data-show="track">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Track</label>
+                <select id="f-track" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white">
+                  <option value="">— Select —</option><option value="narrow" selected>Thin — 窄边</option><option value="wide">Thick — 宽边</option>
+                </select>
+              </div>
+              <div class="col-span-2 sm:col-span-2" data-show="door">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Door base</label>
+                <select id="f-door" class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white">
+                  <option value="">— Select —</option><option value="single" selected>Single side — 单面</option><option value="double">Double side — 双面</option>
+                </select>
+              </div>
+              <div class="col-span-2 sm:col-span-2" data-show="invert">
+                <label class="block text-xs font-medium text-slate-600 mb-1">Invert</label>
+                <select class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm bg-white">
+                  <option value="">— Select —</option><option selected>Non-invert</option><option>Invert</option>
+                </select>
+                <p class="mt-1 text-[11px] text-slate-400">Not printed on the PO.</p>
+              </div>
+            </div>
+            <p class="mt-2 text-[11px] text-slate-400">Optional while measuring on site. Needed before the order can be confirmed on the Manufacture page.</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- MOCKUP-ONLY testing aid. Not part of the app and not in the spec. -->
+      <div class="mt-6 rounded-lg border-2 border-dashed border-amber-400 bg-amber-50 px-4 py-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="rounded bg-amber-500 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">Mockup testing only</span>
+          <span class="text-sm font-semibold text-amber-900">What this panel prints on the PO</span>
+        </div>
+        <p class="mt-1 text-xs text-amber-800">
+          This box is <b>not</b> part of the app and will not be built. It is here so you can change the inputs above and check the PO logic.
+          Sizes use the measured size minus the 1.5 cm inset deduction.
+        </p>
+        <dl id="po-preview" class="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm"></dl>
+      </div>
+    </section>
+
+    <!-- ───────────── 2. Manufacture page ───────────── -->
+    <section data-tab="mfg" class="hidden">
+      <h1 class="text-lg font-semibold">Order DW-2026-0142 · Manufacture</h1>
+      <p class="mt-1 text-sm text-slate-500">Measured vs manufacturing sizes. The inset deduction now appears as the reason under the allowance.</p>
+
+      <div class="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4">
+        <h2 class="text-base font-semibold text-amber-900">This order cannot be sent to a vendor yet</h2>
+        <ul class="mt-3 space-y-2 text-sm text-amber-900">
+          <li class="flex flex-wrap items-baseline gap-x-2"><span>Bedroom 2 — Panel 1 (AirGuard) has no <b>top track installation</b>. The PO needs it to print the drill holes.</span><a class="text-teal-700 font-medium underline">Fix on the order</a> <span class="new-badge rounded bg-teal-100 px-1.5 py-0.5 font-medium text-teal-800">New</span></li>
+          <li class="flex flex-wrap items-baseline gap-x-2"><span>Balcony — Panel 1 (MaxGuard) has no <b>door base</b>.</span><a class="text-teal-700 font-medium underline">Fix on the order</a> <span class="new-badge rounded bg-teal-100 px-1.5 py-0.5 font-medium text-teal-800">New</span></li>
+        </ul>
+        <p class="mt-3 text-xs text-amber-800">Confirming locks every panel, so these must be filled in first.</p>
+      </div>
+
+      <div class="mt-4 rounded-lg border border-slate-200 bg-white">
+        <div class="px-4 py-2 border-b border-slate-100 text-sm font-semibold">Living Room</div>
+        <div id="recon-rows"></div>
+      </div>
+    </section>
+
+    <!-- ───────────── 3. Generated PO ───────────── -->
+    <section data-tab="po" class="hidden">
+      <h1 class="text-lg font-semibold">Generated PO (PDF, A4 landscape)</h1>
+      <p class="mt-1 text-sm text-slate-500">Letterhead, vendor and delivery blocks and footer are unchanged from the curtain PO. The table is Mesh-Ref's 16 columns.</p>
+
+      <div class="mt-4 overflow-x-auto">
+        <div class="bg-white shadow ring-1 ring-slate-200 mx-auto" style="width: 1120px; min-height: 760px; padding: 28px 32px;">
+          <div class="flex justify-between">
+            <div class="text-[11px] leading-5">
+              <div class="font-semibold">Drapeworks SG (UEN202609289G)</div>
+              <div>60 Paya Lebar Road # 06-28</div>
+              <div>Singapore 409051</div>
+              <div>电话: +65 8513 3236 · 微信: 130 6177 3305</div>
+              <div>网站: http://www.drapeworks.sg</div>
+            </div>
+            <div class="text-right">
+              <div class="text-xl font-bold text-teal-800">采购订单 (PO)</div>
+              <table class="mt-2 ml-auto text-[11px]"><tr><td class="pr-3 text-slate-500">DATE</td><td>14 December 2026</td></tr><tr><td class="pr-3 text-slate-500">PO #</td><td>10142</td></tr><tr><td class="pr-3 text-slate-500">CUST REF</td><td>Tan Punggol 612A</td></tr></table>
+            </div>
+          </div>
+          <div class="mt-4 grid grid-cols-2 gap-6 text-[11px] leading-5">
+            <div><div class="bg-teal-700 text-white px-2 py-0.5 font-semibold">供应商 Vendor</div><div class="px-2 pt-1">天蓝蓝<br/>SkyBlue Window Mesh</div></div>
+            <div><div class="bg-teal-700 text-white px-2 py-0.5 font-semibold">收货地址 Delivery Address</div><div class="px-2 pt-1">广东省深圳市宝安区松岗街道…（示例）<br/>收件人：示例 · 电话：示例</div></div>
+          </div>
+          <table class="po-table mt-5 w-full border-collapse">
+            <thead><tr>
+              <th>房间<br/>Room</th><th>产品<br/>Product</th><th>型号<br/>ID</th><th>颜色<br/>Color</th><th>平方米<br/>SQM</th><th>宽（米）<br/>Width (M)</th><th>高（米）<br/>Height (M)</th><th>网<br/>Mesh Type</th><th>遮光帘<br/>Blinds</th><th>轨道<br/>Track Type</th><th>纱门底座<br/>Door</th><th>锁<br/>Lock Type</th><th>开发<br/>Opening</th><th>窗型<br/>Window Type</th><th style="width:250px">孔位要求<br/>Drill Holes</th><th>备注<br/>Remarks</th>
+            </tr></thead>
+            <tbody id="po-rows"></tbody>
+          </table>
+          <div class="mt-5 text-[11px] leading-5">
+            <div class="font-semibold">备注</div>
+            <div>以上是成品尺寸，等待供应商开单确认</div>
+            <div>Wait for Vendor confirmation &amp; invoice</div>
+          </div>
+        </div>
+      </div>
+      <p class="mt-3 text-xs text-slate-500">Sample rows show every product and the main variants: AirGuard with and without a support frame, a split double draw, HomeGuard with an upward top track, MaxGuard, and a 2-in-1 with a thick track.</p>
+    </section>
+
+    <!-- ───────────── 4. Admin ───────────── -->
+    <section data-tab="admin" class="hidden space-y-6">
+      <div>
+        <h1 class="text-lg font-semibold">Admin → Product → Mesh → edit category</h1>
+        <p class="mt-1 text-sm text-slate-500">Each mesh category gains a "Purchase order" card. Pricing and draw-rule cards above it are unchanged.</p>
+        <div class="mt-3 rounded-lg border border-slate-200 bg-white p-4">
+          <div class="flex items-center gap-2"><h2 class="text-sm font-semibold">Purchase order</h2><span class="new-badge rounded bg-teal-100 px-1.5 py-0.5 font-medium text-teal-800">New</span><span class="ml-auto text-xs text-slate-400">Category: MaxGuard 2-in-1 MeshBlind</span></div>
+          <p class="mt-1 text-xs text-slate-500">Printed verbatim on the PO. Leave Track or Door empty to let the consultant choose on the form.</p>
+          <div class="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <label class="block"><span class="block text-xs font-medium text-slate-600 mb-1">产品 Product</span><input class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm" value="MaxGuard 2-in-1" /></label>
+            <label class="block"><span class="block text-xs font-medium text-slate-600 mb-1">型号 ID</span><input class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm" value="HM7812FZ" /></label>
+            <label class="block"><span class="block text-xs font-medium text-slate-600 mb-1">网 Mesh Type</span><input class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm" value="GDF强力丝" /></label>
+            <label class="block"><span class="block text-xs font-medium text-slate-600 mb-1">遮光帘 Blinds</span><input class="w-full px-2.5 py-2 border border-amber-300 bg-amber-50 rounded text-sm" value="TBD" /><span class="text-[11px] text-amber-700">Placeholder until the value is known</span></label>
+            <label class="block"><span class="block text-xs font-medium text-slate-600 mb-1">轨道 Track Type</span><input class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm placeholder:text-slate-400" placeholder="Chosen on the form" /></label>
+            <label class="block"><span class="block text-xs font-medium text-slate-600 mb-1">纱门底座 Door</span><input class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm placeholder:text-slate-400" placeholder="Chosen on the form" /></label>
+          </div>
+          <div class="mt-4 text-xs font-medium text-slate-600">Form inputs this product shows</div>
+          <div class="mt-1.5 flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-slate-600">
+            <label class="flex items-center gap-2"><input type="checkbox" class="h-4 w-4 rounded border-slate-300 text-teal-600" /> Drill holes (track installation + concrete)</label>
+            <label class="flex items-center gap-2"><input type="checkbox" class="h-4 w-4 rounded border-slate-300 text-teal-600" /> Support frame</label>
+            <label class="flex items-center gap-2"><input type="checkbox" checked class="h-4 w-4 rounded border-slate-300 text-teal-600" /> Track choice (thin / thick)</label>
+            <label class="flex items-center gap-2"><input type="checkbox" checked class="h-4 w-4 rounded border-slate-300 text-teal-600" /> Door base choice</label>
+            <label class="flex items-center gap-2"><input type="checkbox" checked class="h-4 w-4 rounded border-slate-300 text-teal-600" /> Invert / non-invert</label>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h1 class="text-lg font-semibold">Admin → Procurement → PO labels → Mesh</h1>
+        <div class="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div class="rounded-lg border border-slate-200 bg-white">
+            <div class="px-4 py-2 border-b border-slate-100 flex items-center gap-2"><span class="text-sm font-semibold">Mesh wording</span><span class="new-badge rounded bg-teal-100 px-1.5 py-0.5 font-medium text-teal-800">New</span></div>
+            <table class="w-full text-sm"><tbody id="label-rows"></tbody></table>
+          </div>
+          <div class="space-y-4">
+            <div class="rounded-lg border border-slate-200 bg-white">
+              <div class="px-4 py-2 border-b border-slate-100 flex items-center gap-2"><span class="text-sm font-semibold">Mesh colours</span><span class="new-badge rounded bg-teal-100 px-1.5 py-0.5 font-medium text-teal-800">New</span></div>
+              <table class="w-full text-sm"><tbody>
+                <tr class="border-t border-slate-100 first:border-0"><td class="px-4 py-2 text-slate-600 w-28">White</td><td class="px-4 py-1.5"><input class="w-full px-2 py-1 border border-slate-200 rounded text-sm" value="肌肤白 White" /></td></tr>
+                <tr class="border-t border-slate-100"><td class="px-4 py-2 text-slate-600">Black</td><td class="px-4 py-1.5"><input class="w-full px-2 py-1 border border-slate-200 rounded text-sm" value="肌肤黑 Black" /></td></tr>
+                <tr class="border-t border-slate-100"><td class="px-4 py-2 text-slate-600">Grey</td><td class="px-4 py-1.5"><input class="w-full px-2 py-1 border border-slate-200 rounded text-sm" value="金属灰 Grey" /></td></tr>
+                <tr class="border-t border-slate-100"><td class="px-4 py-2 text-slate-600">Brown</td><td class="px-4 py-1.5"><input class="w-full px-2 py-1 border border-slate-200 rounded text-sm" value="金属咖啡 Bronze" /></td></tr>
+              </tbody></table>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <div class="flex items-center gap-2"><span class="text-sm font-semibold">Mesh drill holes</span><span class="new-badge rounded bg-teal-100 px-1.5 py-0.5 font-medium text-teal-800">New</span></div>
+              <p class="mt-1 text-xs text-slate-500">Procurement settings. Holes start this far from each end, then at most this far apart; a hole is added when the length does not divide evenly.</p>
+              <div class="mt-3 grid grid-cols-2 gap-3">
+                <label class="block"><span class="block text-xs font-medium text-slate-600 mb-1">End gap (mm)</span><input class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm" value="300" /></label>
+                <label class="block"><span class="block text-xs font-medium text-slate-600 mb-1">Minimum spacing (mm)</span><input class="w-full px-2.5 py-2 border border-slate-200 rounded text-sm" value="600" /></label>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-4">
+              <div class="text-sm font-semibold">Admin → Product → Allowances</div>
+              <table class="mt-2 w-full text-sm">
+                <thead><tr class="text-xs text-slate-500"><th class="text-left py-1">Line</th><th class="text-right">Width</th><th class="text-right">Height</th><th class="text-right">Inset deduction <span class="new-badge rounded bg-teal-100 px-1 py-0.5 font-medium text-teal-800">New</span></th></tr></thead>
+                <tbody>
+                  <tr class="border-t border-slate-100"><td class="py-1.5">Curtains</td><td class="text-right tabular-nums">−2 cm</td><td class="text-right tabular-nums">−4 cm</td><td class="text-right text-slate-300">—</td></tr>
+                  <tr class="border-t border-slate-100"><td class="py-1.5">Blinds</td><td class="text-right tabular-nums">0 cm</td><td class="text-right tabular-nums">0 cm</td><td class="text-right text-slate-300">—</td></tr>
+                  <tr class="border-t border-slate-100"><td class="py-1.5">Mesh</td><td class="text-right tabular-nums">0 cm</td><td class="text-right tabular-nums">0 cm</td><td class="text-right"><input class="w-16 px-2 py-1 border border-slate-200 rounded text-sm text-right" value="1.5" /> cm</td></tr>
+                </tbody>
+              </table>
+              <p class="mt-1 text-[11px] text-slate-400">Taken off the width for a horizontal inset, off the height for a vertical inset, on top of the allowance.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+<script>
+// ---------- Rules (mirror the spec, §4–§6) ----------
+const PRODUCTS = {
+  air:  { label: "AirGuard", id: "YX25", mesh: "PET 宠物", blinds: "N/A", track: "上下轨", door: "N/A", drill: true, frame: true },
+  home: { label: "HomeGuard", id: "纱门66", mesh: "PET 宠物", blinds: "N/A", track: "上下轨", door: "配纱门下轨", drill: true },
+  max:  { label: "MaxGuard", id: "HM6812FW", mesh: "GDF强力丝", blinds: "N/A", track: "窄边", door: null, doorChoice: true },
+  two:  { label: "MaxGuard 2-in-1", id: "HM7812FZ", mesh: "GDF强力丝", blinds: "TBD", track: null, door: null, trackChoice: true, doorChoice: true, invert: true },
+};
+const COLOURS = { White: "肌肤白 White", Black: "肌肤黑 Black", Grey: "金属灰 Grey", Brown: "金属咖啡 Bronze" };
+const LABELS = {
+  lock: "双面锁，居中", opening_double: "对开 Double Draw", opening_single_left: "右锁 Single Left", opening_single_right: "左锁 Single Right",
+  window_inset_horizontal: "框内 Inset Left/Right", window_inset_vertical: "框内 Inset Top/Bottom", window_outset: "框外 Outset",
+  track_narrow: "窄边", track_wide: "宽边", door_single: "配纱窗底轨，单面", door_double: "配纱窗底轨，双面",
+  remarks_support_frame: "带幅框", remarks_no_support_frame: "不带护栏",
+};
+const E = 300, S0 = 600, INSET = 1.5;
+const trim = (n, dp = 6) => String(Number(n.toFixed(dp)));
+
+function holes(Lmm) {
+  if (Lmm <= 2 * E) return null;
+  const n = Math.max(2, Math.ceil((Lmm - 2 * E) / S0) + 1);
+  return { n, s: Math.round((Lmm - 2 * E) / (n - 1)) };
+}
+function clause(prefix, Lmm) {
+  const h = holes(Lmm);
+  if (!h) return `${prefix}：（长度不足，无法生成）`;
+  return `${prefix}：孔数=${h.n}个，孔中心间距${h.s}mm，两端第一孔距杆端各${E}mm`;
+}
+function drillText(p) {
+  const prod = PRODUCTS[p.cat];
+  if (!prod.drill) return "";
+  if (!p.tt || !p.bt) return "⚠ missing track installation";
+  const W = p.wMfg * 10, H = p.hMfg * 10;
+  const parts = [];
+  if (p.tt === "front" && p.bt === "front") parts.push(clause("上和下轨正面", W));
+  else {
+    parts.push(clause(p.tt === "upward" ? "上轨垂直向上" : "上轨正面", W));
+    parts.push(clause(p.bt === "downward" ? "下轨垂直向下" : "下轨正面", W));
+  }
+  if (prod.frame && p.frame === "yes") {
+    if (!p.ft || !p.fb || !p.fs) return parts.join("；") + "；⚠ missing frame direction";
+    parts.push(clause(p.ft === "upward" ? "上幅框垂直向上" : "上幅框正面", W));
+    parts.push(clause(p.fb === "downward" ? "下幅框垂直向下" : "下幅框正面", W));
+    parts.push(clause(p.fs === "outward" ? "左右幅框向外侧" : "左右幅框正面", H));
+  }
+  return parts.join("；");
+}
+function opening(p) {
+  if (p.draw === "Single Left") return LABELS.opening_single_left;
+  if (p.draw === "Single Right") return LABELS.opening_single_right;
+  if (p.sl != null && p.sr != null && p.sl !== p.sr) return `左 ${trim(p.sl)}cm；右 ${trim(p.sr)}cm`;
+  return LABELS.opening_double;
+}
+function windowType(p) {
+  const out = [];
+  if (p.ih) out.push(LABELS.window_inset_horizontal);
+  if (p.iv) out.push(LABELS.window_inset_vertical);
+  return out.length ? out.join("；") : LABELS.window_outset;
+}
+function row(p) {
+  const prod = PRODUCTS[p.cat];
+  const wMfg = p.w - (p.ih ? INSET : 0), hMfg = p.h - (p.iv ? INSET : 0);
+  const q = { ...p, wMfg, hMfg };
+  return {
+    room: p.room, product: prod.label, id: prod.id, colour: COLOURS[p.colour],
+    sqm: trim(wMfg * hMfg / 10000), w: trim(wMfg / 100), h: trim(hMfg / 100),
+    mesh: prod.mesh, blinds: prod.blinds,
+    track: prod.track ?? (p.track ? LABELS["track_" + p.track] : "⚠"),
+    door: prod.door ?? (p.door ? LABELS["door_" + p.door] : "⚠"),
+    lock: LABELS.lock, opening: opening(q), window: windowType(q), drill: drillText(q),
+    remarks: prod.frame ? (p.frame === "yes" ? LABELS.remarks_support_frame : p.frame === "no" ? LABELS.remarks_no_support_frame : "⚠") : "",
+  };
+}
+
+// ---------- Tabs ----------
+const TABS = [["form", "1 · Consultation form"], ["mfg", "2 · Manufacture page"], ["po", "3 · Generated PO"], ["admin", "4 · Admin settings"]];
+const nav = document.getElementById("tabs");
+function show(key) {
+  document.querySelectorAll("[data-tab]").forEach(s => s.classList.toggle("hidden", s.dataset.tab !== key));
+  nav.querySelectorAll("button").forEach(b => b.className = "rounded px-3 py-1.5 text-sm " + (b.dataset.key === key ? "bg-teal-600 text-white" : "text-slate-600 hover:bg-slate-100"));
+  location.hash = key;
+}
+TABS.forEach(([k, t]) => { const b = document.createElement("button"); b.textContent = t; b.dataset.key = k; b.onclick = () => show(k); nav.appendChild(b); });
+
+// ---------- Form ----------
+const $ = id => document.getElementById(id);
+function readForm() {
+  const draw = $("f-draw").value;
+  return {
+    room: "LR-客厅", cat: $("f-cat").value, colour: $("f-colour").value,
+    w: parseFloat($("f-w").value) || 0, h: parseFloat($("f-h").value) || 0,
+    ih: $("f-ih").checked, iv: $("f-iv").checked, draw,
+    sl: draw === "Double" && $("f-sl").value !== "" ? parseFloat($("f-sl").value) : null,
+    sr: draw === "Double" && $("f-sr").value !== "" ? parseFloat($("f-sr").value) : null,
+    tt: $("f-tt").value, bt: $("f-bt").value, frame: $("f-frame").value,
+    ft: $("f-ft").value, fb: $("f-fb").value, fs: $("f-fs").value,
+    track: $("f-track").value, door: $("f-door").value,
+  };
+}
+function renderForm() {
+  const p = readForm(), prod = PRODUCTS[p.cat];
+  const flags = { drill: !!prod.drill, frame: !!prod.frame, track: !!prod.trackChoice, door: !!prod.doorChoice, invert: !!prod.invert };
+  document.querySelectorAll("[data-show]").forEach(el => el.classList.toggle("hidden", !flags[el.dataset.show]));
+  $("frame-dirs").classList.toggle("hidden", !(prod.frame && p.frame === "yes"));
+  $("split-wrap").classList.toggle("hidden", p.draw !== "Double");
+  $("no-inputs").classList.toggle("hidden", Object.values(flags).some(Boolean));
+  const r = row(p);
+  const items = [["房间 Room", r.room], ["产品 Product", r.product], ["型号 ID", r.id], ["颜色 Color", r.colour], ["平方米 SQM", r.sqm],
+    ["宽 Width (M)", r.w], ["高 Height (M)", r.h], ["网 Mesh Type", r.mesh], ["遮光帘 Blinds", r.blinds], ["轨道 Track Type", r.track],
+    ["纱门底座 Door", r.door], ["锁 Lock Type", r.lock], ["开发 Opening", r.opening], ["窗型 Window Type", r.window],
+    ["孔位要求 Drill Holes", r.drill || "（空）"], ["备注 Remarks", r.remarks || "（空）"]];
+  $("po-preview").innerHTML = items.map(([k, v]) => `<dt class="text-amber-800">${k}</dt><dd class="${String(v).includes("⚠") ? "text-rose-700 font-medium" : "text-slate-900"}">${v}</dd>`).join("");
+}
+document.querySelectorAll("#f-cat,#f-colour,#f-w,#f-h,#f-ih,#f-iv,#f-draw,#f-sl,#f-sr,#f-tt,#f-bt,#f-frame,#f-ft,#f-fb,#f-fs,#f-track,#f-door")
+  .forEach(el => el.addEventListener("input", renderForm));
+
+// ---------- Manufacture rows ----------
+const RECON = [
+  { label: "Panel 1", desc: "AirGuard · Black", axes: [["Width", 185, -1.5, "Inset left & right (−1.5 cm)"], ["Height", 130, 0, null]] },
+  { label: "Panel 2", desc: "AirGuard · Black", axes: [["Width", 120, 0, null], ["Height", 130, -1.5, "Inset top & bottom (−1.5 cm)"]] },
+];
+$("recon-rows").innerHTML = RECON.map(l => `
+  <div class="border-t border-slate-100 px-4 py-3">
+    <div class="flex flex-wrap items-baseline gap-x-2 mb-2"><span class="text-sm font-semibold">${l.label}</span><span class="text-xs text-slate-500">${l.desc}</span></div>
+    <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-x-4 gap-y-3 items-center">
+      ${l.axes.map(([axis, src, d, cap]) => `
+        <div class="flex items-center gap-2"><span class="w-14 text-xs text-slate-500">${axis}</span><span class="text-sm text-slate-600 tabular-nums">${src} cm</span></div>
+        <div class="flex flex-col items-center gap-0.5">
+          <span class="flex items-center gap-1.5"><input class="w-16 text-center px-2 py-1 border rounded text-sm tabular-nums font-semibold ${d < 0 ? "border-rose-300 bg-rose-50 text-rose-700" : "border-slate-200 text-slate-400"}" value="${d}" /><span class="text-xs text-slate-400">cm</span></span>
+          ${cap ? `<span class="text-[11px] text-teal-700">${cap} <span class="new-badge rounded bg-teal-100 px-1 font-medium text-teal-800">New</span></span>` : `<span class="text-[11px] text-slate-400">Mesh allowance 0 cm</span>`}
+        </div>
+        <div class="flex items-center justify-end gap-1.5"><input class="w-20 text-right px-2 py-1 border border-slate-300 rounded text-sm tabular-nums font-semibold" value="${trim(src + d)}" /><span class="text-xs text-slate-400">cm</span></div>`).join("")}
+    </div>
+  </div>`).join("");
+
+// ---------- PO sample rows ----------
+const SAMPLE = [
+  { room: "LR-客厅-1", cat: "air", colour: "Black", w: 240, h: 85, draw: "Double", tt: "front", bt: "front", frame: "no" },
+  { room: "LR-客厅-2", cat: "air", colour: "Black", w: 185, h: 130, ih: true, draw: "Double", sl: 64, sr: 120, tt: "front", bt: "downward", frame: "yes", ft: "upward", fb: "front", fs: "outward" },
+  { room: "BR1-次卧1", cat: "home", colour: "White", w: 185, h: 130, draw: "Single Left", tt: "upward", bt: "front" },
+  { room: "MB-主卧", cat: "max", colour: "Grey", w: 251, h: 130, iv: true, draw: "Single Right", door: "double" },
+  { room: "BAL-阳台", cat: "two", colour: "Brown", w: 210, h: 240, draw: "Double", track: "wide", door: "single" },
+];
+$("po-rows").innerHTML = SAMPLE.map(s => {
+  const r = row({ sl: null, sr: null, ...s });
+  return `<tr>${[r.room, r.product, r.id, r.colour, r.sqm, r.w, r.h, r.mesh, r.blinds, r.track, r.door, r.lock, r.opening, r.window, r.drill, r.remarks]
+    .map(v => `<td>${v}</td>`).join("")}</tr>`;
+}).join("");
+
+// ---------- Admin labels ----------
+$("label-rows").innerHTML = Object.entries({
+  "锁 Lock (all products)": LABELS.lock, "Opening — double": LABELS.opening_double, "Opening — single left": LABELS.opening_single_left,
+  "Opening — single right": LABELS.opening_single_right, "Window — horizontal inset": LABELS.window_inset_horizontal,
+  "Window — vertical inset": LABELS.window_inset_vertical, "Window — outset": LABELS.window_outset, "Track — thin": LABELS.track_narrow,
+  "Track — thick": LABELS.track_wide, "Door base — single side": LABELS.door_single, "Door base — double side": LABELS.door_double,
+  "Remarks — with support frame": LABELS.remarks_support_frame, "Remarks — no support frame": LABELS.remarks_no_support_frame,
+}).map(([k, v]) => `<tr class="border-t border-slate-100"><td class="px-4 py-2 text-slate-600 text-xs w-48">${k}</td><td class="px-4 py-1.5"><input class="w-full px-2 py-1 border border-slate-200 rounded text-sm" value="${v}" /></td></tr>`).join("")
+ + `<tr class="border-t border-slate-100"><td colspan="2" class="px-4 py-2 text-[11px] text-slate-400">The split opening (左 XXcm；右 XXcm) and the drill sentences are built in code, because they contain numbers.</td></tr>`;
+
+renderForm();
+show((location.hash || "#form").slice(1));
+</script>
+</body>
+</html>

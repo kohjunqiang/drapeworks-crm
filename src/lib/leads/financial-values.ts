@@ -4,12 +4,15 @@ import { commercialFingerprint } from "@/lib/quotations/commercial-invoice";
 const PRE_APPOINTMENT = new Set(["Qualify Lead", "Nurture Lead – Long Term", "Activate Lead – Short Term", "Book Appointment", "Attend Appointment"]);
 const POST_APPOINTMENT = new Set(["Send Quotation", "Collect Deposit", "Decision Pending"]);
 
-export function calculatePipelineValues(leads: ReadonlyArray<{ funnel_stage: string; lead_status: string; latest_quote_cents: number | null }>) {
+// Phase 18 §E: value_cents is the lead's current value — the sum of the
+// current enquiry's live sent quotes, else its estimated value (see
+// leadValueCents). The lead row no longer stores a quote.
+export function calculatePipelineValues(leads: ReadonlyArray<{ funnel_stage: string; lead_status: string; value_cents: number | null }>) {
   let preAppointmentCents = 0, postAppointmentCents = 0;
   for (const lead of leads) {
     if (lead.lead_status !== "Active") continue;
-    if (PRE_APPOINTMENT.has(lead.funnel_stage)) preAppointmentCents += lead.latest_quote_cents ?? 0;
-    if (POST_APPOINTMENT.has(lead.funnel_stage)) postAppointmentCents += lead.latest_quote_cents ?? 0;
+    if (PRE_APPOINTMENT.has(lead.funnel_stage)) preAppointmentCents += lead.value_cents ?? 0;
+    if (POST_APPOINTMENT.has(lead.funnel_stage)) postAppointmentCents += lead.value_cents ?? 0;
   }
   return { preAppointmentCents, postAppointmentCents, totalCents: preAppointmentCents + postAppointmentCents };
 }
@@ -21,7 +24,7 @@ const documentSchema = z.object({
   taxes: z.array(z.object({ id: z.string().nullable(), name: z.string(), percent: z.string().nullable(), amountCents: cents.nonnegative() })),
 });
 
-export type FinancialClosure = { lead_id: string; to_stage: string; from_stage: string | null; changed_at: Date | string; latest_quote_cents: number | null };
+export type FinancialClosure = { lead_id: string; to_stage: string; from_stage: string | null; changed_at: Date | string; value_cents: number | null };
 export type FinancialInvoice = {
   lead_id: string; order_id: string; organization_id: string | null; invoice_id: string | null;
   invoice_state: string | null; document: unknown; verified_fingerprint: string | null;
@@ -41,7 +44,7 @@ export function calculateFinancialValues(closures: readonly FinancialClosure[], 
     const at = new Date(event.changed_at).getTime();
     if (!Number.isFinite(at) || at > period.now.getTime() || (period.start && at < period.start.getTime()) || (period.end && at >= period.end.getTime()) || event.from_stage === event.to_stage) continue;
     if (event.to_stage === "Won") wins.add(event.lead_id);
-    if (event.to_stage === "Lost") losses.set(event.lead_id, event.latest_quote_cents);
+    if (event.to_stage === "Lost") losses.set(event.lead_id, event.value_cents);
   }
   const seenInvoices = new Set<string>();
   const coveredLeads = new Set<string>(), incompleteLeads = new Set<string>();

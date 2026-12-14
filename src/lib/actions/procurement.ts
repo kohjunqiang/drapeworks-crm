@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
+import { assertOrderIdVisible, orderVisibleTo } from "@/lib/orders/visibility";
 import { poContentSuffix, poFileName } from "@/lib/po/file-name";
 import { userMessage } from "@/lib/errors";
 import { buildPos } from "@/lib/po/build";
@@ -49,9 +50,10 @@ export async function savePoCustomerReference(
   orderId: unknown,
   reference: unknown,
 ): Promise<void> {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const id = parseOrThrow(orderIdSchema, orderId, "That is not a valid order.");
   const value = parseOrThrow(poCustomerReferenceSchema, reference, "Invalid customer reference.");
+  await assertOrderIdVisible(db, session, id);
   try {
     const result = await db.updateTable("orders")
       .set({ po_customer_reference: value })
@@ -378,12 +380,13 @@ export async function setOrderDeliveryVendor(
   orderId: unknown,
   deliveryVendorId: unknown,
 ): Promise<void> {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const parsedOrderId = parseOrThrow(
     orderIdSchema,
     orderId,
     "That is not a valid order.",
   );
+  await assertOrderIdVisible(db, session, parsedOrderId);
   const parsedVendorId = parseOrThrow(
     z.string().uuid().nullable(),
     deliveryVendorId ?? null,
@@ -443,6 +446,7 @@ export async function generateOrderPos(
     orderId,
     "That is not a valid order.",
   );
+  await assertOrderIdVisible(db, session, parsedId);
 
   // Passed in rather than read inside the builder, so the row we store, the
   // date on the page and the moment the previous documents stop being current
@@ -582,7 +586,7 @@ export async function getPoDownloadUrl(
   poId: string,
   mode: "download" | "inline" = "download",
 ): Promise<{ url: string; fileName: string }> {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const parsedId = parseOrThrow(
     poIdSchema,
     poId,
@@ -604,12 +608,13 @@ export async function getPoDownloadUrl(
       "manufacture_pos.po_number as po_number",
       "manufacture_pos.category as category",
       "manufacture_pos.order_id as order_id",
+      "orders.stage as stage",
       "vendors.name as vendor_name",
       "customers.name as customer_name",
     ])
     .where("manufacture_pos.id", "=", parsedId)
     .executeTakeFirst();
-  if (!row) throw new Error("That purchase order no longer exists.");
+  if (!row || !orderVisibleTo(session, row)) throw new Error("That purchase order no longer exists.");
 
   // The name's content suffix describes the WHOLE order — every window's
   // day/night/blind flags, not just the subset this document's vendor or

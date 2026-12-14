@@ -27,6 +27,7 @@ type Row = {
   arrived_checked_at: Date | null;
   not_needed: boolean;
   current_status: string;
+  stage: string;
 };
 
 function freightRow(overrides: Partial<Row> = {}): Row {
@@ -38,6 +39,7 @@ function freightRow(overrides: Partial<Row> = {}): Row {
     arrived_checked_at: null,
     not_needed: false,
     current_status: "sent_to_vendor",
+    stage: "order",
     ...overrides,
   };
 }
@@ -80,7 +82,7 @@ function setup(rows: Row[]) {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.role.mockResolvedValue({ user: { id: "operator" } });
+  mocks.role.mockResolvedValue({ user: { id: "operator" }, profile: { role: "ops" } });
 });
 
 it("reconciles every order whose freight number changed, as the operator", async () => {
@@ -256,4 +258,22 @@ it("keeps the legacy contract for callers without expected state", async () => {
   });
   expect(updates).toHaveLength(1);
   expect(mocks.reconcile).toHaveBeenCalledTimes(1);
+});
+
+// Phase 18 §C: a quote's shipment components do not exist for ops; a bulk
+// assignment that names one writes nothing.
+it("refuses ops assigning freight to a quote's component, writing nothing", async () => {
+  const { updates } = setup([
+    freightRow(),
+    freightRow({ order_id: ORDER_B, category: "standard_tracks", current_status: "quotation_sent", stage: "quote" }),
+  ]);
+  await expect(assignFreightComponents({
+    freightNumber: "FR-9",
+    components: [
+      { orderId: ORDER_A, category: "curtains" },
+      { orderId: ORDER_B, category: "standard_tracks" },
+    ],
+  })).rejects.toThrow("Order not found");
+  expect(updates).toEqual([]);
+  expect(mocks.reconcile).not.toHaveBeenCalled();
 });

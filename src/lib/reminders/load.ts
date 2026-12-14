@@ -4,6 +4,7 @@ import { sql } from "kysely";
 
 import type { Role } from "@/lib/auth/get-session";
 import { db } from "@/lib/db/kysely";
+import { liveLeadSql } from "@/lib/leads/live-lead";
 import type { FulfilmentStatus } from "@/lib/db/schema";
 import { todayInSingapore, type SgDate } from "@/lib/leads/sg-date";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
@@ -101,7 +102,7 @@ export async function loadReminders(args: {
           "next_action_date",
         ),
       ])
-      .where("leads.is_archived", "=", false)
+      .where(liveLeadSql())
       .where("leads.next_action_date", "is not", null)
       .where(
         sql<boolean>`not exists (
@@ -140,7 +141,10 @@ export async function loadReminders(args: {
       "orders.current_status",
       "customers.name as customer_name",
     ])
+    // Phase 18: reminders follow Orders only — never a quote or declined job
+    // (every rule status is order-stage today; the filter keeps it so).
     .where("orders.is_draft", "=", false)
+    .where("orders.stage", "=", "order")
     .where("orders.current_status", "in", [...ORDER_STAGE_RULE_KEYS])
     .execute();
 

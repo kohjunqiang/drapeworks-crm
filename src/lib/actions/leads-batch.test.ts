@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   updateResult: { id: "x" } as { id: string } | undefined,
   inserts: [] as { table: string; values: Record<string, unknown> }[],
   findOrCreateCustomer: vi.fn(), setCustomerContact: vi.fn(), findCollision: vi.fn(),
+  // Current-cycle non-draft jobs, each with its lead_id (Phase 18 §D).
+  jobs: [] as Record<string, unknown>[],
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
@@ -39,9 +41,9 @@ const row = (id: string, over: Record<string, unknown> = {}) => ({
   last_outcome: null, next_action_date_text: null, move_in_date_text: null,
   action_detail: null, mobile: null, development: null, inbound_outbound: null,
   contact_channel: "Other", source: null, primary_product: null, keys_collected: null,
-  interaction_summary: null, quotation_breakdown: null, historical_summary: null,
-  latest_quote_note: null, renovation_buying_stage: null, engagement_quality: null,
-  latest_quote_cents: null, assigned_consultant_id: owner, owner_id: owner,
+  interaction_summary: null, historical_summary: null,
+  renovation_buying_stage: null, engagement_quality: null,
+  estimated_value_cents: null, assigned_consultant_id: owner, owner_id: owner,
   customer_id: `customer-${id.slice(-1)}`, telegram_chat_id: null,
   ...over,
 });
@@ -54,6 +56,7 @@ beforeEach(() => {
   mocks.updates = [];
   mocks.updateResult = undefined;
   mocks.inserts = [];
+  mocks.jobs = [];
   mocks.requireRole.mockResolvedValue({ user: { id: owner }, profile: { role: "consultant" } });
   mocks.findOrCreateCustomer.mockImplementation(async (_trx: unknown, input: { name: string }) => ({ customerId: `customer-${input.name}`, matchedBy: null, savedName: input.name }));
   mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-a", changed: false, nameOrSalutationChanged: false });
@@ -66,7 +69,12 @@ beforeEach(() => {
     execute: vi.fn(async () => Object.values(mocks.rows).filter(row => !requestedIds || requestedIds.includes(row.id as string))),
     executeTakeFirstOrThrow: vi.fn(async () => mocks.rows[idA]),
   };
-  mocks.selectFrom.mockReturnValue(select);
+  const jobsSelect: Record<string, unknown> = {};
+  jobsSelect.innerJoin = vi.fn(() => jobsSelect);
+  jobsSelect.select = vi.fn(() => jobsSelect);
+  jobsSelect.where = vi.fn(() => jobsSelect);
+  jobsSelect.execute = vi.fn(async () => mocks.jobs);
+  mocks.selectFrom.mockImplementation((table: string) => (table === "orders" ? jobsSelect : select));
   mocks.updateTable.mockImplementation(() => {
     const builder: Record<string, unknown> = {};
     const chain = {
@@ -229,9 +237,9 @@ describe("saveLeadBatch", () => {
   });
 
   it("stores the quote in integer cents", async () => {
-    await saveLeadBatch({ leads: [item(idA, { latest_quote_sgd: "1450.25" })] });
-    expect(mocks.updates[0].set).toMatchObject({ latest_quote_cents: 145025 });
-    expect(mocks.updates[0].set).not.toHaveProperty("latest_quote_sgd");
+    await saveLeadBatch({ leads: [item(idA, { estimated_value_sgd: "1450.25" })] });
+    expect(mocks.updates[0].set).toMatchObject({ estimated_value_cents: 145025 });
+    expect(mocks.updates[0].set).not.toHaveProperty("estimated_value_sgd");
   });
 
   it("guards the versioned update with the millisecond-truncated timestamp predicate", async () => {
@@ -273,10 +281,10 @@ describe("saveLeadBatch", () => {
   });
 
   it("reports an invalid date or out-of-range quote as a definitive no-write error", async () => {
-    const result = await saveLeadBatch({ leads: [item(idA, { latest_quote_sgd: "abc" })] });
-    expect(result).toMatchObject({ ok: false, errors: [{ leadId: idA, kind: "validation", field: "latest_quote_sgd" }] });
-    const oversized = await saveLeadBatch({ leads: [item(idA, { latest_quote_sgd: "2000000" })] });
-    expect(oversized).toMatchObject({ ok: false, errors: [{ leadId: idA, kind: "validation", field: "latest_quote_sgd" }] });
+    const result = await saveLeadBatch({ leads: [item(idA, { estimated_value_sgd: "abc" })] });
+    expect(result).toMatchObject({ ok: false, errors: [{ leadId: idA, kind: "validation", field: "estimated_value_sgd" }] });
+    const oversized = await saveLeadBatch({ leads: [item(idA, { estimated_value_sgd: "2000000" })] });
+    expect(oversized).toMatchObject({ ok: false, errors: [{ leadId: idA, kind: "validation", field: "estimated_value_sgd" }] });
     expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
@@ -300,5 +308,43 @@ describe("getLeadBatchEditData", () => {
       id: idA, updated_at: new Date(version).toISOString(), name: "Customer",
     })]);
     expect(mocks.requireRole).toHaveBeenCalledWith(["consultant", "admin"]);
+  });
+});
+
+// Phase 18 §D (M3): batch save refuses a stage outside the job's band per
+// row, before anything is written; rows without a live job still save.
+describe("saveLeadBatch stage band", () => {
+  const job = (leadId: string, stage: string, current_status: string) => ({
+    lead_id: leadId, id: "00000000-0000-4000-8000-000000000077", display_id: "DW-2026-0077",
+    stage, current_status, created_at: new Date("2026-12-01T00:00:00Z"),
+  });
+
+  it("returns a per-row refusal and writes nothing", async () => {
+    mocks.rows[idA] = row(idA, { funnel_stage: "Decision Pending" });
+    mocks.jobs = [job(idA, "quote", "quotation_sent")];
+    const result = await saveLeadBatch({ leads: [
+      item(idA, { funnel_stage: "Lost", closure_reason: "Price / Budget" }),
+      item(idB, { name: "Renamed B" }),
+    ] });
+    expect(result).toEqual({ ok: false, errors: [{
+      leadId: idA, kind: "validation", field: "funnel_stage",
+      message: "This lead follows quote DW-2026-0077. Decline the quote to mark it lost.",
+    }] });
+    expect(mocks.updates).toHaveLength(0);
+    expect(mocks.inserts).toHaveLength(0);
+  });
+
+  it("saves a stage inside the band", async () => {
+    mocks.rows[idA] = row(idA, { funnel_stage: "Decision Pending" });
+    mocks.jobs = [job(idA, "quote", "quotation_sent")];
+    const result = await saveLeadBatch({ leads: [item(idA, { funnel_stage: "Collect Deposit" })] });
+    expect(result).toEqual({ ok: true, saved: [idA], skipped: [] });
+  });
+
+  it("treats a merged-away lead like an archived one", async () => {
+    mocks.rows[idA] = row(idA, { merged_into_lead_id: idB });
+    const result = await saveLeadBatch({ leads: [item(idA, { name: "Renamed A" })] });
+    expect(result).toMatchObject({ ok: false, errors: [{ leadId: idA, kind: "archived" }] });
+    expect(mocks.updates).toHaveLength(0);
   });
 });

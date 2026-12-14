@@ -19,7 +19,7 @@ type CardLead = PriorityInput & StoredPriority & {
   last_outcome: string | null; action_detail: string | null; next_action_date_text: string | null;
   mobile?: string | null; development?: string | null; contact_channel?: string;
   source?: string | null; primary_product?: string | null; move_in_date_text?: string | null;
-  latest_quote_cents?: number | null; closure_reason?: string | null;
+  closure_reason?: string | null;
   assigned_consultant_id: string | null; owner_id: string | null;
 };
 

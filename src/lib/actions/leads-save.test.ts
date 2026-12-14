@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   updated: undefined as { id: string } | undefined,
   inserts: [] as { table: string; values: Record<string, unknown> }[],
   findOrCreateCustomer: vi.fn(), setCustomerContact: vi.fn(),
+  // Current-cycle non-draft jobs (Phase 18 §D band pre-check).
+  jobs: [] as Record<string, unknown>[],
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
@@ -36,7 +38,7 @@ const owner = "00000000-0000-4000-8000-000000000002";
 const version = "2026-08-31T10:00:00.123Z";
 const edit = () => ({ id, owner_id: owner, expected_updated_at: version,
   name: "Customer", funnel_stage: "Qualify Lead", contact_channel: "Other",
-  source: "", primary_product: "Both", latest_quote_sgd: "", move_in_date: "",
+  source: "", primary_product: "Both", estimated_value_sgd: "", move_in_date: "",
 });
 const log = () => ({ lead_id: id, expected_updated_at: version,
   funnel_stage: "Qualify Lead", last_outcome: "Customer Replied",
@@ -55,10 +57,11 @@ beforeEach(() => {
   mocks.updated = { id };
   mocks.existingLead = undefined;
   mocks.inserts = [];
+  mocks.jobs = [];
   mocks.requireRole.mockResolvedValue({ user: { id: owner }, profile: { role: "consultant" } });
   mocks.findOrCreateCustomer.mockResolvedValue({ customerId: "customer-1", matchedBy: null, savedName: "Customer" });
   mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-1", changed: false, nameOrSalutationChanged: false });
-  const makeSelect = () => {
+  const makeSelect = (table?: string) => {
     let selected: unknown = undefined;
     const builder: Record<string, unknown> = {};
     const result = () => Array.isArray(selected) && selected.includes("lead_status") && !selected.includes("updated_at")
@@ -68,6 +71,8 @@ beforeEach(() => {
     builder.where = vi.fn(() => builder);
     builder.orderBy = vi.fn(() => builder);
     builder.limit = vi.fn(() => builder);
+    builder.innerJoin = vi.fn(() => builder);
+    builder.execute = vi.fn(async () => (table === "orders" ? mocks.jobs : []));
     builder.forUpdate = vi.fn(() => { mocks.forUpdate(); return builder; });
     builder.executeTakeFirst = vi.fn(async () => result());
     builder.executeTakeFirstOrThrow = vi.fn(async () => result());
@@ -77,7 +82,7 @@ beforeEach(() => {
     set: mocks.set.mockReturnThis(), where: mocks.updateWhere.mockReturnThis(),
     returning: vi.fn().mockReturnThis(), executeTakeFirst: vi.fn(async () => mocks.updated),
   };
-  mocks.selectFrom.mockImplementation(() => makeSelect());
+  mocks.selectFrom.mockImplementation((table: string) => makeSelect(table));
   mocks.updateTable.mockReturnValue(update);
   mocks.insertInto.mockImplementation((table: string) => ({
     values: (values: Record<string, unknown>) => {
@@ -150,16 +155,21 @@ describe("Versioned lead saves", () => {
 
   it("preserves omitted optional fields and explicitly clears empty optional values", async () => {
     await quickEditLead(edit());
-    for (const field of ["keys_collected", "interaction_summary", "latest_quote_note", "historical_summary", "quotation_breakdown"]) {
+    for (const field of ["keys_collected", "interaction_summary", "historical_summary"]) {
       expect(mocks.set.mock.calls[0][0]).not.toHaveProperty(field);
     }
-    await quickEditLead({ ...edit(), keys_collected: "", historical_summary: "", quotation_breakdown: "" });
-    expect(mocks.set.mock.calls[1][0]).toMatchObject({ keys_collected: null, historical_summary: null, quotation_breakdown: null });
+    await quickEditLead({ ...edit(), keys_collected: "", historical_summary: "" });
+    expect(mocks.set.mock.calls[1][0]).toMatchObject({ keys_collected: null, historical_summary: null });
+    // Phase 18 §E: no lead quote field is written, even when posted.
+    await quickEditLead({ ...edit(), quotation_breakdown: "Curtains", latest_quote_note: "Note" });
+    for (const field of ["quotation_breakdown", "latest_quote_note", "latest_quote_cents", "quotation_sent_at", "quote_valid_days"]) {
+      expect(mocks.set.mock.calls[2][0]).not.toHaveProperty(field);
+    }
   });
 
   it("preserves newlines and historical product values through validation and persistence", async () => {
-    await quickEditLead({ ...edit(), action_detail: "First line\nSecond line", latest_quote_note: "Curtain\nMesh" });
-    expect(mocks.set.mock.calls[0][0]).toMatchObject({ action_detail: "First line\nSecond line", latest_quote_note: "Curtain\nMesh", primary_product: "Both" });
+    await quickEditLead({ ...edit(), action_detail: "First line\nSecond line" });
+    expect(mocks.set.mock.calls[0][0]).toMatchObject({ action_detail: "First line\nSecond line", primary_product: "Both" });
   });
 
   it("automatically logs every full lead save as a non-contact note", async () => {
@@ -308,17 +318,93 @@ describe("Lead creation", () => {
 
 describe("Priority inputs in versioned lead saves", () => {
   it("persists manual assessments with money in cents and leaves numeric scores to the database", async () => {
-    await quickEditLead({...edit(), renovation_buying_stage:"Carpentry Completed", engagement_quality:"High",latest_quote_sgd:"1450.25",priority_score:100});
-    expect(mocks.set).toHaveBeenCalledWith(expect.objectContaining({renovation_buying_stage:"Carpentry Completed",engagement_quality:"High",latest_quote_cents:145025}));
+    await quickEditLead({...edit(), renovation_buying_stage:"Carpentry Completed", engagement_quality:"High",estimated_value_sgd:"1450.25",priority_score:100});
+    expect(mocks.set).toHaveBeenCalledWith(expect.objectContaining({renovation_buying_stage:"Carpentry Completed",engagement_quality:"High",estimated_value_cents:145025}));
     expect(mocks.set.mock.calls[0][0]).not.toHaveProperty("priority_score");
   });
   it("allows explicitly clearing assessments without assuming low scores", async () => {
-    await quickEditLead({...edit(),renovation_buying_stage:"",engagement_quality:"",latest_quote_sgd:""});
-    expect(mocks.set).toHaveBeenCalledWith(expect.objectContaining({renovation_buying_stage:null,engagement_quality:null,latest_quote_cents:null}));
+    await quickEditLead({...edit(),renovation_buying_stage:"",engagement_quality:"",estimated_value_sgd:""});
+    expect(mocks.set).toHaveBeenCalledWith(expect.objectContaining({renovation_buying_stage:null,engagement_quality:null,estimated_value_cents:null}));
   });
   it("preserves assessments when older callers omit the new fields", async () => {
     await quickEditLead(edit());
     expect(mocks.set.mock.calls[0][0]).not.toHaveProperty("renovation_buying_stage");
     expect(mocks.set.mock.calls[0][0]).not.toHaveProperty("engagement_quality");
+  });
+});
+
+// Phase 18 §D: while the current enquiry has a live job, a manual stage must
+// stay inside the job's band — checked before any write, with the readable
+// copy variants (PM S9 / UI B), and the database guard maps to the same copy.
+describe("stage band pre-check", () => {
+  const job = (stage: string, current_status: string, display_id = "DW-2026-0042") => ({
+    id: "00000000-0000-4000-8000-000000000042", display_id, stage, current_status,
+    created_at: new Date("2026-12-01T00:00:00Z"),
+  });
+  const followedQuote = { id: "00000000-0000-4000-8000-000000000042", displayId: "DW-2026-0042", kind: "quote" };
+
+  it("refuses Lost from quick edit while a quote is live, before writing", async () => {
+    mocks.before.funnel_stage = "Decision Pending";
+    mocks.jobs = [job("quote", "quotation_sent")];
+    await expect(quickEditLead({ ...edit(), funnel_stage: "Lost", closure_reason: "Price / Budget" })).resolves.toEqual({
+      ok: false,
+      error: "This lead follows quote DW-2026-0042. Decline the quote to mark it lost.",
+      job: followedQuote,
+    });
+    expect(mocks.updateTable).not.toHaveBeenCalled();
+    expect(mocks.insertInto).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("refuses Won without an order from a logged update", async () => {
+    mocks.before.funnel_stage = "Decision Pending";
+    mocks.jobs = [job("quote", "quotation_sent")];
+    await expect(logLeadUpdate({ ...log(), funnel_stage: "Won" })).resolves.toMatchObject({
+      ok: false,
+      error: "This lead follows quote DW-2026-0042. It becomes Won when an admin records the deposit.",
+    });
+    expect(mocks.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("refuses a stage before Send Quotation while a draft quote is live", async () => {
+    mocks.before.funnel_stage = "Send Quotation";
+    mocks.jobs = [job("quote", "order_recorded")];
+    await expect(editLeadDetails({ ...edit(), funnel_stage: "Book Appointment" })).resolves.toMatchObject({
+      ok: false,
+      error: "This lead follows quote DW-2026-0042 and can't move before Send Quotation.",
+    });
+    expect(mocks.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("keeps a lead that follows an order Won", async () => {
+    mocks.before.funnel_stage = "Won";
+    mocks.jobs = [job("order", "deposit_received", "DW-2026-0050"), job("quote", "quotation_sent")];
+    await expect(quickEditLead({ ...edit(), funnel_stage: "Decision Pending" })).resolves.toMatchObject({
+      ok: false,
+      error: "This lead follows order DW-2026-0050 and stays Won.",
+      job: { kind: "order", displayId: "DW-2026-0050" },
+    });
+  });
+
+  it("allows a move inside the band", async () => {
+    mocks.before.funnel_stage = "Decision Pending";
+    mocks.jobs = [job("quote", "quotation_sent")];
+    await expect(quickEditLead({ ...edit(), funnel_stage: "Collect Deposit" })).resolves.toMatchObject({ ok: true });
+    expect(mocks.set).toHaveBeenCalledWith(expect.objectContaining({ funnel_stage: "Collect Deposit" }));
+  });
+
+  it("does not lock a lead whose current-cycle jobs are all declined", async () => {
+    mocks.before.funnel_stage = "Lost";
+    mocks.jobs = [job("declined", "quotation_sent")];
+    await expect(quickEditLead({ ...edit(), funnel_stage: "Qualify Lead" })).resolves.toMatchObject({ ok: true });
+  });
+
+  it("maps the database guard's error to the same readable result", async () => {
+    mocks.before.funnel_stage = "Decision Pending";
+    mocks.updateTable.mockImplementation(() => { throw Object.assign(new Error("lead_stage_owned_by_job: cannot move this lead to Lost while job DW-2026-0042 owns its stage"), { code: "P18BG" }); });
+    await expect(quickEditLead({ ...edit(), funnel_stage: "Lost", closure_reason: "Price / Budget" })).resolves.toEqual({
+      ok: false,
+      error: "This lead follows quote DW-2026-0042. Decline the quote to mark it lost.",
+    });
   });
 });

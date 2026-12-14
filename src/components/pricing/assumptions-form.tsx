@@ -30,6 +30,7 @@ type FieldDef = {
   prefix?: string; // inline unit on the left (¥, S$, ×)
   suffix?: string; // inline unit on the right (%, /m³)
   placeholder?: string;
+  inputMode?: "decimal" | "numeric";
 };
 
 const GROUPS: { title: string; fields: FieldDef[] }[] = [
@@ -83,6 +84,13 @@ const GROUPS: { title: string; fields: FieldDef[] }[] = [
       { name: "minMarginCarousellPct", label: "Min margin (Carousell)", suffix: "%" },
     ],
   },
+  {
+    title: "Quotes",
+    fields: [
+      // Phase 18: used when a sent quotation has no expiry date of its own.
+      { name: "quoteValidDaysDefault", label: "Quote valid for (default)", suffix: "days", inputMode: "numeric" },
+    ],
+  },
 ];
 
 export function AssumptionsForm({ values }: { values: AssumptionsInput }) {
@@ -134,7 +142,7 @@ export function AssumptionsForm({ values }: { values: AssumptionsInput }) {
                             </span>
                           )}
                           <Input
-                            inputMode="decimal"
+                            inputMode={f.inputMode ?? "decimal"}
                             placeholder={f.placeholder}
                             {...field}
                             value={field.value ?? ""}

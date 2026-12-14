@@ -11,6 +11,7 @@ import {
   completeAppointmentForOrder,
   resolveOrderCustomer,
 } from "@/lib/actions/order-customer";
+import { finaliseDraftJobLead, findSubmittedJob, isSubmissionKeyConflict, loadJobRoomIds, resolveJobLead } from "@/lib/orders/entry";
 import { identityRefusal, type CustomerCollisionRefusal } from "@/lib/customers/collision";
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
@@ -170,6 +171,12 @@ function savedExemptionStillApplies(
 export async function createMeshOrder(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[] } | CustomerCollisionRefusal> {
   const session = await requireRole(["consultant", "admin"]);
   const parsed: MeshOrderCreateInput = meshOrderCreateSchema.parse(input);
+  // Phase 18 §C: a repeated submit (same form mount) returns the first job.
+  const repeated = await findSubmittedJob(db, parsed.submission_key);
+  if (repeated) {
+    if (returnRoomIds) return { orderId: repeated, roomIds: (await loadJobRoomIds(db, repeated, "mesh")).roomIds };
+    redirect(`/orders/${repeated}`);
+  }
   await assertBuildable(parsed.rooms);
 
   const copiedPhotoPaths: string[] = [];
@@ -194,13 +201,28 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
     );
     customerIdForSync = customer.customerId;
     resyncAppointmentIds.push(...customer.resyncAppointmentIds);
+    // Phase 18 §C: the job joins the customer's lead (its current enquiry),
+    // or the action refuses with an offer (Reopen, Add / New, same line).
+    const jobLeadId = await resolveJobLead(trx, {
+      customerId: customer.customerId,
+      leadId: customer.leadId,
+      userId: session.user.id,
+      customerName: parsed.customer.name,
+      mobile: parsed.customer.mobile?.trim() ? parsed.customer.mobile : null,
+      enquiryChoice: parsed.enquiry_choice ?? null,
+      leadSource: parsed.lead_source ?? null,
+      productLine: "mesh",
+      isDraft: parsed.order.is_draft,
+      confirmSameLine: parsed.confirm_same_line,
+    });
 
     const order = await trx
       .insertInto("orders")
       .values({
         customer_id: customer.customerId,
         appointment_id: customer.appointmentId,
-        lead_id: customer.leadId,
+        lead_id: jobLeadId,
+        submission_key: parsed.submission_key ?? null,
         consultant_id: session.user.id,
         product_line: "mesh",
         ...orderMetaColumns(parsed.order),
@@ -273,6 +295,13 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
     await sweepPhotoStorage(copiedPhotoPaths, "createMeshOrder template rollback");
     const refusal = identityRefusal(error);
     if (refusal) return refusal;
+    if (isSubmissionKeyConflict(error)) {
+      const first = await findSubmittedJob(db, parsed.submission_key);
+      if (first) {
+        if (returnRoomIds) return { orderId: first, roomIds: (await loadJobRoomIds(db, first, "mesh")).roomIds };
+        redirect(`/orders/${first}`);
+      }
+    }
     throw error;
   }
 
@@ -439,6 +468,22 @@ export async function updateMeshOrder(
       await queueZohoSalutationSync(trx, effectiveCustomerId, parsed.customer.salutation?.trim() || null);
     }
 
+    // E-S2: submitting a draft joins the lead's current enquiry — or refuses
+    // with the Reopen / Add-or-New / second-quote offer (form keeps its input).
+    if (order.is_draft && !parsed.order.is_draft) {
+      const linked = await trx.selectFrom("orders").select("lead_id").where("id", "=", orderId).executeTakeFirstOrThrow();
+      await finaliseDraftJobLead(trx, orderId, {
+        customerId: effectiveCustomerId,
+        leadId: linked.lead_id,
+        userId: session.user.id,
+        customerName: parsed.customer.name,
+        mobile: parsed.customer.mobile?.trim() ? parsed.customer.mobile : null,
+        enquiryChoice: parsed.enquiry_choice ?? null,
+        productLine: "mesh",
+        confirmSameLine: parsed.confirm_same_line,
+      });
+    }
+
     // product_line is deliberately absent — an order's product line is
     // immutable, and no edit schema can express it.
     await trx
@@ -561,6 +606,12 @@ export async function updateMeshOrder(
 export async function createMeshOrderDraft(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[] } | CustomerCollisionRefusal> {
   const session = await requireRole(["consultant", "admin"]);
   const parsed: MeshOrderDraftInput = meshOrderDraftSchema.parse(input);
+  // Phase 18 §C: a repeated submit (same form mount) returns the first job.
+  const repeated = await findSubmittedJob(db, parsed.submission_key);
+  if (repeated) {
+    if (returnRoomIds) return { orderId: repeated, roomIds: (await loadJobRoomIds(db, repeated, "mesh")).roomIds };
+    redirect(`/orders/${repeated}`);
+  }
 
   const copiedPhotoPaths: string[] = [];
   let orderId: string;
@@ -584,13 +635,28 @@ export async function createMeshOrderDraft(input: unknown, returnRoomIds = false
     );
     customerIdForSync = customer.customerId;
     resyncAppointmentIds.push(...customer.resyncAppointmentIds);
+    // Phase 18 §C: the job joins the customer's lead (its current enquiry),
+    // or the action refuses with an offer (Reopen, Add / New, same line).
+    const jobLeadId = await resolveJobLead(trx, {
+      customerId: customer.customerId,
+      leadId: customer.leadId,
+      userId: session.user.id,
+      customerName: parsed.customer.name,
+      mobile: parsed.customer.mobile?.trim() ? parsed.customer.mobile : null,
+      enquiryChoice: parsed.enquiry_choice ?? null,
+      leadSource: parsed.lead_source ?? null,
+      productLine: "mesh",
+      isDraft: true,
+      confirmSameLine: parsed.confirm_same_line,
+    });
 
     const order = await trx
       .insertInto("orders")
       .values({
         customer_id: customer.customerId,
         appointment_id: customer.appointmentId,
-        lead_id: customer.leadId,
+        lead_id: jobLeadId,
+        submission_key: parsed.submission_key ?? null,
         consultant_id: session.user.id,
         product_line: "mesh",
         ...orderMetaColumns({ ...parsed.order, is_draft: true }),
@@ -652,6 +718,13 @@ export async function createMeshOrderDraft(input: unknown, returnRoomIds = false
     await sweepPhotoStorage(copiedPhotoPaths, "createMeshOrderDraft template rollback");
     const refusal = identityRefusal(error);
     if (refusal) return refusal;
+    if (isSubmissionKeyConflict(error)) {
+      const first = await findSubmittedJob(db, parsed.submission_key);
+      if (first) {
+        if (returnRoomIds) return { orderId: first, roomIds: (await loadJobRoomIds(db, first, "mesh")).roomIds };
+        redirect(`/orders/${first}`);
+      }
+    }
     throw error;
   }
 

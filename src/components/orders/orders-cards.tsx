@@ -4,7 +4,8 @@ import Link from "next/link";
 import { formatSGD } from "@/lib/money";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
 
-import { productLineLabel } from "./orders-table";
+import { ExpiredChip, ExtendQuoteLink, formatValidUntil, productLineLabel, type OrdersVariant } from "./orders-table";
+import { DeclineQuoteDialog } from "./decline-quote-dialog";
 
 import { ContactChannelIcon } from "./contact-channel-icon";
 import { StatusBadge } from "./status-badge";
@@ -14,6 +15,7 @@ import { OrderSelectCheckbox, SelectPageRow } from "./order-select-controls";
 
 type Props = {
   orders: OrderRow[];
+  variant?: OrdersVariant;
   canDelete?: boolean;
   canSelect?: boolean;
 };
@@ -29,7 +31,8 @@ function formatDate(d: Date | string | null): string {
   return SG_DATE.format(new Date(d));
 }
 
-export function OrdersCards({ orders, canDelete = false, canSelect = false }: Props) {
+export function OrdersCards({ orders, variant = "orders", canDelete = false, canSelect = false }: Props) {
+  const fulfilment = variant === "orders";
   return (
     <div className="md:hidden space-y-3">
       {canSelect && <SelectPageRow />}
@@ -70,8 +73,8 @@ export function OrdersCards({ orders, canDelete = false, canSelect = false }: Pr
           </div>
           <div className="flex items-center justify-between gap-2 mt-3">
             <div>
-              <StatusBadge status={o.current_status} />
-              {o.statusCounter && (
+              <StatusBadge status={o.current_status} declined={o.declined} notSubmitted={o.notSubmitted} />
+              {fulfilment && o.statusCounter && (
                 <div className="mt-1 text-xs text-slate-600">
                   {o.statusCounter}
                 </div>
@@ -84,25 +87,40 @@ export function OrdersCards({ orders, canDelete = false, canSelect = false }: Pr
           <div className="text-xs text-slate-500 mt-2">
             Product: {productLineLabel(o.product_line)}
           </div>
+          {variant === "quotes" && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+              <span>{o.quoteSent ?? "Not sent"}</span>
+              <span className="inline-flex items-center gap-1.5">Valid until {formatValidUntil(o)}{o.expired && <ExpiredChip />}</span>
+            </div>
+          )}
+          {variant === "declined" && o.declinedLabel && (
+            <div className="mt-2 text-xs text-slate-500">{o.declinedLabel}</div>
+          )}
           </Link>
           </div>
-          {(o.shipments.length > 0 || o.hasFreightComponents) && (
+          {fulfilment && (o.shipments.length > 0 || o.hasFreightComponents) && (
             <div className="mt-2 space-y-1.5 text-xs">
               <div className="font-medium text-slate-600">Shippable items / freight</div>
               <OrderShipmentItems order={o} />
             </div>
           )}
-          <div className="text-xs text-slate-500 mt-2">
-            Installation: {formatDate(o.installation_date)}
-          </div>
+          {fulfilment && (
+            <div className="text-xs text-slate-500 mt-2">
+              Installation: {formatDate(o.installation_date)}
+            </div>
+          )}
           {o.consultant_name && (
             <div className="text-xs text-slate-400 mt-2">
               {o.consultant_name}
             </div>
           )}
-          {canDelete && (
-            <div className="mt-3 flex justify-end border-t border-slate-100 pt-2">
-              <DeleteOrderDialog
+          {(canDelete || o.canDecline || o.canExtend) && (
+            <div className="mt-3 flex min-h-11 items-center justify-end gap-2 border-t border-slate-100 pt-2">
+              {o.canExtend && <ExtendQuoteLink orderId={o.id} />}
+              {o.canDecline && (
+                <DeclineQuoteDialog quotes={[{ id: o.id, displayId: o.display_id }]} variant="row" />
+              )}
+              {canDelete && <DeleteOrderDialog
                 orderId={o.id}
                 orderIdentifier={primaryOrderIdentifier(
                   o.order_reference,
@@ -110,14 +128,14 @@ export function OrdersCards({ orders, canDelete = false, canSelect = false }: Pr
                 )}
                 customerName={o.customer_name}
                 compact
-              />
+              />}
             </div>
           )}
         </article>
       ))}
       {orders.length === 0 && (
         <div className="text-center py-12 text-sm text-slate-500">
-          No orders match your filters.
+          No {variant === "quotes" ? "quotes" : variant === "declined" ? "declined quotes" : "orders"} match your filters.
         </div>
       )}
     </div>

@@ -20,7 +20,7 @@ export type ResolvedOrderCustomer = {
 
 /**
  * Finishing a non-draft consultation is also the authoritative attendance
- * signal. Keep the appointment, lead stage, and analytics ledgers in the same
+ * signal. Keep the appointment and its analytics ledger in the same
  * transaction as the order so the journey cannot be left half-finished.
  */
 export async function completeAppointmentForOrder(
@@ -65,61 +65,9 @@ export async function completeAppointmentForOrder(
     }).execute();
   }
 
-  const lead = await trx.selectFrom("leads")
-    .select("funnel_stage")
-    .where("id", "=", leadId)
-    .forUpdate()
-    .executeTakeFirstOrThrow();
-
-  await trx.updateTable("leads").set({
-    funnel_stage: "Send Quotation",
-    last_outcome: null,
-    next_action_date: null,
-    updated_at: occurredAt,
-  }).where("id", "=", leadId).execute();
-
-  if (lead.funnel_stage !== "Send Quotation") {
-    await trx.insertInto("lead_stage_events").values({
-      lead_id: leadId,
-      from_stage: lead.funnel_stage,
-      to_stage: "Send Quotation",
-      changed_at: occurredAt,
-      changed_by: userId,
-      source: "system",
-    }).execute();
-  }
-}
-
-/**
- * Resolve the lead an order workflow may synchronize. An explicit
- * orders.lead_id is authoritative — the unique index makes it the canonical
- * association. The appointment path is only a legacy fallback for orders
- * created before the link existed: a detached order (unlinked by Mark as
- * Won but still carrying appointment_id) must never move the lead its
- * appointment still names. The canonical check runs after the lead row lock
- * so a concurrent link swap cannot slip between the read and the write.
- * Callers must already hold the order row lock so lock order stays
- * orders → lead.
- */
-export async function resolveLeadForOrderSync(
-  trx: Transaction<DB>,
-  order: { lead_id: string | null; appointment_id: string | null },
-) {
-  const candidateId = order.lead_id ?? (order.appointment_id
-    ? (await trx.selectFrom("appointments").select("lead_id")
-        .where("id", "=", order.appointment_id).executeTakeFirst())?.lead_id
-    : null);
-  if (!candidateId) return null;
-  const lead = await trx.selectFrom("leads")
-    .select(["id", "funnel_stage"])
-    .where("id", "=", candidateId).forUpdate().executeTakeFirst();
-  if (!lead) return null;
-  if (!order.lead_id) {
-    const canonical = await trx.selectFrom("orders").select("id")
-      .where("lead_id", "=", lead.id).executeTakeFirst();
-    if (canonical) return null;
-  }
-  return lead;
+  // Phase 18 §D: the lead's stage follows its jobs through the database
+  // derive trigger (a new draft quote puts it at Send Quotation). The app no
+  // longer forces the stage here.
 }
 
 type SubmittedCustomer = {
@@ -200,8 +148,8 @@ export async function applyCustomerContactEdit(
 
 /**
  * Resolve the customer journey on the server. The dropdown is only guidance;
- * this transaction is the authority for lead eligibility, customer identity
- * and one-order-per-lead.
+ * this transaction is the authority for lead eligibility and customer
+ * identity; resolveJobLead (orders/entry.ts) then picks the enquiry.
  */
 export async function resolveOrderCustomer(
   trx: Transaction<DB>,
@@ -237,18 +185,24 @@ export async function resolveOrderCustomer(
   const lead = resolvedLeadId
     ? await trx
         .selectFrom("leads")
-        .select(["id", "customer_id", "funnel_stage", "is_archived", "telegram_chat_id"])
+        .select(["id", "customer_id", "funnel_stage", "is_archived", "telegram_chat_id", "cycle"])
         .where("id", "=", resolvedLeadId)
         .forUpdate()
         .executeTakeFirst()
     : undefined;
 
   if (resolvedLeadId && (!lead || lead.is_archived)) throw new UserFacingError("This lead is no longer available");
-  if (lead && lead.funnel_stage !== ATTEND_APPOINTMENT_STAGE) throw new UserFacingError("Only a lead at Attend Appointment can start a consultation");
 
   if (lead) {
-    const existingOrder = await trx.selectFrom("orders").select("id").where("lead_id", "=", lead.id).executeTakeFirst();
-    if (existingOrder) throw new UserFacingError("This lead already has an order");
+    // Phase 18 §C: a lead holds many jobs. The Attend Appointment gate
+    // applies only to the first job of an enquiry; which enquiry the job
+    // joins (or whether it must Reopen first) is resolveJobLead's decision.
+    const cycleJob = await trx.selectFrom("orders").select("id")
+      .where("lead_id", "=", lead.id).where("lead_cycle", "=", lead.cycle).where("is_draft", "=", false)
+      .executeTakeFirst();
+    if (!cycleJob && lead.funnel_stage !== ATTEND_APPOINTMENT_STAGE) {
+      throw new UserFacingError("Only a lead at Attend Appointment can start a consultation");
+    }
   }
 
   if (appointment && lead) {

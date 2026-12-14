@@ -2,6 +2,7 @@ import { sql } from "kysely";
 
 import { db } from "@/lib/db/kysely";
 import { requireSession } from "@/lib/auth/require-role";
+import { orderVisibleTo } from "@/lib/orders/visibility";
 import { getZohoInvoiceBinding, getZohoInvoicePdf } from "@/lib/zoho/books";
 
 export const dynamic = "force-dynamic";
@@ -19,10 +20,11 @@ export async function GET(
   // so distinct ids across old and current rows cannot be resolved without
   // guessing.
   const record = await db.selectFrom("orders")
-    .select(["orders.consultant_id"])
+    .select(["orders.consultant_id", "orders.stage"])
     .where("orders.id", "=", orderId)
     .executeTakeFirst();
-  if (!record) return new Response("Invoice not found", { status: 404 });
+  // Ops never see a quote or declined job (Phase 18): not found, as if absent.
+  if (!record || !orderVisibleTo(session, record)) return new Response("Invoice not found", { status: 404 });
   const isOwner = session.profile.role === "consultant" && record.consultant_id === session.user.id;
   if (session.profile.role !== "admin" && session.profile.role !== "ops" && !isOwner) {
     return new Response("Forbidden", { status: 403 });

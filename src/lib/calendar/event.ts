@@ -4,7 +4,8 @@ export type ConsultationEventInput = {
   development: string | null;
   address: string | null;
   notes: string | null;
-  quotationBreakdown: string | null;
+  /** Phase 18 §E: the current enquiry's quotes, one line each. */
+  quotes: readonly string[];
   leadRef: string;
   leadId: string;
   scheduledAt: Date;
@@ -44,8 +45,8 @@ export function buildConsultationEvent(
   const description = [
     input.customerMobile ? `Mobile: ${input.customerMobile}` : null,
     `Lead: ${input.leadRef}`,
-    input.quotationBreakdown
-      ? `Quotation Breakdown:\n${input.quotationBreakdown}`
+    input.quotes.length
+      ? `Quotes:\n${input.quotes.join("\n")}`
       : null,
     input.notes,
     `${input.appUrl}/leads/${input.leadId}`,

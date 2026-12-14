@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useState, useTransition, type ReactNode } from "react";
 import { Controller, useFormContext, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 
@@ -49,6 +49,12 @@ type Props = {
   pastCustomerOptions?: ExistingCustomerOption[];
   selectedLeadId?: string;
   selectedCustomerId?: string;
+  /**
+   * Phase 18 §C (UI 13/15): rendered under the picker — the loaded customer's
+   * enquiry notice / choice, or the walk-in Lead source. Receives a callback
+   * that reverts the picker to "Brand new customer".
+   */
+  entrySlot?: (revertPicker: () => void) => ReactNode;
 };
 
 const INPUT_CLS =
@@ -138,6 +144,7 @@ export function CustomerSection({
   pastCustomerOptions = [],
   selectedLeadId,
   selectedCustomerId,
+  entrySlot,
 }: Props) {
   const searchParams = useSearchParams();
   const {
@@ -291,8 +298,9 @@ export function CustomerSection({
                 </p>
               )}
               <p id="customer-picker-hint" className="mt-1 text-xs text-slate-500">
-                Choose a booked lead, reuse a customer awaiting deposit, start a new order for a past customer, or add a new customer. Choosing the loaded customer again refreshes their latest consultation.
+                Choose a booked lead or an existing customer — the quote joins their current enquiry — or add a new customer. Choosing the loaded customer again refreshes their latest consultation.
               </p>
+              {entrySlot?.(() => selectCustomer("brand-new"))}
               <div className="mt-2">
                 <label htmlFor="customer-name" className="block text-xs font-medium text-slate-600 mb-1">
                   {selectedLeadId || selectedCustomerId

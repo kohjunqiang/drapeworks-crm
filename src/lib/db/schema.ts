@@ -119,6 +119,8 @@ export type SalesChannel = "carousell" | "standard";
 
 export type StorageBuckettype = "ANALYTICS" | "STANDARD" | "VECTOR";
 
+export type StorageCleanupJobStatus = "completed" | "failed" | "pending";
+
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
 export type UserRole = "admin" | "consultant" | "ops";
@@ -144,6 +146,7 @@ export interface AppointmentEstimates {
 export interface AppointmentEvents {
   appointment_id: string;
   created_by: string | null;
+  cycle: number | null;
   event_type: AppointmentEventType;
   id: Generated<string>;
   is_backfilled: Generated<boolean>;
@@ -158,6 +161,7 @@ export interface Appointments {
   created_at: Generated<Timestamp>;
   created_by: string | null;
   customer_id: string;
+  cycle: number | null;
   development: string | null;
   duration_mins: Generated<number>;
   google_event_id: string | null;
@@ -188,6 +192,8 @@ export interface AuthCustomOauthProviders {
   authorization_params: Generated<Json>;
   authorization_url: string | null;
   cached_discovery: Json | null;
+  client_assertion_audience: string | null;
+  client_auth_method: Generated<string>;
   client_id: string;
   client_secret: string;
   created_at: Generated<Timestamp>;
@@ -364,6 +370,7 @@ export interface AuthOneTimeTokens {
   created_at: Generated<Timestamp>;
   expires_at: Timestamp | null;
   id: string;
+  link_token_hash: string | null;
   relates_to: string;
   token_hash: string;
   token_type: AuthOneTimeTokenType;
@@ -386,6 +393,7 @@ export interface AuthRefreshTokens {
 export interface AuthSamlProviders {
   attribute_mapping: Json | null;
   created_at: Timestamp | null;
+  dedicated_scope: boolean | null;
   entity_id: string;
   id: string;
   metadata_url: string | null;
@@ -631,6 +639,16 @@ export interface CurtainTypes {
   updated_at: Generated<Timestamp>;
 }
 
+export interface CustomerMerges {
+  actor_id: string;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  merged_id: string;
+  moved: Json;
+  source: string;
+  survivor_id: string;
+}
+
 export interface Customers {
   created_at: Generated<Timestamp>;
   created_by: string | null;
@@ -647,16 +665,6 @@ export interface Customers {
   salutation: string | null;
   telegram_chat_id: string | null;
   updated_at: Generated<Timestamp>;
-}
-
-export interface CustomerMerges {
-  actor_id: string;
-  created_at: Generated<Timestamp>;
-  id: Generated<string>;
-  merged_id: string;
-  moved: Json;
-  source: string;
-  survivor_id: string;
 }
 
 export interface CustomerZohoLinks {
@@ -773,6 +781,7 @@ export interface FulfilmentArrangements {
 
 export interface LeadImportBaselines {
   as_of: Timestamp;
+  cycle: number | null;
   last_contact_at: Timestamp | null;
   last_customer_response_at: Timestamp | null;
   last_message_by: LeadDirection | null;
@@ -784,6 +793,7 @@ export interface LeadInteractions {
   channel: LeadContactChannel | null;
   created_at: Generated<Timestamp>;
   created_by: string | null;
+  cycle: number | null;
   direction: LeadDirection | null;
   id: Generated<string>;
   interaction_type: InteractionType;
@@ -809,6 +819,16 @@ export interface LeadLegacyImport {
   snapshot_at: Generated<Timestamp>;
 }
 
+export interface LeadLegacyQuotes {
+  copied_at: Generated<Timestamp>;
+  latest_quote_cents: number | null;
+  latest_quote_note: string | null;
+  lead_id: string;
+  quotation_breakdown: string | null;
+  quotation_sent_at: Timestamp | null;
+  quote_valid_days: number | null;
+}
+
 export interface Leads {
   action_detail: string | null;
   assigned_consultant_id: string | null;
@@ -817,10 +837,12 @@ export interface Leads {
   contact_channel: LeadContactChannel;
   created_at: Generated<Timestamp>;
   customer_id: string;
+  cycle: Generated<number>;
   development: string | null;
   dismissed_recommendations: Generated<string[]>;
   engagement_quality: LeadEngagementQuality | null;
   engagement_quality_score: Generated<number | null>;
+  estimated_value_cents: number | null;
   first_initiated_at: Timestamp | null;
   funnel_stage: Generated<LeadFunnelStage>;
   historical_summary: string | null;
@@ -837,6 +859,8 @@ export interface Leads {
   latest_quote_note: string | null;
   lead_ref: string;
   lead_status: LeadStatus;
+  merged_at: Timestamp | null;
+  merged_into_lead_id: string | null;
   mobile: string | null;
   move_in_date: Timestamp | null;
   name: string;
@@ -862,9 +886,12 @@ export interface LeadStageEvents {
   changed_by: string | null;
   counts_as_appointment_conversion: Generated<boolean>;
   created_at: Generated<Timestamp>;
+  cycle: number | null;
   from_stage: LeadFunnelStage | null;
   id: Generated<string>;
+  kind: Generated<string>;
   lead_id: string;
+  note: string | null;
   source: string;
   to_stage: LeadFunnelStage;
 }
@@ -923,7 +950,7 @@ export interface MeshCategories {
   description: string | null;
   double_draw_dynamic_enabled: Generated<boolean>;
   double_draw_margin_step_bps: Generated<number>;
-  double_draw_max_cm: Generated<number | null>;
+  double_draw_max_cm: number | null;
   double_draw_min_surcharge_bps: Generated<number>;
   double_draw_surcharge_bps: Generated<number>;
   double_draw_uplift: Generated<boolean>;
@@ -933,7 +960,7 @@ export interface MeshCategories {
   over_limit_action: Generated<string>;
   position: Generated<number>;
   sale_sgd_cents_per_sqm: number | null;
-  single_draw_max_cm: Generated<number | null>;
+  single_draw_max_cm: number | null;
   updated_at: Generated<Timestamp>;
   vendor_id: string | null;
 }
@@ -1027,6 +1054,69 @@ export interface OrderCompletionPhotos {
   uploaded_by: string | null;
 }
 
+export interface OrderInvoiceAudit {
+  action: string;
+  actor_id: string;
+  after_document: Json | null;
+  before_document: Json | null;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  order_id: string;
+}
+
+export interface OrderInvoiceCommercial {
+  claim_token: string | null;
+  document: Json;
+  invoice_id: string;
+  order_id: string;
+  quotation_id: string;
+  remote_fingerprint: string | null;
+  revision: Generated<number>;
+  state: string;
+  synced_fingerprint: string | null;
+  updated_at: Generated<Timestamp>;
+  updated_by: string;
+}
+
+export interface OrderInvoiceCommercialEvents {
+  action: string;
+  actor_id: string;
+  after_document: Json;
+  before_document: Json | null;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  invoice_id: string;
+  order_id: string;
+}
+
+export interface OrderInvoiceLedger {
+  claim_kind: string | null;
+  claim_token: string | null;
+  customer_id: string | null;
+  document: Json | null;
+  invoice_id: string | null;
+  invoice_number: string | null;
+  invoice_state: Generated<string>;
+  legacy_operations: Generated<Json>;
+  legacy_unresolved: Generated<boolean>;
+  order_id: string;
+  organization_id: string | null;
+  payment_id: string | null;
+  payment_number: string | null;
+  payment_state: Generated<string>;
+  revision: Generated<number>;
+  source_fingerprint: string | null;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
+  verified_fingerprint: string | null;
+}
+
+export interface OrderInvoiceRecoveryPermits {
+  actor_id: string;
+  order_id: string;
+  transaction_id: Int8;
+}
+
 export interface OrderQuotations {
   created_at: Generated<Timestamp>;
   created_by: string;
@@ -1105,6 +1195,10 @@ export interface Orders {
   curtain_package_tier: string | null;
   curtain_package_type: string | null;
   customer_id: string;
+  declined_at: Timestamp | null;
+  declined_by: string | null;
+  declined_note: string | null;
+  declined_reason: LeadClosureReason | null;
   delivery_vendor_id: string | null;
   deposit_cents: Generated<number>;
   development: string | null;
@@ -1117,6 +1211,7 @@ export interface Orders {
   goods_overseas_tracking_number: string | null;
   id: Generated<string>;
   is_draft: Generated<boolean>;
+  lead_cycle: number | null;
   lead_id: string | null;
   move_in_date: Timestamp | null;
   order_reference: string | null;
@@ -1129,6 +1224,8 @@ export interface Orders {
   seq_num: number;
   seq_year: number;
   site_address: string | null;
+  stage: Generated<string>;
+  submission_key: string | null;
   track_local_delivery_number: string | null;
   track_overseas_tracking_number: string | null;
   unit_type: string | null;
@@ -1220,6 +1317,7 @@ export interface PricingAssumptions {
   min_margin_bps: number;
   min_margin_carousell_bps: number;
   other_cost_bps: number;
+  quote_valid_days_default: Generated<number>;
   sea_freight_rmb_cents_per_m3: number;
   singleton: Generated<boolean>;
   style_multiplier: number;
@@ -1292,11 +1390,13 @@ export interface Promotions {
 export interface RealtimeMessages {
   binary_payload: Buffer | null;
   event: string | null;
+  expires_at: Timestamp | null;
   extension: string;
   id: Generated<string>;
   inserted_at: Generated<Timestamp>;
   payload: Json | null;
   private: Generated<boolean | null>;
+  skip_broadcast: Generated<boolean>;
   topic: string;
   updated_at: Generated<Timestamp>;
 }
@@ -1371,6 +1471,22 @@ export interface RoomTypeLabels {
   updated_at: Generated<Timestamp>;
 }
 
+export interface StorageBucketLifecycleStates {
+  bucket_id: string;
+  claim_id: string | null;
+  claim_until: Timestamp | null;
+  continuation: Json | null;
+  failure_count: Generated<number>;
+  generation: string | null;
+  last_completed_at: Timestamp | null;
+  last_error: Json | null;
+  last_result: Json | null;
+  last_started_at: Timestamp | null;
+  last_success_at: Timestamp | null;
+  next_run_at: Timestamp | null;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface StorageBuckets {
   allowed_mime_types: string[] | null;
   avif_autodetection: Generated<boolean | null>;
@@ -1406,6 +1522,32 @@ export interface StorageBucketsVectors {
   id: string;
   type: Generated<StorageBuckettype>;
   updated_at: Generated<Timestamp>;
+}
+
+export interface StorageCleanupJobs {
+  attempts: Generated<number>;
+  bucket: string;
+  claimed_by: string | null;
+  completed_at: Timestamp | null;
+  context: string;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  last_error: string | null;
+  lease_expires_at: Timestamp | null;
+  max_attempts: Generated<number>;
+  next_attempt_at: Generated<Timestamp>;
+  order_id: string | null;
+  status: Generated<StorageCleanupJobStatus>;
+  storage_path: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface StorageLifecycleAbandonedArtifacts {
+  attempted_at: Generated<Timestamp>;
+  bucket_id: string;
+  key: string;
+  name: string;
+  version: string | null;
 }
 
 export interface StorageMigrations {
@@ -1677,6 +1819,7 @@ export interface DB {
   lead_import_baselines: LeadImportBaselines;
   lead_interactions: LeadInteractions;
   lead_legacy_import: LeadLegacyImport;
+  lead_legacy_quotes: LeadLegacyQuotes;
   lead_stage_events: LeadStageEvents;
   leads: Leads;
   manufacture_allowances: ManufactureAllowances;
@@ -1690,6 +1833,11 @@ export interface DB {
   mesh_systems: MeshSystems;
   migration_20260902_advanced_draft_orders: Migration20260902AdvancedDraftOrders;
   order_completion_photos: OrderCompletionPhotos;
+  order_invoice_audit: OrderInvoiceAudit;
+  order_invoice_commercial: OrderInvoiceCommercial;
+  order_invoice_commercial_events: OrderInvoiceCommercialEvents;
+  order_invoice_ledger: OrderInvoiceLedger;
+  order_invoice_recovery_permits: OrderInvoiceRecoveryPermits;
   order_quotation_versions: OrderQuotationVersions;
   order_quotations: OrderQuotations;
   order_shipment_events: OrderShipmentEvents;
@@ -1714,9 +1862,12 @@ export interface DB {
   room_photos: RoomPhotos;
   room_type_labels: RoomTypeLabels;
   rooms: Rooms;
+  storage_cleanup_jobs: StorageCleanupJobs;
+  "storage.bucket_lifecycle_states": StorageBucketLifecycleStates;
   "storage.buckets": StorageBuckets;
   "storage.buckets_analytics": StorageBucketsAnalytics;
   "storage.buckets_vectors": StorageBucketsVectors;
+  "storage.lifecycle_abandoned_artifacts": StorageLifecycleAbandonedArtifacts;
   "storage.migrations": StorageMigrations;
   "storage.objects": StorageObjects;
   "storage.s3_multipart_uploads": StorageS3MultipartUploads;

@@ -85,7 +85,7 @@ export function BatchField({ leadId, field, variant, consultants = [], compact =
     control = <input {...shared} type="text" className={controlClass}/>;
   } else if (DATE_FIELDS.has(field)) {
     control = <input {...shared} type="date" className={controlClass}/>;
-  } else if (field === "latest_quote_sgd") {
+  } else if (field === "estimated_value_sgd") {
     control = <input {...shared} type="number" min="0" max="1000000" step="0.01" className={controlClass}/>;
   } else if (TEXTAREA.has(field)) {
     control = <textarea {...shared} rows={compact ? 3 : 4} className={`${controlClass} whitespace-pre-wrap`}/>;

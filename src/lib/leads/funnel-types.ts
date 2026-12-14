@@ -20,5 +20,14 @@ export const INTERACTION_TYPES = ["Customer Message", "Reply", "Follow-Up", "App
 export type ActionRequired = "Reply Required" | "Follow-Up" | "Awaiting Customer" | "Resolve Appointment Barrier" | "Book Appointment" | "Confirm / Attend Appointment" | "Send Quotation" | "Push for Deposit" | "Push for Decision" | "Resolve Closing Barrier" | "Nurture Lead" | "Activate Lead" | "Qualify Lead" | "Closed" | "Won";
 export type DueStatus = "Overdue" | "Due Today" | "Upcoming" | "No Date" | "Closed";
 export type BuyingReadiness = "Low" | "Medium" | "High" | null;
-export type FunnelEngineInput = { funnel_stage: FunnelStage; last_outcome: LeadOutcome | null; next_action_date: SgDate | null; unanswered_followups: number; move_in_date: SgDate | null; quotation_sent_at: SgDate | null; quote_valid_days: number; assigned_consultant_id: string | null; owner_id: string | null; };
-export type Recommendation = { code: "customer-confirmed" | "customer-declined" | "appointment-booked" | "quotation-sent" | "quote-aged" | "move-in-near"; message: string; suggestedStage: FunnelStage | null; clearsOutcome: boolean };
+export type FunnelEngineInput = { funnel_stage: FunnelStage; last_outcome: LeadOutcome | null; next_action_date: SgDate | null; unanswered_followups: number; move_in_date: SgDate | null; quotation_sent_at: SgDate | null; quote_valid_days: number; assigned_consultant_id: string | null; owner_id: string | null;
+  // Phase 18 §E/D5 (additive, optional): the earliest effective expiry among
+  // the current enquiry's live sent quotes, the job it belongs to, and the
+  // display id of the quote whose sent date is in quotation_sent_at. Callers
+  // that omit them get exactly the Phase 16 behaviour (parity suite).
+  quote_expires_on?: SgDate | null; quote_expiring_job?: { id: string; display_id: string } | null; quotation_display_id?: string | null; };
+export type Recommendation = { code: "customer-confirmed" | "customer-declined" | "appointment-booked" | "quotation-sent" | "quote-aged" | "quote-expired" | "move-in-near"; message: string; suggestedStage: FunnelStage | null; clearsOutcome: boolean;
+  /** quote-expired only: the job to Extend or Decline. */
+  job?: { id: string; displayId: string } };
+/** Recommendations the consultant cannot dismiss (Phase 18 D5: an expired quote must be extended or declined). */
+export const UNDISMISSABLE_RECOMMENDATIONS: readonly Recommendation["code"][] = ["quote-expired"];

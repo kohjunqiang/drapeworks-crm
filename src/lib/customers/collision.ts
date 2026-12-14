@@ -9,6 +9,7 @@ import type { DB } from "../db/schema";
 import { linkDecision, type LinkDecision } from "./confirm-link";
 import { CustomerIdentityError, identityWriteError, type IdentityCollision } from "./identity";
 import { ASK_ADMIN_TO_MERGE, type CustomerCollisionInfo, type CustomerCollisionRefusal } from "./collision-types";
+import { EntryRefusalError } from "../orders/entry-error";
 
 export { isCustomerCollisionRefusal, type CustomerCollisionInfo, type CustomerCollisionRefusal } from "./collision-types";
 
@@ -66,6 +67,7 @@ export async function collisionError(
  */
 export function identityRefusal(error: unknown): CustomerCollisionRefusal | null {
   if (error instanceof CustomerCollisionError) return error.refusal;
+  if (error instanceof EntryRefusalError) return { refused: true, error: error.message, collision: null, entry: error.offer };
   const mapped = identityWriteError(error);
   if (mapped instanceof CustomerIdentityError) return { refused: true, error: mapped.message, collision: null };
   return null;

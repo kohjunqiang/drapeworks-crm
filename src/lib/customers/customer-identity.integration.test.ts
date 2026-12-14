@@ -195,7 +195,9 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       const closed = await lead(`Brisa Calder ${RUN}`, closedCustomer.id, { status: "Closed – Lost", stage: "Lost" });
       const second = await createLead({ name: "Brisa", mobile: closedDigits, contact_channel: "Other", first_initiated_date: "2026-12-02" });
       if (second.ok) throw new Error("expected refusal");
-      expect(second.error).toBe(`Brisa Calder ${RUN} already has lead ${closed.lead_ref}. Open it and change its stage to continue.`);
+      // Phase 18B (PM S8): a closed lead is reopened, never duplicated.
+      expect(second.error).toBe(`Brisa Calder ${RUN} already has lead ${closed.lead_ref}. Reopen it to start a new enquiry.`);
+      expect(second).toMatchObject({ reopen: { leadId: closed.id, leadRef: closed.lead_ref } });
       const leads = await db.selectFrom("leads").select("id").where("customer_id", "=", closedCustomer.id).execute();
       expect(leads).toHaveLength(1);
     });
@@ -324,7 +326,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       const saved = await quickEditLead({
         id: separateLead.id, expected_updated_at: separateLead.updated_at.toISOString(), owner_id: consultant,
         name: `Kept Separate ${RUN}`, funnel_stage: "Qualify Lead", contact_channel: "Other", source: "", primary_product: "",
-        latest_quote_sgd: "", move_in_date: "", mobile: formatted, development: "Changed Estate",
+        estimated_value_sgd: "", move_in_date: "", mobile: formatted, development: "Changed Estate",
       });
       expect(saved).toMatchObject({ ok: true });
       expect(await identityOf(separate.id)).toMatchObject({ mobile: digits, mobile_key: digits, identity_suppressed: true, merged_into_id: null });
@@ -378,7 +380,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       const saved = await quickEditLead({
         id: myLead.id, expected_updated_at: myLead.updated_at.toISOString(), owner_id: consultant,
         name: `Stale Mirror ${RUN}`, funnel_stage: "Qualify Lead", contact_channel: "Other", source: "", primary_product: "",
-        latest_quote_sgd: "", move_in_date: "", mobile: `+65 ${leadDigits}`, development: "Another Estate",
+        estimated_value_sgd: "", move_in_date: "", mobile: `+65 ${leadDigits}`, development: "Another Estate",
       });
       expect(saved).toMatchObject({ ok: true });
       expect(await identityOf(mine.id)).toMatchObject({ mobile: customerDigits, mobile_key: customerDigits });
@@ -436,6 +438,12 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       const consultantPreview = await previewCustomerMerge({ aId: a.id, bId: b.id });
       expect(consultantPreview.ok).toBe(true);
       as(admin, "admin");
+      // Phase 18B: the two live leads merge into enquiries of one lead, which
+      // cannot hold two scheduled appointments — the preview says so up front.
+      const blocked = await previewCustomerMerge({ aId: a.id, bId: b.id });
+      if (!blocked.ok) throw new Error(blocked.error);
+      expect(blocked.plan.refusal).toBe("Both customers' leads have a scheduled appointment. Cancel or complete one before merging them.");
+      await db.updateTable("appointments").set({ status: "completed" }).where("id", "=", bAppt).execute();
       const preview = await previewCustomerMerge({ aId: a.id, bId: b.id });
       if (!preview.ok) throw new Error(preview.error);
       expect(preview.plan.refusal).toBeNull();
@@ -502,7 +510,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error("expected refusal");
       expect(result.error).toBe(
-        `Cannot merge: Hesper Quill ${RUN} is linked to Zoho contact zc-alpha-${RUN}, but jobs reference Zoho contact zc-beta-${RUN}. Every job must use the surviving customer's Zoho contact.`,
+        `Cannot merge: Hesper Quill ${RUN} is linked to Zoho contact zc-alpha-${RUN}, but quotes or orders reference Zoho contact zc-beta-${RUN}. Every quote and order must use the surviving customer's Zoho contact.`,
       );
       const merges = await db.selectFrom("customer_merges").select("id").where("merged_id", "in", [zora.id, bram.id]).execute();
       expect(merges).toHaveLength(0);
@@ -522,7 +530,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error("expected refusal");
       expect(result.error).toBe(
-        `Cannot merge: Merge Quoted ${RUN} has no Zoho contact, but jobs reference Zoho contact zc-gamma-${RUN}. Every job must use the surviving customer's Zoho contact.`,
+        `Cannot merge: Merge Quoted ${RUN} has no Zoho contact, but quotes or orders reference Zoho contact zc-gamma-${RUN}. Every quote and order must use the surviving customer's Zoho contact.`,
       );
       expect(result.error).not.toContain("(none)");
       const merges = await db.selectFrom("customer_merges").select("id").where("merged_id", "in", [unlinked.id, quoted.id]).execute();
@@ -531,11 +539,10 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
   });
 
   describe("Past customer badge (one bounded query)", () => {
-    it("marks a lead whose customer has a deposited job not linked to that lead", async () => {
+    it("marks a lead with an Order in an earlier enquiry, never for its current one", async () => {
       const c = await customer(`Rowan Elbury ${RUN}`);
       const wonLead = await lead(`Rowan Elbury ${RUN}`, c.id, { status: "Closed – Won", stage: "Won" });
       await order(c.id, wonLead.id, "deposit_received");
-      const newLead = await lead(`Rowan Elbury ${RUN}`, c.id);
       const fresh = await customer(`Sable Imrie ${RUN}`);
       const freshLead = await lead(`Sable Imrie ${RUN}`, fresh.id);
       await order(fresh.id, freshLead.id, "order_recorded");
@@ -543,14 +550,17 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       const unlinkedLead = await lead(`Tamsin Quarry ${RUN}`, unlinked.id);
       await order(unlinked.id, null, "completed");
 
-      const past = await loadPastCustomers(db, [wonLead.id, newLead.id, freshLead.id, unlinkedLead.id]);
-      // The deposited job belongs to wonLead itself, so wonLead is not "past";
-      // the customer's later lead is. A pre-deposit job never counts; a
-      // deposited job with no lead link counts for every lead of the customer.
-      expect([...past.keys()].sort()).toEqual([newLead.id, unlinkedLead.id].sort());
-      // Each badge links to the lead's own customer.
-      expect(past.get(newLead.id)).toBe(c.id);
-      expect(past.get(unlinkedLead.id)).toBe(unlinked.id);
+      // Phase 18 §F: the Order in the lead's current enquiry is not "past".
+      expect(await loadPastCustomers(db, [wonLead.id, freshLead.id, unlinkedLead.id])).toEqual(new Map());
+      // A new enquiry (reopen) leaves the Order in an earlier one.
+      for (const id of [wonLead.id, freshLead.id]) {
+        await sql`update public.leads set cycle = cycle + 1, funnel_stage = 'Qualify Lead', closure_reason = null where id = ${id}::uuid`.execute(db);
+      }
+      const past = await loadPastCustomers(db, [wonLead.id, freshLead.id, unlinkedLead.id]);
+      // A quote in an earlier enquiry never counts; a job with no lead link
+      // belongs to no enquiry and does not count either.
+      expect([...past.keys()]).toEqual([wonLead.id]);
+      expect(past.get(wonLead.id)).toBe(c.id);
       expect(await loadPastCustomers(db, [])).toEqual(new Map());
     });
   });

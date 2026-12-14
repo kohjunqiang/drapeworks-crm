@@ -47,6 +47,14 @@ async function main() {
     if (apply) await client.query("set local lock_timeout = '5s'");
     if (apply) await client.query("lock table leads in share row exclusive mode");
     const existing: RecordData[] = (await client.query("select * from leads")).rows;
+    // Phase 18B: once a non-draft current-cycle job exists, the job owns the
+    // lead stage — the same input set the derive/guard uses, declined jobs
+    // included. The workbook may still sync independent lead fields, but its
+    // funnel_stage value for those rows is ignored and reported.
+    const jobOwnedStageRows: number[] = [];
+    const jobOwnedStages = new Set<string>((await client.query(
+      "select distinct o.lead_id from orders o join leads l on l.id=o.lead_id where o.lead_cycle=l.cycle and not o.is_draft",
+    )).rows.map(r => r.lead_id));
     const baselineIds = new Set((await client.query("select lead_id from lead_import_baselines")).rows.map(r=>r.lead_id));
     const profiles: RecordData[] = (await client.query("select id, full_name, is_presales_owner from profiles where is_active")).rows;
     const presales = profiles.find(p => p.is_presales_owner)?.id;
@@ -81,7 +89,7 @@ async function main() {
       if (!current && !name) { issues.push(`Row ${n}: new lead without name`); return; }
       const patch: RecordData = { funnel_stage: stage };
       if (name) patch.name = name;
-      const direct = { mobile: 25, development: 24, interaction_summary: 13, historical_summary: 35, action_detail: 10, quotation_breakdown: 31, telegram_chat_id: 34 };
+      const direct = { mobile: 25, development: 24, interaction_summary: 13, historical_summary: 35, action_detail: 10, telegram_chat_id: 34 };
       for (const [field, col] of Object.entries(direct)) if (text(r.getCell(col))) patch[field] = text(r.getCell(col));
       if (current?.historical_summary && patch.historical_summary && !current.historical_summary.includes(patch.historical_summary)) patch.historical_summary = current.historical_summary + "\n" + patch.historical_summary;
       else if (current?.historical_summary && patch.historical_summary) patch.historical_summary = current.historical_summary;
@@ -95,13 +103,16 @@ async function main() {
       const keys = enumValue(r, 16, ["Yes", "No"]);
       if (keys) patch.keys_collected = keys === "Yes";
       for (const [field, col, timestamp] of [
-        ["first_initiated_at",4,true], ["last_contact_at",5,true], ["next_action_date",11,false], ["move_in_date",17,false], ["last_customer_response_at",19,true], ["quotation_sent_at",29,true],
+        ["first_initiated_at",4,true], ["last_contact_at",5,true], ["next_action_date",11,false], ["move_in_date",17,false], ["last_customer_response_at",19,true],
       ] as const) { const value = date(r.getCell(col), timestamp); if (value) patch[field] = value; }
       const quoteValue = r.getCell(14).value;
       const quote = quoteValue && typeof quoteValue === "object" && "result" in quoteValue ? quoteValue.result : quoteValue;
+      // Phase 18 §E: the workbook's quote column is the lead's estimate; real
+      // quotes live on jobs, and the quotation breakdown / sent date columns
+      // (31, 29) are no longer synced onto the lead.
       if (quote !== null && quote !== "") {
         if (typeof quote !== "number" || quote < 0) throw new Error(`Row ${n}: invalid quote`);
-        patch.latest_quote_cents = Math.round(quote * 100);
+        patch.estimated_value_cents = Math.round(quote * 100);
       }
       const consultant = text(r.getCell(26));
       if (consultant) {
@@ -117,6 +128,10 @@ async function main() {
         patch.contact_channel ??= ref.startsWith("TG") ? "Telegram" : ref.startsWith("WA") ? "WhatsApp" : "Other";
       }
       if (["Lost", "Not Qualified"].includes(stage) && !patch.closure_reason && !current?.closure_reason && (!current || current.funnel_stage !== stage)) patch.closure_reason = "Other";
+      if (current && jobOwnedStages.has(current.id) && patch.funnel_stage !== current.funnel_stage) {
+        delete patch.funnel_stage;
+        jobOwnedStageRows.push(n);
+      }
       const attempts = r.getCell(33).value;
       if (attempts !== null && (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 0)) throw new Error(`Row ${n}: invalid follow-up count`);
       if (typeof attempts === "number") patch.unanswered_followups = attempts;
@@ -166,7 +181,7 @@ async function main() {
     const changes: Record<string, number> = {};
     const same = (a: unknown, b: unknown) => a instanceof Date ? (typeof b === "string" && b.length === 10 ? a.toISOString().slice(0, 10) === b : a.toISOString() === b) : a === b;
     for (const plan of plans) for (const [key,value] of Object.entries(plan.patch)) if (!same(plan.current?.[key], value)) changes[key] = (changes[key] ?? 0) + 1;
-    console.log(JSON.stringify({ mode: apply ? "APPLY" : "DRY RUN", digest, workbookLeads: plans.length, matched: plans.filter(p=>p.current).length, new: plans.filter(p=>!p.current).length, customersToResolve: plans.filter(p=>p.resolveCustomer).length, skippedNonLeadRows:skipped, issues, fieldsChanged:changes, appointmentRows: plans.filter(p=>p.appointment).map(p=>p.row), followupConflicts: plans.filter(p=>p.current && p.followups !== null && p.current.unanswered_followups !== p.followups).map(p=>p.row), unmatchedExisting: existing.filter(l=>!l.is_archived && !plans.some(p=>p.current?.id===l.id)).length }, null, 2));
+    console.log(JSON.stringify({ mode: apply ? "APPLY" : "DRY RUN", digest, workbookLeads: plans.length, matched: plans.filter(p=>p.current).length, new: plans.filter(p=>!p.current).length, customersToResolve: plans.filter(p=>p.resolveCustomer).length, skippedNonLeadRows:skipped, issues, fieldsChanged:changes, appointmentRows: plans.filter(p=>p.appointment).map(p=>p.row), followupConflicts: plans.filter(p=>p.current && p.followups !== null && p.current.unanswered_followups !== p.followups).map(p=>p.row), jobOwnedStageRows, unmatchedExisting: existing.filter(l=>!l.is_archived && !plans.some(p=>p.current?.id===l.id)).length }, null, 2));
     if (issues.length) throw new Error("Sync blocked by validation issues; no changes made");
     if (!apply) { await client.query("rollback"); return; }
     let inserted = 0, updated = 0, unchanged = 0;
@@ -210,7 +225,7 @@ async function main() {
       };
       const columns = Object.keys(update);
       await client.query(`update leads set ${columns.map((c,i)=>'"'+c+'"=$'+(i+1)).join(",")} where id=$${columns.length+1}`, [...Object.values(update), id]);
-      if (!current || current.funnel_stage !== patch.funnel_stage) await client.query("insert into lead_stage_events (lead_id,from_stage,to_stage,changed_at,source) values ($1,$2,$3,now(),'system')",[id,current?.funnel_stage ?? null,patch.funnel_stage]);
+      if (patch.funnel_stage && (!current || current.funnel_stage !== patch.funnel_stage)) await client.query("insert into lead_stage_events (lead_id,from_stage,to_stage,changed_at,source) values ($1,$2,$3,now(),'system')",[id,current?.funnel_stage ?? null,patch.funnel_stage]);
       verified.push({id:id!,patch});
     }
     for (const {id,patch} of verified) {

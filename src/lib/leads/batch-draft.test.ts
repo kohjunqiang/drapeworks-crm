@@ -25,12 +25,10 @@ const snapshot = (over: Partial<LeadBatchSnapshot> = {}): LeadBatchSnapshot => (
   primary_product: "Both",
   keys_collected: true,
   interaction_summary: "Summary",
-  quotation_breakdown: null,
   historical_summary: null,
-  latest_quote_note: null,
   renovation_buying_stage: "Pre-Keys",
   engagement_quality: "High",
-  latest_quote_cents: 145025,
+  estimated_value_cents: 145025,
   assigned_consultant_id: "00000000-0000-4000-8000-0000000000aa",
   owner_id: "00000000-0000-4000-8000-0000000000bb",
   ...over,
@@ -57,7 +55,7 @@ describe("valuesFromSnapshot", () => {
       interaction_summary: "Summary",
       renovation_buying_stage: "Pre-Keys",
       engagement_quality: "High",
-      latest_quote_sgd: "1450.25",
+      estimated_value_sgd: "1450.25",
     });
   });
 

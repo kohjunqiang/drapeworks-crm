@@ -19,6 +19,10 @@ import { RoomSummaryCard } from "@/components/orders/room-summary-card";
 import { MeshRoomSummaryCard } from "@/components/orders/mesh-room-summary-card";
 import { StatusBadge } from "@/components/orders/status-badge";
 import { StatusTimeline } from "@/components/orders/status-timeline";
+import { DeclineQuoteDialog } from "@/components/orders/decline-quote-dialog";
+import { DeclinedQuoteBanner } from "@/components/orders/declined-quote-banner";
+import { orderVisibleTo } from "@/lib/orders/visibility";
+import { loadInvoiceFlags, orderWorkspacePanels } from "@/lib/orders/extend";
 import {
   STATUS_FLOW,
   STATUS_LABELS,
@@ -40,6 +44,7 @@ import {
   orderDayCounterLabel,
 } from "@/lib/orders/day-counter";
 import { todayInSingapore } from "@/lib/leads/sg-date";
+import { isClosedLeadStage } from "@/lib/leads/priority";
 import { formatSGD } from "@/lib/money";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
 import { buildMeshAreaBreakdown } from "@/lib/orders/mesh-area-breakdown";
@@ -69,10 +74,14 @@ type Params = { orderId: string };
 
 export default async function OrderDetailPage({
   params,
+  searchParams,
 }: {
   params: Promise<Params>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { orderId } = await params;
+  // Phase 18 D5 / UI 12: Extend links here with ?focus=expiry.
+  const focusExpiry = (await searchParams)?.focus === "expiry";
   const session = await requireSession();
 
   const order = await db
@@ -97,6 +106,13 @@ export default async function OrderDetailPage({
       "orders.balance_cents as balance_cents",
       "orders.general_notes as general_notes",
       "orders.created_at as created_at",
+      "orders.stage as stage",
+      "orders.lead_id as lead_id",
+      "orders.lead_cycle as lead_cycle",
+      "orders.declined_at as declined_at",
+      "orders.declined_by as declined_by",
+      "orders.declined_reason as declined_reason",
+      "orders.declined_note as declined_note",
       "customers.id as customer_id",
       "customers.name as customer_name",
       "customers.mobile as customer_mobile",
@@ -108,9 +124,43 @@ export default async function OrderDetailPage({
     .executeTakeFirst();
 
   if (!order) notFound();
+  // Phase 18: ops see Orders only — a quote or declined job is not found.
+  if (!orderVisibleTo(session, order)) notFound();
+  const declined = order.declined_at !== null;
+  const isAdmin = session.profile.role === "admin";
+  const ownsJob = session.profile.role === "consultant" && order.consultant_id === session.user.id;
+  const canDecline = !order.is_draft && order.stage === "quote" && (isAdmin || ownsJob);
+  const declinedDetails = declined
+    ? await (async () => {
+        const [by, lead] = await Promise.all([
+          order.declined_by
+            ? db.selectFrom("profiles").select("full_name").where("id", "=", order.declined_by).executeTakeFirst()
+            : Promise.resolve(undefined),
+          order.lead_id
+            ? db.selectFrom("leads").select(["cycle", "funnel_stage"]).where("id", "=", order.lead_id).executeTakeFirst()
+            : Promise.resolve(undefined),
+        ]);
+        return {
+          byName: by?.full_name ?? null,
+          earlierEnquiry: Boolean(lead && order.lead_cycle !== null && lead.cycle !== null && order.lead_cycle < lead.cycle),
+          leadClosed: lead ? isClosedLeadStage(lead.funnel_stage) : false,
+        };
+      })()
+    : null;
 
   const invoiceStage = !order.is_draft && await usesInvoiceWorkspace(order.id);
-  const currentQuotation = invoiceStage ? undefined : await db
+  // X1: the Extend deep link also shows the quotation workspace (expiry edit)
+  // on a sent quote that is already in the invoice stage.
+  const panels = orderWorkspacePanels({
+    isDraft: order.is_draft,
+    invoiceStage,
+    focusExpiry,
+    role: session.profile.role,
+    userId: session.user.id,
+    job: order,
+    flags: invoiceStage && focusExpiry ? (await loadInvoiceFlags(db, [order.id])).get(order.id) : null,
+  });
+  const currentQuotation = !panels.quotation ? undefined : await db
     .selectFrom("order_quotations")
     .selectAll()
     .where("order_id", "=", order.id)
@@ -118,7 +168,7 @@ export default async function OrderDetailPage({
     .executeTakeFirst();
 
   const [quotationHistory, quotationVersions, zohoCustomerLink] = await Promise.all([
-    invoiceStage ? Promise.resolve([]) : db.selectFrom("order_quotations").select(["id", "revision", "zoho_estimate_number", "sent_at", "superseded_at", "quoted_total_cents", "pdf_storage_path"]).where("order_id", "=", order.id).where("superseded_at", "is not", null).orderBy("revision", "desc").execute(),
+    !panels.quotation ? Promise.resolve([]) : db.selectFrom("order_quotations").select(["id", "revision", "zoho_estimate_number", "sent_at", "superseded_at", "quoted_total_cents", "pdf_storage_path"]).where("order_id", "=", order.id).where("superseded_at", "is not", null).orderBy("revision", "desc").execute(),
     currentQuotation
       ? db.selectFrom("order_quotation_versions").select(["id", "version", "quoted_total_cents", "pdf_storage_path", "created_at"]).where("quotation_id", "=", currentQuotation.id).orderBy("version", "desc").execute()
       : Promise.resolve([]),
@@ -298,7 +348,7 @@ export default async function OrderDetailPage({
               {order.customer_name}
             </h1>
             <div>
-              <StatusBadge status={order.current_status} />
+              <StatusBadge status={order.current_status} declined={declined} notSubmitted={order.is_draft} />
               {statusCounter && (
                 <div className="mt-1 text-xs text-slate-600">
                   {statusCounter}
@@ -333,6 +383,7 @@ export default async function OrderDetailPage({
         {(() => {
           const canEdit =
             !locked &&
+            !declined &&
             (session.profile.role === "admin" ||
               order.consultant_id === session.user.id);
           const currentIdx = statusIndex(order.current_status);
@@ -369,10 +420,12 @@ export default async function OrderDetailPage({
 
           // A locked order still renders the row, so a consultant who can no
           // longer edit is told why rather than shown an empty header.
-          if (!canEdit && !isAdvancer && !locked) return null;
+          if (!canEdit && !isAdvancer && !locked && !canDecline) return null;
 
           return (
-            <div className="flex flex-wrap items-center gap-2">
+            // N1: the header actions rise to 44px on phones together, so
+            // Decline quote is not the one undersized target in the row.
+            <div className="flex flex-wrap items-center gap-2 [&>a]:inline-flex [&>a]:min-h-11 [&>a]:items-center [&>button]:min-h-11 sm:[&>a]:min-h-0 sm:[&>button]:min-h-0">
               {canEdit && (
                 <Link
                   href={`/orders/${order.id}/edit`}
@@ -436,6 +489,12 @@ export default async function OrderDetailPage({
                   depositCents={order.deposit_cents}
                 />
               )}
+              {canDecline && (
+                <DeclineQuoteDialog
+                  quotes={[{ id: order.id, displayId: order.display_id }]}
+                  variant="header"
+                />
+              )}
               {session.profile.role === "admin" && (
                 <DeleteOrderDialog
                   orderId={order.id}
@@ -451,13 +510,28 @@ export default async function OrderDetailPage({
         })()}
       </div>
 
+      {declined && order.declined_at && (
+        <DeclinedQuoteBanner
+          orderId={order.id}
+          displayId={order.display_id}
+          declinedAt={new Date(order.declined_at).toISOString()}
+          declinedByName={declinedDetails?.byName ?? null}
+          reason={order.declined_reason}
+          note={order.declined_note}
+          canUndecline={isAdmin}
+          earlierEnquiry={declinedDetails?.earlierEnquiry ?? false}
+          leadClosed={declinedDetails?.leadClosed ?? false}
+        />
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:gap-6">
         <div className="lg:col-span-2 space-y-4 order-1">
 
-          {!order.is_draft && (invoiceStage ? <OrderInvoiceWorkspace orderId={order.id} /> :
+          {panels.quotation && (
             <QuotationWorkspace
               key={`${currentQuotation ? `${currentQuotation.id}:${new Date(currentQuotation.updated_at).toISOString()}` : "new"}:${order.current_status}`}
               orderId={order.id}
+              focusExpiry={panels.focusExpiry}
               displayId={order.order_reference || order.display_id}
               customerName={order.customer_name}
               productLine={order.product_line}
@@ -507,14 +581,16 @@ export default async function OrderDetailPage({
               quotationStageComplete={
                 statusIndex(order.current_status) > statusIndex("quotation_sent")
               }
-              canManage={(order.current_status === "order_recorded" || order.current_status === "quotation_sent") && (session.profile.role === "admin" || (session.profile.role === "consultant" && order.consultant_id === session.user.id))}
+              canManage={!declined && (order.current_status === "order_recorded" || order.current_status === "quotation_sent") && (session.profile.role === "admin" || (session.profile.role === "consultant" && order.consultant_id === session.user.id))}
               currentOrderStatus={order.current_status}
-              canConfirmDeposit={isAdvancer && !order.is_draft && order.current_status === "quotation_sent"}
-              canReviewZoho={(order.current_status === "order_recorded" || order.current_status === "quotation_sent") && !currentQuotation?.zoho_invoice_id && (session.profile.role === "admin" || (session.profile.role === "consultant" && order.consultant_id === session.user.id))}
-              canRepairDeposit={order.current_status === "deposit_received" && (session.profile.role === "admin" || session.profile.role === "ops")}
+              // The invoice workspace below owns deposit recording when both show.
+              canConfirmDeposit={!panels.invoice && isAdmin && !declined && !order.is_draft && order.current_status === "quotation_sent"}
+              canReviewZoho={!declined && (order.current_status === "order_recorded" || order.current_status === "quotation_sent") && !currentQuotation?.zoho_invoice_id && (session.profile.role === "admin" || (session.profile.role === "consultant" && order.consultant_id === session.user.id))}
+              canRepairDeposit={!panels.invoice && order.current_status === "deposit_received" && (session.profile.role === "admin" || session.profile.role === "ops")}
               configured={await isZohoBooksConfigured()}
             />
           )}
+          {panels.invoice && <OrderInvoiceWorkspace orderId={order.id} />}
           {statusIndex(order.current_status) >= statusIndex("sent_to_vendor") && (
             <DeliveryNumbersCard
               orderId={order.id}

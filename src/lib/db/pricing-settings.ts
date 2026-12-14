@@ -32,6 +32,7 @@ export async function loadAssumptions(): Promise<AssumptionsRow | null> {
     min_margin_bps: r.min_margin_bps,
     min_margin_carousell_bps: r.min_margin_carousell_bps,
     track_cost_rmb_cents_per_m: r.track_cost_rmb_cents_per_m,
+    quote_valid_days_default: r.quote_valid_days_default,
   };
 }
 

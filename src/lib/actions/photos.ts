@@ -10,6 +10,7 @@ import { z } from "zod";
 import { requireRole } from "@/lib/auth/require-role";
 import type { SessionData } from "@/lib/auth/get-session";
 import { db } from "@/lib/db/kysely";
+import { orderVisibleTo } from "@/lib/orders/visibility";
 import { userMessage } from "@/lib/errors";
 import { adminClient } from "@/lib/supabase/admin";
 
@@ -36,10 +37,11 @@ async function assertCanAddRoomPhoto(
   const row = await db
     .selectFrom("rooms")
     .innerJoin("orders", "orders.id", "rooms.order_id")
-    .select(["rooms.order_id as order_id", "orders.consultant_id as consultant_id"])
+    .select(["rooms.order_id as order_id", "orders.consultant_id as consultant_id", "orders.stage as stage"])
     .where("rooms.id", "=", roomId)
     .executeTakeFirst();
-  if (!row) throw new Error("Room not found");
+  // Ops never see a quote or declined job (Phase 18): as if absent.
+  if (!row || !orderVisibleTo(session, row)) throw new Error("Room not found");
 
   const isOwner = row.consultant_id === session.user.id;
   const isAdmin = session.profile.role === "admin";

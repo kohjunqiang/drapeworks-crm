@@ -9,8 +9,7 @@ import { requireRole, requireSession } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
 import type { DB, Json, OrderQuotations } from "@/lib/db/schema";
 import { sql, type Selectable, type Transaction } from "kysely";
-import { leadMilestoneForOrderStatus } from "@/lib/status-flow";
-import { resolveLeadForOrderSync } from "@/lib/actions/order-customer";
+import { assertOrderVisible, DECLINED_QUOTE_MESSAGE } from "@/lib/orders/visibility";
 import { adminClient } from "@/lib/supabase/admin";
 import {
   confirmZohoCustomerSchema,
@@ -38,7 +37,7 @@ import {
 import { estimateSnapshotHash, quotationContentHash, zohoAdoptionFingerprint } from "@/lib/quotations/hash";
 import { hasZohoInvoice, invoiceFinancialDifferences, invoiceFingerprint, invoiceReconciliationIssues, optionalMoneyCents, orderReconciliationFingerprint } from "@/lib/quotations/invoice-reconciliation";
 import type { ZohoEstimate, ZohoInvoice } from "@/lib/zoho/books";
-import { assertEstimateEditable, assertQuotationStage, crmKeyConflicts, hasZohoDrift, QUOTATION_INVOICED_MESSAGE, quotationBreakdown } from "@/lib/quotations/lifecycle";
+import { assertEstimateEditable, assertQuotationStage, crmKeyConflicts, hasZohoDrift, QUOTATION_INVOICED_MESSAGE } from "@/lib/quotations/lifecycle";
 import { adoptedTotalMatches, isValidZohoDate, zohoAdoptionIssues, zohoLineForDisplay, zohoRemoteTotalCents, zohoValidatedLines } from "@/lib/quotations/zoho-adoption";
 import { retryZohoSalutation, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { assertCustomerRelinkSafe, writeCustomerZohoLink } from "@/lib/zoho/customer-link";
@@ -57,15 +56,20 @@ async function authorizedOrder(orderId: string, write: boolean) {
     .leftJoin("profiles", "profiles.id", "orders.consultant_id")
     .select([
       "orders.id", "orders.display_id", "orders.order_reference", "orders.current_status", "orders.consultant_id", "orders.site_address", "orders.price_quoted_cents", "orders.deposit_cents",
+      "orders.stage", "orders.declined_at",
       "customers.id as customer_id", "customers.name as customer_name", "customers.salutation as customer_salutation", "customers.email as customer_email", "customers.mobile as customer_mobile",
       "profiles.full_name as consultant_name",
     ])
     .where("orders.id", "=", orderId).executeTakeFirst();
   if (!order) throw new UserFacingError("Order not found");
+  // Phase 18: ops read only Orders; a quote or declined job is not found.
+  assertOrderVisible(session, order);
   const isOwner = session.profile.role === "consultant" && order.consultant_id === session.user.id;
   const canWrite = session.profile.role === "admin" || isOwner;
   const canRead = canWrite || session.profile.role === "ops";
   if ((write && !canWrite) || (!write && !canRead)) throw new UserFacingError("Forbidden");
+  // A declined quote refuses quotation edits and Zoho sync until un-declined.
+  if (write && order.declined_at) throw new UserFacingError(DECLINED_QUOTE_MESSAGE);
   return { session, order };
 }
 
@@ -772,12 +776,12 @@ export async function recoverStaleQuotationClaim(quotationId: string) {
 }
 
 // Keeps the order list and the lead funnel on the latest quoted total.
+// Phase 18 §E: order_quotations is the only quote store, so the lead's quote
+// fields are no longer written here.
 async function applyQuotedPrice(trx: Transaction<DB>, input: { orderId: string; totalCents: number; lines: QuotationLineInput[] }) {
   const now = new Date();
-  const order = await trx.selectFrom("orders").select(["lead_id", "appointment_id"]).where("id", "=", input.orderId).forUpdate().executeTakeFirstOrThrow();
+  await trx.selectFrom("orders").select("id").where("id", "=", input.orderId).forUpdate().executeTakeFirstOrThrow();
   await trx.updateTable("orders").set({ price_quoted_cents: input.totalCents, updated_at: now }).where("id", "=", input.orderId).execute();
-  const lead = await resolveLeadForOrderSync(trx, { lead_id: order.lead_id, appointment_id: order.appointment_id });
-  if (lead) await trx.updateTable("leads").set({ latest_quote_cents: input.totalCents, quotation_breakdown: quotationBreakdown(input.lines), updated_at: now }).where("id", "=", lead.id).execute();
 }
 
 export async function confirmQuotationSent(input: unknown) {
@@ -801,7 +805,8 @@ export async function confirmQuotationSent(input: unknown) {
   const sendClaimToken = randomUUID();
   await db.transaction().execute(async (trx) => {
     await assertZohoConnectionWritable(trx);
-    const locked = await trx.selectFrom("orders").select(["current_status", "lead_id", "appointment_id"]).where("id", "=", row.order_id).forUpdate().executeTakeFirstOrThrow();
+    const locked = await trx.selectFrom("orders").select(["current_status", "declined_at"]).where("id", "=", row.order_id).forUpdate().executeTakeFirstOrThrow();
+      if (locked.declined_at) throw new UserFacingError(DECLINED_QUOTE_MESSAGE);
     if (!orderStatusAllowsSend(locked.current_status)) throw new UserFacingError(resend ? alreadySentMessage : "This order is no longer at the quotation stage");
     const claimed = await trx.updateTable("order_quotations").set({ status: "sending", sync_error: null, sync_claim_token: sendClaimToken, sync_claimed_at: new Date() })
       .where("id", "=", row.id)
@@ -815,7 +820,8 @@ export async function confirmQuotationSent(input: unknown) {
     else if (remote.status !== "sent") throw new UserFacingError(`Zoho quotation is already ${remote.status}`);
     const afterSend = await getZohoEstimate(row.zoho_estimate_id);
     await db.transaction().execute(async (trx) => {
-      const locked = await trx.selectFrom("orders").select(["current_status", "lead_id", "appointment_id"]).where("id", "=", row.order_id).forUpdate().executeTakeFirstOrThrow();
+      const locked = await trx.selectFrom("orders").select(["current_status", "declined_at"]).where("id", "=", row.order_id).forUpdate().executeTakeFirstOrThrow();
+      if (locked.declined_at) throw new UserFacingError(DECLINED_QUOTE_MESSAGE);
       if (!orderStatusAllowsSend(locked.current_status)) throw new UserFacingError(resend ? alreadySentMessage : "This order changed while the quotation was being sent");
     const sentAt = new Date();
       const sentQuote = await trx.updateTable("order_quotations").set({ status: "sent", zoho_status: "sent", sent_at: sentAt, sent_by: session.user.id, sent_channel: parsed.channel, sent_note: parsed.note || null, zoho_last_modified_time: afterSend.last_modified_time ?? null, sync_claim_token: null, sync_claimed_at: null }).where("id", "=", row.id).where("status", "=", "sending").where("sync_claim_token", "=", sendClaimToken).returning("id").executeTakeFirst();
@@ -827,20 +833,8 @@ export async function confirmQuotationSent(input: unknown) {
       await trx.updateTable("orders").set({ price_quoted_cents: row.quoted_total_cents, updated_at: sentAt }).where("id", "=", row.order_id).execute();
     if (locked.current_status === "order_recorded") {
       await trx.insertInto("order_status_events").values({ order_id: row.order_id, status: "quotation_sent", note: `${resend ? "Revised quotation" : "Quotation"} ${row.zoho_estimate_number ?? ""} sent via ${parsed.channel}`.trim(), created_by: session.user.id }).execute();
-      const lead = await resolveLeadForOrderSync(trx, { lead_id: locked.lead_id, appointment_id: locked.appointment_id });
-      if (lead) {
-        const milestone = leadMilestoneForOrderStatus("quotation_sent");
-        if (milestone) {
-          const validityDays = row.expiry_date
-            ? Math.max(1, Math.round((new Date(String(row.expiry_date)).getTime() - new Date(String(row.issue_date)).getTime()) / 86_400_000))
-            : null;
-          const breakdown = quotationBreakdown(linesOf(row));
-          // A quotation without an expiry leaves leads.quote_valid_days at its
-          // existing value so the funnel's quote-aged nudge keeps working.
-          await trx.updateTable("leads").set({ funnel_stage: milestone.stage, last_outcome: milestone.outcome, quotation_sent_at: sentAt, latest_quote_cents: row.quoted_total_cents, quotation_breakdown: breakdown, updated_at: sentAt, ...(validityDays === null ? {} : { quote_valid_days: validityDays }) }).where("id", "=", lead.id).execute();
-          if (lead.funnel_stage !== milestone.stage) await trx.insertInto("lead_stage_events").values({ lead_id: lead.id, from_stage: lead.funnel_stage, to_stage: milestone.stage, changed_at: sentAt, changed_by: session.user.id, source: "system" }).execute();
-        }
-      }
+      // The lead moves to Decision Pending / Quotation Sent through the
+      // database derive trigger on this status event; the app writes no lead.
     }
     });
   } catch (error) {

@@ -58,7 +58,7 @@ function setup(
         forUpdate: () => chain,
       };
       if (table === "orders") {
-        chain.executeTakeFirst = async () => ({ current_status: state.status });
+        chain.executeTakeFirst = async () => ({ current_status: state.status, stage: "order" });
       } else if (table === "order_shipments") {
         chain.execute = async () => rows;
       } else if (table === "fulfilment_arrangements") {
@@ -111,7 +111,7 @@ function setup(
 const statusEvents = (events: { table: string; values: Record<string, unknown> }[]) =>
   events.filter((event) => event.table === "order_status_events");
 
-beforeEach(() => { vi.clearAllMocks(); mocks.role.mockResolvedValue({ user: { id: "operator" } }); });
+beforeEach(() => { vi.clearAllMocks(); mocks.role.mockResolvedValue({ user: { id: "operator" }, profile: { role: "ops" } }); });
 
 it.each(["sent_to_vendor", "sent_logistic", "shipping_sg"])("reconciles %s to Delivered & Checked when the last required shipment arrives", async (status) => {
   const { set, events } = setup(status);

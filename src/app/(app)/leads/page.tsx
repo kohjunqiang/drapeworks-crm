@@ -8,10 +8,13 @@ import { ACTION_FILTERS, ACTIVE_QUEUE_EXCLUDED_STAGES, DUE_FILTERS, selectedFilt
 import { deriveActionRequired, deriveDueStatus } from "@/lib/leads/funnel-engine";
 import { leadFollowUpLabel, loadLastCompletedAppointments } from "@/lib/leads/follow-up";
 import { loadPastCustomers } from "@/lib/customers/past-customer";
+import { leadValueCents, loadCurrentQuotesByLead } from "@/lib/leads/current-quotes";
+import { withLeadValue } from "@/lib/leads/priority";
 import { todayInSingapore, toSgDate, type SgDate } from "@/lib/leads/sg-date";
 import { sql } from "kysely";
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
+import { liveLeadSql } from "@/lib/leads/live-lead";
 import { CONTACT_CHANNELS, FUNNEL_STAGES, LEAD_SOURCES, LEAD_STATUSES, LEAD_DIRECTIONS, LEAD_OUTCOMES, PRIMARY_PRODUCTS } from "@/lib/leads/funnel-types";
 import { LeadBatchProvider } from "@/components/leads/batch-edit-context";
 import { LeadBatchToolbar } from "@/components/leads/batch-edit-toolbar";
@@ -31,7 +34,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const sortDirection = sort === "priority" ? "desc" : sort === "initiated" ? (p.sort === "initiated" && p.order === "asc" ? "asc" : "desc") : p.order === "desc" ? "desc" : "asc";
   const actionFor = (row: { funnel_stage: Parameters<typeof deriveActionRequired>[0]["funnel_stage"]; last_outcome: Parameters<typeof deriveActionRequired>[0]["last_outcome"]; next_action_date_text: string | null }) => deriveActionRequired({ ...row, next_action_date: row.next_action_date_text as SgDate | null }, today);
   const view = p.view === "analytics" ? "analytics" : p.view === "all" ? "all" : "work";
-  const tabClass = (selected: boolean) => `whitespace-nowrap rounded-lg px-2 py-2 text-xs font-medium transition-colors sm:px-4 sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${selected ? "bg-slate-900 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"}`;
+  const tabClass = (selected: boolean) => `inline-flex min-h-11 items-center whitespace-nowrap rounded-lg px-2 py-2 text-xs sm:min-h-0 font-medium transition-colors sm:px-4 sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${selected ? "bg-slate-900 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"}`;
   const tabs = <nav aria-label="Lead workspace views" className="inline-flex min-w-0 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 shadow-sm"><Link aria-current={view === "all" ? "page" : undefined} href="/leads?view=all" className={tabClass(view === "all")}>All Leads</Link><Link aria-current={view === "work" ? "page" : undefined} href="/leads?view=work" className={tabClass(view === "work")}>Active Queue</Link><Link aria-current={view === "analytics" ? "page" : undefined} href="/leads?view=analytics" className={tabClass(view === "analytics")}>Analytics</Link></nav>;
   const toolbar = <div className="mb-6 flex items-center justify-between gap-2 max-[360px]:flex-col max-[360px]:items-stretch sm:gap-3">{tabs}<Link className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-teal-600 px-3 text-sm font-medium text-white shadow-sm transition-colors hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 sm:px-4" href="/leads/new">New Lead</Link></div>;
   const filterOwners = await db.selectFrom("profiles").select(["id", "full_name", "is_active"]).where("role", "in", ["consultant", "admin"]).orderBy("full_name").execute();
@@ -42,7 +45,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     const now = new Date();
     const availableMonthRows = await db.selectFrom("leads")
       .select(sql<string>`to_char(first_initiated_at at time zone 'Asia/Singapore', 'YYYY-MM')`.as("month"))
-      .where("is_archived", "=", false)
+      .where(liveLeadSql())
       .where("first_initiated_at", "is not", null)
       .distinct()
       .orderBy("month", "desc")
@@ -51,7 +54,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     const availableMonths = [...new Set([today.slice(0, 7), ...availableMonthRows.map(row => row.month), ...closureMonths.map(row => row.month)])].sort().reverse();
     let cohortQuery = db.selectFrom("leads")
       .select(["id", "name", "lead_ref", "funnel_stage", "lead_status", "primary_product", "first_initiated_at"])
-      .where("is_archived", "=", false)
+      .where(liveLeadSql())
       .where("first_initiated_at", "is not", null);
     if (!allTime) cohortQuery = cohortQuery.where("first_initiated_at", ">=", window.start).where("first_initiated_at", "<", window.end);
     const cohortLeads = await cohortQuery.execute();
@@ -68,6 +71,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         .$if(cohortIds.length > 0, query => query.where("lead_id", "in", cohortIds))
         .$if(cohortIds.length === 0, query => query.where(sql<boolean>`false`))
         .where("to_stage", "in", ["Attend Appointment", "Won"])
+        // Only real stage moves count: reopened/merged audit rows never do.
+        .where("lead_stage_events.kind", "=", "stage")
         .where("counts_as_appointment_conversion", "=", true)
         .where(eb => eb.or([eb("lead_stage_events.source", "=", "user"), eb("lead_stage_events.changed_by", "is not", null)]))
         .where("changed_at", ">=", APPOINTMENT_TRACKING_STARTED_AT)
@@ -75,15 +80,17 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       db.selectFrom("appointment_events")
         .innerJoin("leads", "leads.id", "appointment_events.lead_id")
         .select(["appointment_events.id", "appointment_events.lead_id", "event_type", "occurred_at", "is_backfilled"])
-        .where("leads.is_archived", "=", false)
+        .where(liveLeadSql())
         .where("occurred_at", ">=", allTime ? APPOINTMENT_TRACKING_STARTED_AT : window.start)
         .$if(!allTime, query => query.where("occurred_at", "<", window.end))
         .execute(),
       db.selectFrom("lead_stage_events")
         .innerJoin("leads", "leads.id", "lead_stage_events.lead_id")
         .select(["lead_stage_events.lead_id", "to_stage", "changed_at"])
-        .where("leads.is_archived", "=", false)
+        .where(liveLeadSql())
         .where("to_stage", "in", ["Attend Appointment", "Won"])
+        // Only real stage moves count: reopened/merged audit rows never do.
+        .where("lead_stage_events.kind", "=", "stage")
         .where("counts_as_appointment_conversion", "=", true)
         .where(eb => eb.or([eb("lead_stage_events.source", "=", "user"), eb("lead_stage_events.changed_by", "is not", null)]))
         .where("changed_at", ">=", allTime ? APPOINTMENT_TRACKING_STARTED_AT : window.start)
@@ -102,8 +109,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   }
   let q = db.selectFrom("leads")
     .leftJoin("profiles as consultant", join => join.onRef("consultant.id", "=", sql<string>`coalesce(leads.assigned_consultant_id, leads.owner_id)`))
-    .select(["leads.id", "leads.created_at", "first_initiated_at", "last_contact_at", "inbound_outbound", "lead_ref", "name", "mobile", "development", "funnel_stage", "lead_status", "last_outcome", "contact_channel", "source", "primary_product", "latest_quote_cents", "renovation_buying_stage", "engagement_quality", "readiness_score", "commercial_value_score", "engagement_quality_score", "priority_score", "priority_class", "assigned_consultant_id", "owner_id", "action_detail", "closure_reason", "consultant.full_name as consultant_name", sql<string | null>`next_action_date::text`.as("next_action_date_text"), sql<string | null>`move_in_date::text`.as("move_in_date_text")])
-    .where("is_archived", "=", false);
+    .select(["leads.id", "leads.created_at", "first_initiated_at", "last_contact_at", "inbound_outbound", "lead_ref", "name", "mobile", "development", "funnel_stage", "lead_status", "last_outcome", "contact_channel", "source", "primary_product", "estimated_value_cents", "leads.cycle", "renovation_buying_stage", "engagement_quality", "readiness_score", "commercial_value_score", "engagement_quality_score", "priority_score", "priority_class", "assigned_consultant_id", "owner_id", "action_detail", "closure_reason", "consultant.full_name as consultant_name", sql<string | null>`next_action_date::text`.as("next_action_date_text"), sql<string | null>`move_in_date::text`.as("move_in_date_text")])
+    .where(liveLeadSql());
   if (view === "work") q = q.where("funnel_stage", "not in", [...ACTIVE_QUEUE_EXCLUDED_STAGES]);
   if (p.owner === "unassigned") q = q.where("assigned_consultant_id", "is", null).where("owner_id", "is", null);
   else if (filterOwners.some(person => person.id === p.owner)) q = q.where(sql<string>`coalesce(leads.assigned_consultant_id, leads.owner_id)`, "=", p.owner!);
@@ -128,7 +135,15 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   // Sort the complete SQL-filtered set before pagination, including initiation dates.
   const filterAction = ACTION_FILTERS.includes(p.action as never);
   const filterDue = DUE_FILTERS.includes(p.due as never);
-  const derivedRows = (await q.orderBy("leads.created_at", "desc").orderBy("leads.id", "desc").execute()).filter(row => {
+  // Phase 18 §E: priority and pipeline use the current enquiry's live sent
+  // quotes (else the estimated value), re-scored with the frozen policy.
+  const baseRows = await q.orderBy("leads.created_at", "desc").orderBy("leads.id", "desc").execute();
+  const quotesByLead = await loadCurrentQuotesByLead(db, baseRows.map(row => row.id));
+  const valuedRows = baseRows.map(row => {
+    const quotes = quotesByLead.get(row.id) ?? [];
+    return withLeadValue(row, leadValueCents(quotes, row.estimated_value_cents), quotes.some(quote => quote.status === "sent"));
+  });
+  const derivedRows = valuedRows.filter(row => {
     const action = actionFor(row);
     return (!selectedFilterValues(p.priority, PRIORITY_CLASSES).length || selectedFilterValues(p.priority, PRIORITY_CLASSES).includes(row.priority_class ?? "Pending")) && (!filterAction || action === p.action) && (!filterDue || deriveDueStatus(action, row.next_action_date_text, today) === p.due);
   });
@@ -143,7 +158,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const activeCount = countStatus("Active");
   const unresponsiveCount = countStatus("Unresponsive");
   const closedCount = total - activeCount - unresponsiveCount;
-  const pipeline = calculatePipelineValues(derivedRows);
+  const pipeline = calculatePipelineValues(derivedRows.map(row => ({ funnel_stage: row.funnel_stage, lead_status: row.lead_status, value_cents: row.priority_value_cents })));
   const money = (value: number) => new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", currencyDisplay: "code" }).format(value / 100);
   const requestedPageSize = Number.parseInt(p.pageSize ?? "25", 10);
   const pageSize = [10, 25, 50].includes(requestedPageSize) ? requestedPageSize : 25;

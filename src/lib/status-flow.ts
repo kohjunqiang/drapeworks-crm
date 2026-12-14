@@ -1,5 +1,4 @@
 import type { FulfilmentStatus } from "@/lib/db/schema";
-import type { FunnelStage, LeadOutcome } from "@/lib/leads/funnel-types";
 
 export const STATUS_FLOW: FulfilmentStatus[] = [
   "order_recorded",
@@ -16,8 +15,10 @@ export const STATUS_FLOW: FulfilmentStatus[] = [
 ];
 
 export const STATUS_LABELS: Record<FulfilmentStatus, string> = {
-  order_recorded: "Order Recorded",
-  quotation_sent: "Quotation Sent (to customer)",
+  // Phase 18: a job is a Quote until the deposit is recorded. Enum values
+  // (and Zoho keys, status events) are unchanged; only the labels moved.
+  order_recorded: "Quote — draft",
+  quotation_sent: "Quote — sent",
   deposit_received: "Deposit Received",
   po_ready: "PO Ready",
   sent_to_vendor: "Sent to Vendor",
@@ -53,22 +54,6 @@ export function nextStatus(
 
 export function statusIndex(s: FulfilmentStatus): number {
   return STATUS_FLOW.indexOf(s);
-}
-
-export function leadMilestoneForOrderStatus(status: FulfilmentStatus): { stage: FunnelStage; outcome: LeadOutcome } | null {
-  if (status === "quotation_sent") return { stage: "Decision Pending", outcome: "Quotation Sent" };
-  if (status === "deposit_received") return { stage: "Won", outcome: "Customer Confirmed" };
-  return null;
-}
-
-/** The lead state corresponding to an order milestone after an admin revert. */
-export function leadStateForRevertedOrderStatus(
-  status: FulfilmentStatus,
-): { stage: FunnelStage; outcome: LeadOutcome | null } | null {
-  if (status === "order_recorded") return { stage: "Send Quotation", outcome: null };
-  if (status === "quotation_sent") return { stage: "Decision Pending", outcome: "Quotation Sent" };
-  if (status === "deposit_received") return { stage: "Won", outcome: "Customer Confirmed" };
-  return null;
 }
 
 // Once an order has gone to the vendor, its measurements are being cut. Editing

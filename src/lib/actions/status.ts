@@ -18,7 +18,6 @@ import {
 } from "@/lib/invoices/payment-guard";
 import type { FulfilmentStatus } from "@/lib/db/schema";
 import { normalizeFreightNumber } from "@/lib/logistics/freight";
-import { resolveLeadForOrderSync } from "@/lib/actions/order-customer";
 import { loadOrderShipmentState } from "@/lib/logistics/load";
 import { reconcileFulfilmentStatus } from "@/lib/logistics/reconcile";
 
@@ -28,11 +27,8 @@ import {
   validateAllShipmentsArrived,
   validateShipmentNumbersForTransition,
 } from "@/lib/logistics/shipments";
-import {
-  STATUS_FLOW,
-  leadMilestoneForOrderStatus,
-  leadStateForRevertedOrderStatus,
-} from "@/lib/status-flow";
+import { STATUS_FLOW } from "@/lib/status-flow";
+import { assertDepositAllowed, assertOrderVisible, DECLINED_QUOTE_MESSAGE } from "@/lib/orders/visibility";
 import { actionErrorMessage, UserFacingError } from "@/lib/user-facing-error";
 
 const advanceSchema = z.object({
@@ -63,13 +59,14 @@ export async function advanceOrderStatus(input: unknown) {
   const parsed = advanceSchema.parse(input);
 
   if (parsed.invoiceReviewedDeposit === true) {
-    const linkedLeadId = await advanceInvoiceReviewedDeposit(parsed, session.user.id);
+    // Recording the deposit turns a quote into an order: admin only, refused
+    // on a declined quote, checked before the invoice review reads Zoho.
+    await assertDepositAllowed(db, session, parsed.orderId);
+    await advanceInvoiceReviewedDeposit(parsed, session.user.id);
+    // The lead follows the job through the database derive trigger.
     revalidatePath(`/orders/${parsed.orderId}`);
     revalidatePath("/orders");
-    if (linkedLeadId) {
-      revalidatePath("/leads");
-      revalidatePath(`/leads/${linkedLeadId}`);
-    }
+    revalidatePath("/leads");
     return;
   }
 
@@ -79,14 +76,15 @@ export async function advanceOrderStatus(input: unknown) {
 
   if (parsed.expectedStatus === "quotation_sent") throw new UserFacingError("Verify the current order invoice and deposit in the invoice workspace.");
 
-  const linkedLeadId = await db.transaction().execute(async (trx) => {
+  await db.transaction().execute(async (trx) => {
     const order = await trx
       .selectFrom("orders")
-      .select(["current_status", "appointment_id", "lead_id", "is_draft", "price_quoted_cents", "deposit_cents"])
+      .select(["current_status", "is_draft", "stage", "price_quoted_cents", "deposit_cents"])
       .where("id", "=", parsed.orderId)
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw new UserFacingError("Order not found");
+    assertOrderVisible(session, order);
     if (order.is_draft) {
       throw new UserFacingError(
         "Finish the consultation before advancing this order",
@@ -120,10 +118,6 @@ export async function advanceOrderStatus(input: unknown) {
     }
 
     const next = STATUS_FLOW[idx + 1];
-    const linkedLead = await resolveLeadForOrderSync(trx, {
-      lead_id: order.lead_id,
-      appointment_id: order.appointment_id,
-    });
 
     const trackingMode = order.current_status === "sent_to_vendor"
       ? "local" as const
@@ -249,25 +243,6 @@ export async function advanceOrderStatus(input: unknown) {
       ),
       created_by: session.user.id,
     }).execute();
-    const milestone = leadMilestoneForOrderStatus(next);
-    if (linkedLead && milestone) {
-      await trx.updateTable("leads").set({
-        funnel_stage: milestone.stage,
-        last_outcome: milestone.outcome,
-        ...(next === "quotation_sent" ? { quotation_sent_at: new Date() } : {}),
-        updated_at: new Date(),
-      }).where("id", "=", linkedLead.id).execute();
-      if (linkedLead.funnel_stage !== milestone.stage) {
-        await trx.insertInto("lead_stage_events").values({
-          lead_id: linkedLead.id,
-          from_stage: linkedLead.funnel_stage,
-          to_stage: milestone.stage,
-          changed_at: new Date(),
-          changed_by: session.user.id,
-          source: "system",
-        }).execute();
-      }
-    }
     // When the manifest already shows every required shipment arrived (and an
     // installation is booked), one manual advance finishes the catch-up rather
     // than making the operator click through stale milestones.
@@ -275,15 +250,10 @@ export async function advanceOrderStatus(input: unknown) {
       orderId: parsed.orderId,
       createdBy: session.user.id,
     });
-    return linkedLead?.id ?? null;
   });
 
   revalidatePath(`/orders/${parsed.orderId}`);
   revalidatePath("/orders");
-  if (linkedLeadId) {
-    revalidatePath("/leads");
-    revalidatePath(`/leads/${linkedLeadId}`);
-  }
 }
 
 // The invoice-workspace handoff: the linked invoice was matched against this
@@ -310,14 +280,17 @@ async function advanceInvoiceReviewedDeposit(
     parsed.orderId,
     parsed.invoiceFingerprint,
   );
-  return db.transaction().execute(async (trx) => {
+  await db.transaction().execute(async (trx) => {
     const order = await trx
       .selectFrom("orders")
-      .select(["current_status", "appointment_id", "lead_id", "is_draft", "price_quoted_cents", "deposit_cents"])
+      .select(["current_status", "is_draft", "declined_at", "price_quoted_cents", "deposit_cents"])
       .where("id", "=", parsed.orderId)
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw new UserFacingError("Order not found");
+    if (order.declined_at) {
+      throw new UserFacingError("This quote is declined. An admin can un-decline it before it changes again.");
+    }
     if (order.is_draft) {
       throw new UserFacingError(
         "Finish the consultation before advancing this order",
@@ -332,10 +305,6 @@ async function advanceInvoiceReviewedDeposit(
       );
     }
     await assertInvoiceDepositReview(review, trx);
-    const linkedLead = await resolveLeadForOrderSync(trx, {
-      lead_id: order.lead_id,
-      appointment_id: order.appointment_id,
-    });
     // The scoped recovery permit is what lets a matched invoice at Order
     // Recorded record its deposit without fabricating a quotation-sent event.
     // It lives only inside this transaction, scoped to this actor.
@@ -354,25 +323,6 @@ async function advanceInvoiceReviewedDeposit(
     if (order.current_status === "order_recorded") {
       await sql`delete from public.order_invoice_recovery_permits where order_id=${parsed.orderId}::uuid`.execute(trx);
     }
-    const milestone = leadMilestoneForOrderStatus("deposit_received")!;
-    if (linkedLead) {
-      await trx.updateTable("leads").set({
-        funnel_stage: milestone.stage,
-        last_outcome: milestone.outcome,
-        updated_at: new Date(),
-      }).where("id", "=", linkedLead.id).execute();
-      if (linkedLead.funnel_stage !== milestone.stage) {
-        await trx.insertInto("lead_stage_events").values({
-          lead_id: linkedLead.id,
-          from_stage: linkedLead.funnel_stage,
-          to_stage: milestone.stage,
-          changed_at: new Date(),
-          changed_by: userId,
-          source: "system",
-        }).execute();
-      }
-    }
-    return linkedLead?.id ?? null;
   });
 }
 
@@ -400,11 +350,12 @@ export async function addStatusNote(input: unknown) {
   await db.transaction().execute(async (trx) => {
     const order = await trx
       .selectFrom("orders")
-      .select(["current_status", "consultant_id"])
+      .select(["current_status", "consultant_id", "stage"])
       .where("id", "=", parsed.orderId)
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw new Error("Order not found");
+    assertOrderVisible(session, order);
 
     const role = session.profile.role;
     const isOwner = order.consultant_id === session.user.id;
@@ -438,14 +389,16 @@ export async function revertOrderStatus(input: unknown) {
   const session = await requireRole(["admin"]);
   const parsed = revertSchema.parse(input);
 
-  const linkedLeadId = await db.transaction().execute(async (trx) => {
+  await db.transaction().execute(async (trx) => {
     const order = await trx
       .selectFrom("orders")
-      .select(["current_status", "appointment_id", "lead_id"])
+      .select(["current_status", "declined_at"])
       .where("id", "=", parsed.orderId)
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw new Error("Order not found");
+    // E-N3: a declined quote changes only through Un-decline.
+    if (order.declined_at) throw new UserFacingError(DECLINED_QUOTE_MESSAGE);
     if (order.current_status !== parsed.expectedStatus) {
       throw new Error("Order status already changed. Refresh and try again.");
     }
@@ -508,45 +461,17 @@ export async function revertOrderStatus(input: unknown) {
       }
     }
 
-    const linkedLead = await resolveLeadForOrderSync(trx, {
-      lead_id: order.lead_id,
-      appointment_id: order.appointment_id,
-    });
-
+    // The lead follows the job (Quotes again after a deposit revert) through
+    // the database derive trigger; the app never writes the lead here.
     await trx.insertInto("order_status_events").values({
       order_id: parsed.orderId,
       status: prev,
       note: `[REVERTED] ${parsed.reason.trim()}`,
       created_by: session.user.id,
     }).execute();
-
-    const leadState = leadStateForRevertedOrderStatus(prev);
-    if (linkedLead && leadState) {
-      const changedAt = new Date();
-      await trx.updateTable("leads").set({
-        funnel_stage: leadState.stage,
-        last_outcome: leadState.outcome,
-        ...(prev === "order_recorded" ? { quotation_sent_at: null } : {}),
-        updated_at: changedAt,
-      }).where("id", "=", linkedLead.id).execute();
-      if (linkedLead.funnel_stage !== leadState.stage) {
-        await trx.insertInto("lead_stage_events").values({
-          lead_id: linkedLead.id,
-          from_stage: linkedLead.funnel_stage,
-          to_stage: leadState.stage,
-          changed_at: changedAt,
-          changed_by: session.user.id,
-          source: "system",
-        }).execute();
-      }
-    }
-    return linkedLead?.id ?? null;
   });
 
   revalidatePath(`/orders/${parsed.orderId}`);
   revalidatePath("/orders");
-  if (linkedLeadId) {
-    revalidatePath("/leads");
-    revalidatePath(`/leads/${linkedLeadId}`);
-  }
+  revalidatePath("/leads");
 }

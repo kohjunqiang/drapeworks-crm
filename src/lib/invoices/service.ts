@@ -1,6 +1,5 @@
 import "server-only";
-import { resolveLeadForOrderSync } from "@/lib/actions/order-customer";
-import { leadMilestoneForOrderStatus } from "@/lib/status-flow";
+import { assertDepositAllowed, assertOrderVisible, DECLINED_QUOTE_MESSAGE, depositRefusal } from "@/lib/orders/visibility";
 import { randomUUID } from "node:crypto";
 import { sql, type Selectable, type Transaction } from "kysely";
 import { db } from "@/lib/db/kysely";
@@ -13,7 +12,7 @@ import { commercialEqual, commercialFromQuotation, commercialFingerprint, commer
 import { quotationLineSchema } from "@/lib/validation/quotation";
 import { quotePayloadHash } from "@/lib/quotations/hash";
 import { verifyExistingDepositPayment } from "@/lib/quotations/deposit-verification";
-import { paymentOperationInFlight, PAYMENT_IN_FLIGHT_MESSAGE } from "@/lib/invoices/payment-guard";
+import { jobDeclinedUnderLock, paymentOperationInFlight, PAYMENT_IN_FLIGHT_MESSAGE } from "@/lib/invoices/payment-guard";
 import { invoiceNumberFor } from "@/lib/quotations/document-numbers";
 import { todayInSingapore } from "@/lib/leads/sg-date";
 import { createZohoOrderInvoice, assertZohoCustomerPaymentsReady, createZohoCustomerPayment, getZohoInvoice, getZohoInvoiceBinding, getZohoDepositPaymentConfig, listZohoCustomerInvoices, listZohoCustomerPayments, getZohoCustomerPayment, updateZohoInvoiceCommercial, getZohoContact, ZohoRequestRejectedError, type ZohoInvoice } from "@/lib/zoho/books";
@@ -72,6 +71,12 @@ const localHash = (c: Awaited<ReturnType<typeof local>>) => quotePayloadHash({or
 const invoiceLocalHash = (c: Awaited<ReturnType<typeof local>>) => quotePayloadHash({order:c.order,customer:c.customerId,ledger:invoiceLedgerForComparison(c.ledger),source:c.sourceFingerprint,quotations:c.quotations});
 export async function invoiceContext(orderId:string) {
   const session=await requireSession();
+  // Phase 18: ops never see a quote or declined job — refused before any
+  // Zoho read. Kept out of local() so the order fingerprint is unchanged.
+  const job=await db.selectFrom("orders").select(["stage","declined_at"]).where("id","=",orderId).executeTakeFirst();
+  if(!job) throw new UserFacingError("Order not found");
+  assertOrderVisible(session,job);
+  const declined=job.declined_at!==null;
   const c=await local(orderId);
   const operator=["admin","ops"].includes(session.profile.role);
   if(!operator && !(session.profile.role==="consultant"&&session.user.id===c.order.consultant_id)) throw new UserFacingError("Forbidden");
@@ -99,7 +104,7 @@ export async function invoiceContext(orderId:string) {
   const candidatesFingerprint=candidates.map(i=>({id:i.invoice_id,customer:i.customer_id,status:i.status})).sort((a,b)=>a.id.localeCompare(b.id));
   const fingerprint=quotePayloadHash({local:invoiceLocalHash(c),invoice:compared,candidates:candidatesFingerprint});
   const mutationFingerprint=quotePayloadHash({local:localHash(c),invoice:invoice?financial(invoice):null,commercial:zoho?commercialFingerprint(zoho):issue,candidates:candidatesFingerprint});
-  return {...c,session,operator,admin:session.profile.role==="admin",organizationId:binding.organizationId,invoice,candidates,crm,zoho,equal,sourceCurrent,issue,fingerprint,mutationFingerprint,localFingerprint:localHash(c),invoiceLocalFingerprint:invoiceLocalHash(c)};
+  return {...c,session,operator,declined,admin:session.profile.role==="admin",organizationId:binding.organizationId,invoice,candidates,crm,zoho,equal,sourceCurrent,issue,fingerprint,mutationFingerprint,localFingerprint:localHash(c),invoiceLocalFingerprint:invoiceLocalHash(c)};
 }
 type Context=Awaited<ReturnType<typeof invoiceContext>>;
 async function assertCurrent(c:Context,trx:Connection=db) {
@@ -112,7 +117,7 @@ async function assertInvoiceCurrent(c:Context,trx:Connection=db) {
   if(invoiceLocalHash(now)!==c.invoiceLocalFingerprint) throw new UserFacingError("The CRM order changed. Refresh its invoice details.");
   return now;
 }
-function editable(c:Context) { if(c.order.is_draft||!editableStages.includes(c.order.current_status)) throw new UserFacingError("Invoice details are read-only at this order stage."); }
+function editable(c:Context) { if(c.declined) throw new UserFacingError(DECLINED_QUOTE_MESSAGE); if(c.order.is_draft||!editableStages.includes(c.order.current_status)) throw new UserFacingError("Invoice details are read-only at this order stage."); }
 async function audit(trx:Transaction<DB>,c:Context,action:string,document:CommercialInvoice|null) {
   await sql`insert into public.order_invoice_audit(order_id,action,before_document,after_document,actor_id) values(${c.order.id}::uuid,${action},${c.crm?JSON.stringify(c.crm):null}::jsonb,${document?JSON.stringify(document):null}::jsonb,${c.session.user.id}::uuid)`.execute(trx);
 }
@@ -132,7 +137,11 @@ async function claim(c:Context,kind:"invoice"|"payment"|"update",invoiceNumber:s
     // Serialize against connection lifecycle (connect/disconnect share the
     // advisory lock) and refuse to claim once the connection is gone.
     await assertZohoConnectionWritable(trx);
-    await assertCurrent(c,trx);await ensureLedger(trx,c);
+    await assertCurrent(c,trx);
+    // E-S4: a decline committed after this context was read must stop the
+    // claim (re-read under the order row lock assertCurrent already holds).
+    if(await jobDeclinedUnderLock(trx,c.order.id)) throw new UserFacingError(DECLINED_QUOTE_MESSAGE);
+    await ensureLedger(trx,c);
     if(c.ledger?.claim_token || (kind==="invoice"&&c.ledger?.invoice_state!==undefined&&c.ledger.invoice_state!=="idle") || (kind==="payment"&&c.ledger?.payment_state!==undefined&&c.ledger.payment_state!=="idle")) throw new UserFacingError("An earlier operation must be reconciled first. No new financial record was created.");
     if(kind==="invoice") await sql`update public.order_invoice_ledger set invoice_number=${invoiceNumber} where order_id=${c.order.id}::uuid`.execute(trx);
     await sql`update public.order_invoice_ledger set claim_token=${token}::uuid,claim_kind=${kind==='invoice'?'create':kind},${kind==="payment"?sql`payment_state='pending'`:sql`invoice_state='pending'`},revision=revision+1,updated_at=now() where order_id=${c.order.id}::uuid`.execute(trx);
@@ -166,7 +175,7 @@ export async function invoicePreview(orderId:string) {
   // handoff is the stage transition, not another verification.
   const canContinueToManufacturing=Boolean(c.equal&&c.operator&&!c.order.is_draft&&["order_recorded","quotation_sent"].includes(c.order.current_status)&&c.invoice&&c.ledger?.invoice_id===c.invoice.invoice_id&&c.ledger.invoice_state==="linked"&&!unresolvedInvoiceOperation(c.ledger)&&!paymentOperationInFlight(c.ledger)&&c.order.deposit_cents>0&&c.order.deposit_cents<=c.order.price_quoted_cents);
   const receipt=await depositReceiptPreview(c);
-  return {receipt,orderId,fingerprint:c.fingerprint,mutationFingerprint:c.mutationFingerprint,stage:c.order.current_status,totalCents:c.order.price_quoted_cents,depositCents:c.order.deposit_cents,canContinueToManufacturing,itemEditorIssue:itemEditorIssue(c.crm),sourceContext:c.sourceContext,customerLinked:Boolean(c.customerId),sourceCurrent:c.sourceCurrent,crm:c.crm,zoho:c.zoho,equal:c.equal,syncComplete,invoiceId:c.invoice?.invoice_id??null,invoicePdfAvailable:Boolean(c.invoice&&c.ledger?.invoice_id===c.invoice.invoice_id),receiptPdfAvailable:Boolean(c.ledger?.payment_id&&c.ledger.payment_state==="linked"&&c.ledger.invoice_state==="linked"&&!c.ledger.claim_token&&!c.ledger.legacy_unresolved),depositRecorded:Boolean(c.ledger?.payment_id&&c.ledger.payment_state==="linked"&&!c.ledger.claim_token),invoiceNumber:c.invoice?.invoice_number??null,invoiceStatus:c.invoice?.status??null,issue:c.issue,operator:c.operator,admin:c.admin,editable:editableStages.includes(c.order.current_status)&&!c.order.is_draft,canCreate:Boolean(c.customerId&&c.crm&&c.sourceCurrent&&!c.invoice&&!unresolvedInvoiceOperation(c.ledger)),canReconcile:Boolean(c.invoice&&c.ledger?.claim_token&&["create","update"].includes(c.ledger.claim_kind??"")),canReconcilePayment:Boolean(c.invoice&&c.ledger?.claim_token&&c.ledger.claim_kind==="payment"&&c.equal),pendingClaim:c.ledger?.claim_kind??null,paymentUnresolved:paymentOperationInFlight(c.ledger),uncertain:unresolvedInvoiceOperation(c.ledger),candidates:c.invoice?[]:c.candidates.map(i=>({id:i.invoice_id,number:i.invoice_number??i.invoice_id,total:i.total??null,status:i.status??"unknown"})),updateIssues:c.invoice?[...invoiceUpdateIssues(c.invoice),...commercialWriteIssues(c.crm),...commercialWriteIssues(c.zoho)]:[]};
+  return {receipt,orderId,fingerprint:c.fingerprint,mutationFingerprint:c.mutationFingerprint,stage:c.order.current_status,totalCents:c.order.price_quoted_cents,depositCents:c.order.deposit_cents,canContinueToManufacturing,itemEditorIssue:itemEditorIssue(c.crm),sourceContext:c.sourceContext,customerLinked:Boolean(c.customerId),sourceCurrent:c.sourceCurrent,crm:c.crm,zoho:c.zoho,equal:c.equal,syncComplete,invoiceId:c.invoice?.invoice_id??null,invoicePdfAvailable:Boolean(c.invoice&&c.ledger?.invoice_id===c.invoice.invoice_id),receiptPdfAvailable:Boolean(c.ledger?.payment_id&&c.ledger.payment_state==="linked"&&c.ledger.invoice_state==="linked"&&!c.ledger.claim_token&&!c.ledger.legacy_unresolved),depositRecorded:Boolean(c.ledger?.payment_id&&c.ledger.payment_state==="linked"&&!c.ledger.claim_token),invoiceNumber:c.invoice?.invoice_number??null,invoiceStatus:c.invoice?.status??null,issue:c.issue,operator:c.operator,admin:c.admin,editable:editableStages.includes(c.order.current_status)&&!c.order.is_draft&&!c.declined,declined:c.declined,canCreate:Boolean(c.customerId&&c.crm&&c.sourceCurrent&&!c.invoice&&!unresolvedInvoiceOperation(c.ledger)),canReconcile:Boolean(c.invoice&&c.ledger?.claim_token&&["create","update"].includes(c.ledger.claim_kind??"")),canReconcilePayment:Boolean(c.invoice&&c.ledger?.claim_token&&c.ledger.claim_kind==="payment"&&c.equal),pendingClaim:c.ledger?.claim_kind??null,paymentUnresolved:paymentOperationInFlight(c.ledger),uncertain:unresolvedInvoiceOperation(c.ledger),candidates:c.invoice?[]:c.candidates.map(i=>({id:i.invoice_id,number:i.invoice_number??i.invoice_id,total:i.total??null,status:i.status??"unknown"})),updateIssues:c.invoice?[...invoiceUpdateIssues(c.invoice),...commercialWriteIssues(c.crm),...commercialWriteIssues(c.zoho)]:[]};
 }
 export async function saveInvoiceDocument(orderId:string,fingerprint:string,document:CommercialInvoice) {
   await requireRole(["admin","ops"]);const c=await invoiceContext(orderId);editable(c);
@@ -273,7 +282,9 @@ export async function chooseInvoiceSource(orderId:string,fingerprint:string,choi
   } catch(error) {if(attempted&&!(error instanceof ZohoRequestRejectedError))await uncertain(c,token,"invoice");else await releaseUnsentClaim(c,token,"invoice");throw error;}
 }
 export async function confirmOrderInvoiceDeposit(input:{orderId:string;fingerprint:string;paymentId?:string;confirmReceipt?:boolean},assertReceipt?: (trx?: Connection) => Promise<void>) {
-  await requireRole(["admin","ops"]);const c=await invoiceContext(input.orderId);editable(c);
+  // Admin only at quote stage, never on a declined quote — before any Zoho call.
+  const session=await requireRole(["admin","ops"]);await assertDepositAllowed(db,session,input.orderId);
+  const c=await invoiceContext(input.orderId);editable(c);
   if(c.mutationFingerprint!==input.fingerprint||!c.invoice||!c.customerId||!c.equal||!c.crm||c.order.deposit_cents<=0||c.order.deposit_cents>c.order.price_quoted_cents) throw new UserFacingError("Refresh and resolve current invoice details before confirming the deposit.");
   let payment=await verifyExistingDepositPayment(paymentInput(c));
   let token:string|null=null;
@@ -314,8 +325,8 @@ async function finalizeVerifiedDeposit(c:Context,trx:Transaction<DB>,invoice:Zoh
   const fingerprint=commercialFingerprint(c.crm!);
   await sql`update public.order_invoice_ledger set payment_id=${paymentId},payment_number=${paymentNumber},payment_state='linked',claim_token=null,claim_kind=null,verified_fingerprint=${fingerprint},updated_at=now() where order_id=${c.order.id}::uuid`.execute(trx);
   await sql`select public.confirm_order_invoice_deposit(${c.order.id}::uuid,${invoice.invoice_id},${paymentId},${c.order.price_quoted_cents},${c.order.deposit_cents},${fingerprint},${c.session.user.id}::uuid)`.execute(trx);
-  const lead=await resolveLeadForOrderSync(trx,c.order);const milestone=leadMilestoneForOrderStatus("deposit_received")!;
-  if(lead){await trx.updateTable("leads").set({funnel_stage:milestone.stage,last_outcome:milestone.outcome,updated_at:new Date()}).where("id","=",lead.id).execute();if(lead.funnel_stage!==milestone.stage)await trx.insertInto("lead_stage_events").values({lead_id:lead.id,from_stage:lead.funnel_stage,to_stage:milestone.stage,changed_at:new Date(),changed_by:c.session.user.id,source:"system"}).execute();}
+  // The lead becomes Won through the database derive trigger on this status
+  // change; the app no longer writes the lead.
   await audit(trx,c,action,c.crm);
 }
 // The invoice-verified deposit handoff reuses this verified comparison, narrowed
@@ -328,6 +339,8 @@ export async function prepareInvoiceDepositReview(orderId:string,fingerprint:str
   const c=await invoiceContext(orderId);
   if(c.fingerprint!==fingerprint) throw new UserFacingError("The invoice review changed. Refresh first.");
   if(!c.operator) throw new UserFacingError("Forbidden");
+  const refusal=depositRefusal(c.session,{current_status:c.order.current_status,declined_at:c.declined?true:null});
+  if(refusal) throw new UserFacingError(refusal);
   if(c.order.is_draft||!["order_recorded","quotation_sent"].includes(c.order.current_status)) throw new UserFacingError("The recorded-deposit handoff is only available before the deposit stage.");
   if(!c.customerId||!c.invoice||!c.zoho||!c.crm||!c.sourceCurrent||!c.equal||c.crm.totalCents!==c.order.price_quoted_cents) throw new UserFacingError("Resolve the current invoice comparison before confirming the deposit.");
   if(!c.ledger?.invoice_id||c.ledger.invoice_id!==c.invoice.invoice_id||c.ledger.invoice_state!=="linked"||unresolvedInvoiceOperation(c.ledger)) throw new UserFacingError("Reconcile the pending invoice operation before continuing.");
@@ -353,7 +366,10 @@ export async function usesInvoiceWorkspace(orderId:string) {
 }
 
 export async function reconcileOrderInvoice(orderId:string,fingerprint:string) {
-  await requireRole(["admin","ops"]);const c=await invoiceContext(orderId);editable(c);
+  const session=await requireRole(["admin","ops"]);
+  // Finishing a payment claim records the deposit: same rule as recording it.
+  if((await loadInvoiceLedger(orderId))?.claim_kind==="payment") await assertDepositAllowed(db,session,orderId);
+  const c=await invoiceContext(orderId);editable(c);
   if(c.fingerprint!==fingerprint||!c.ledger?.claim_token) throw new UserFacingError("Refresh the pending invoice check first.");
   if(c.ledger.claim_kind==="payment") return reconcileOrderPaymentClaim(c);
   if(!c.invoice||!c.crm||!c.zoho||!["create","update"].includes(c.ledger.claim_kind??"")) throw new UserFacingError("Refresh the pending invoice check first.");
@@ -461,6 +477,11 @@ async function depositReceiptPreview(c: Context) {
   if (unresolvedInvoiceOperation(c.ledger)) issue ??= "Reconcile the pending invoice operation before recording the deposit.";
   if (!c.customerId) issue ??= "Confirm the customer's Zoho contact first.";
   if (c.order.deposit_cents <= 0 || c.order.deposit_cents > c.order.price_quoted_cents) issue ??= "Record a positive deposit no greater than the order total in payment details first.";
+  // Phase 18: a declined quote never confirms a deposit, and at quote stage
+  // only an admin may (the server refuses the same before any Zoho call).
+  if (c.declined) issue ??= DECLINED_QUOTE_MESSAGE;
+  const depositRoleRefusal = depositRefusal(c.session, { current_status: c.order.current_status, declined_at: c.declined ? true : null });
+  if (depositRoleRefusal) issue ??= depositRoleRefusal;
   const eligible = !c.order.is_draft && editableStages.includes(c.order.current_status);
   // Include all legacy IDs and quote state, even when the existing ledger wins.
   // New financial links or pending legacy operations invalidate this review.
@@ -476,7 +497,10 @@ async function depositReceiptPreview(c: Context) {
 export async function createInvoiceAndRecordDeposit(input: {
   orderId: string; fingerprint: string; confirmReceipt: true; confirmNoCandidateMatch?: boolean;
 }) {
-  await requireRole(["admin", "ops"]);
+  const session = await requireRole(["admin", "ops"]);
+  // Recording the deposit turns the quote into an order: admin only, never a
+  // declined quote, refused before any Zoho read or write.
+  await assertDepositAllowed(db, session, input.orderId);
   const initial = await invoiceContext(input.orderId);
   editable(initial);
   const receipt = await depositReceiptPreview(initial);

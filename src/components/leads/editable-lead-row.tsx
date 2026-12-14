@@ -21,7 +21,9 @@ type LeadRow = import("@/lib/leads/priority").PriorityInput & import("@/lib/lead
   last_outcome: string | null; mobile?: string | null; development?: string | null;
   contact_channel: string; source?: string | null; primary_product?: string | null;
   next_action_date_text: string | null; move_in_date_text?: string | null;
-  action_detail: string | null; latest_quote_cents?: number | null;
+  action_detail: string | null;
+  /** Phase 18 §E: live sent quotes' sum, else the estimated value. */
+  priority_value_cents?: number | null;
   closure_reason?: string | null; assigned_consultant_id: string | null; owner_id: string | null;
 };
 
@@ -40,7 +42,7 @@ export function EditableLeadRow({ lead, consultants, variant, ownerName, actionL
   const priority = <td className="px-2 py-2"><Link href={`/leads/${lead.id}#lead-priority`} aria-label={`View priority breakdown for ${lead.name}`} className="inline-flex rounded hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600"><PriorityBadge lead={lead} compact/></Link></td>;
   // Single-row edit/archive compete with an in-flight batch save — disable them.
   const actions = <div inert={batch?.saving || undefined} className={`flex items-center justify-end gap-1.5 ${batch?.saving ? "opacity-50" : ""}`}><QuickEditLead lead={lead} consultants={consultants} trigger="edit"/><ArchiveLeadButton leadId={lead.id} leadName={lead.name}/></div>;
-  if (variant === "work") return <tr className="border-b last:border-b-0 hover:bg-slate-50/70"><td className="px-2 py-3"><span inert={batch?.saving || undefined} className={batch?.saving ? "opacity-50" : ""}><QuickEditLead lead={lead} consultants={consultants} trigger="name"/></span><div className="text-xs text-slate-500">{lead.lead_ref}</div><FollowUpLabel label={followUpLabel}/>{pastCustomerId ? <div className="mt-1"><PastCustomerBadge customerId={pastCustomerId}/></div> : null}</td><td className="px-2 py-3 font-medium">{actionLabel}</td><td className="px-2 py-3"><FunnelStagePill stage={lead.funnel_stage}/></td><td className="max-w-64 p-3 text-slate-600">{lead.action_detail ?? "—"}</td><td className="px-2 py-3">{lead.next_action_date_text ?? "—"}</td>{priority}<td className="px-2 py-3">{moveInDisplay ?? "—"}</td><td className="px-2 py-3">{lead.latest_quote_cents ? `$${(lead.latest_quote_cents / 100).toLocaleString("en-SG", { minimumFractionDigits: 2 })}` : "—"}</td><td className="px-2 py-3">{lastContactText ?? "—"}</td><td className="px-2 py-3">{ownerName}</td><td className="px-2 py-3">{actions}</td></tr>;
+  if (variant === "work") return <tr className="border-b last:border-b-0 hover:bg-slate-50/70"><td className="px-2 py-3"><span inert={batch?.saving || undefined} className={batch?.saving ? "opacity-50" : ""}><QuickEditLead lead={lead} consultants={consultants} trigger="name"/></span><div className="text-xs text-slate-500">{lead.lead_ref}</div><FollowUpLabel label={followUpLabel}/>{pastCustomerId ? <div className="mt-1"><PastCustomerBadge customerId={pastCustomerId}/></div> : null}</td><td className="px-2 py-3 font-medium">{actionLabel}</td><td className="px-2 py-3"><FunnelStagePill stage={lead.funnel_stage}/></td><td className="max-w-64 p-3 text-slate-600">{lead.action_detail ?? "—"}</td><td className="px-2 py-3">{lead.next_action_date_text ?? "—"}</td>{priority}<td className="px-2 py-3">{moveInDisplay ?? "—"}</td><td className="px-2 py-3">{lead.priority_value_cents ? `$${(lead.priority_value_cents / 100).toLocaleString("en-SG", { minimumFractionDigits: 2 })}` : "—"}</td><td className="px-2 py-3">{lastContactText ?? "—"}</td><td className="px-2 py-3">{ownerName}</td><td className="px-2 py-3">{actions}</td></tr>;
   const selectCell = <td className="px-1 py-2 align-middle">{batch && <LeadSelectCheckbox lead={{ id: lead.id, name: lead.name }}/>}</td>;
   if (selected && batch) {
     const expanded = entry.expanded;

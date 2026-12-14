@@ -7,9 +7,10 @@ export const BATCH_EDITABLE_FIELDS = [
   "name", "owner_id", "funnel_stage", "closure_reason", "last_outcome",
   "next_action_date", "move_in_date", "action_detail", "mobile", "development",
   "inbound_outbound", "contact_channel", "source", "primary_product",
-  "keys_collected", "interaction_summary", "quotation_breakdown",
-  "historical_summary", "latest_quote_note", "renovation_buying_stage",
-  "engagement_quality", "latest_quote_sgd",
+  "keys_collected", "interaction_summary",
+  "historical_summary", "renovation_buying_stage",
+  // Phase 18 §E: the lead holds an estimate only; quotes live on jobs.
+  "engagement_quality", "estimated_value_sgd",
 ] as const;
 export type BatchEditableField = (typeof BATCH_EDITABLE_FIELDS)[number];
 export type BatchDraftValues = Record<BatchEditableField, string>;
@@ -34,12 +35,10 @@ export interface LeadBatchSnapshot {
   primary_product: string | null;
   keys_collected: boolean | null;
   interaction_summary: string | null;
-  quotation_breakdown: string | null;
   historical_summary: string | null;
-  latest_quote_note: string | null;
   renovation_buying_stage: string | null;
   engagement_quality: string | null;
-  latest_quote_cents: number | null;
+  estimated_value_cents: number | null;
   assigned_consultant_id: string | null;
   owner_id: string | null;
 }
@@ -74,12 +73,10 @@ export function valuesFromSnapshot(row: LeadBatchSnapshot): BatchDraftValues {
     primary_product: row.primary_product ?? "",
     keys_collected: row.keys_collected === null ? "" : String(row.keys_collected),
     interaction_summary: row.interaction_summary ?? "",
-    quotation_breakdown: row.quotation_breakdown ?? "",
     historical_summary: row.historical_summary ?? "",
-    latest_quote_note: row.latest_quote_note ?? "",
     renovation_buying_stage: row.renovation_buying_stage ?? "",
     engagement_quality: row.engagement_quality ?? "",
-    latest_quote_sgd: quoteToSgd(row.latest_quote_cents),
+    estimated_value_sgd: quoteToSgd(row.estimated_value_cents),
   };
 }
 
@@ -162,17 +159,15 @@ export function parseStoredDrafts<T extends { loading?: boolean }>(raw: string |
 
 /** Fields rendered as a multi-line textarea rather than a single-line input. */
 export const TEXTAREA_FIELDS: readonly BatchEditableField[] = [
-  "action_detail", "interaction_summary", "quotation_breakdown",
-  "historical_summary", "latest_quote_note",
+  "action_detail", "interaction_summary", "historical_summary",
 ];
 
 /** Fields shown on the expandable "more fields" section rather than a table cell. */
 export const EXPANDED_FIELDS: readonly BatchEditableField[] = [
   "owner_id", "mobile", "development", "contact_channel", "source",
   "primary_product", "move_in_date", "keys_collected", "closure_reason",
-  "renovation_buying_stage", "engagement_quality", "latest_quote_sgd",
-  "latest_quote_note", "interaction_summary", "historical_summary",
-  "quotation_breakdown",
+  "renovation_buying_stage", "engagement_quality", "estimated_value_sgd",
+  "interaction_summary", "historical_summary",
 ];
 
 export const TERMINAL_BATCH_STAGES = new Set(["Lost", "Not Qualified"]);
@@ -195,10 +190,8 @@ export const BATCH_FIELD_LABELS: Record<BatchEditableField, string> = {
   primary_product: "Primary product",
   keys_collected: "Keys collected",
   interaction_summary: "Interaction summary",
-  quotation_breakdown: "Quotation breakdown",
   historical_summary: "Historical summary",
-  latest_quote_note: "Latest quotation note",
   renovation_buying_stage: "Renovation / Buying stage",
   engagement_quality: "Engagement quality",
-  latest_quote_sgd: "Latest quotation value (SGD)",
+  estimated_value_sgd: "Estimated value (SGD)",
 };

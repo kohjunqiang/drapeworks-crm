@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   queueZohoSalutationSync: vi.fn(),
   syncZohoSalutation: vi.fn(),
   stampQuoteBaseline: vi.fn(),
+  finaliseDraftJobLead: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -61,6 +62,12 @@ vi.mock("@/lib/customers/identity", () => ({
 }));
 vi.mock("@/lib/customers/confirm-link", () => ({ executeConfirmedCustomerLink: vi.fn(), linkDecision: vi.fn(async () => ({ canLink: true, refusal: null })) }));
 vi.mock("@/lib/calendar/sync", () => ({ syncAppointment: vi.fn() }));
+// E-S2: submitting a draft joins the lead's current enquiry; that routing is
+// covered by order-draft-submit.test.ts, so it is stubbed here.
+vi.mock("@/lib/orders/entry", async () => ({
+  ...(await vi.importActual<typeof import("@/lib/orders/entry")>("@/lib/orders/entry")),
+  finaliseDraftJobLead: mocks.finaliseDraftJobLead,
+}));
 
 import { createMeshOrder, createMeshOrderDraft, updateMeshOrder } from "./mesh-orders";
 
@@ -130,6 +137,10 @@ function setupTransaction({
         forUpdate: () => chain,
         executeTakeFirst: async () =>
           table === "orders" ? order : undefined,
+        executeTakeFirstOrThrow: async () => {
+          if (table !== "orders") throw new Error(`no ${table} row`);
+          return order;
+        },
         execute: async () =>
           table === "rooms"
             ? [{ id: ROOM_ID }]
@@ -366,6 +377,7 @@ describe("mesh order draw-rule enforcement", () => {
     await expect(
       updateMeshOrder(ORDER_ID, editInput(239.6, false), true),
     ).resolves.toEqual({ roomIds: [ROOM_ID] });
+    expect(mocks.finaliseDraftJobLead).toHaveBeenCalledWith(expect.anything(), ORDER_ID, expect.objectContaining({ productLine: "mesh" }));
 
     const panelUpdate = writes.find(
       (write) => write.kind === "update" && write.table === "mesh_panels",

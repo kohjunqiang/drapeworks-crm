@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { depositPaymentInFlight, paymentOperationInFlight } from "./payment-guard";
+import { depositPaymentInFlight, jobDeclinedUnderLock, paymentOperationInFlight } from "./payment-guard";
 
 describe("paymentOperationInFlight", () => {
   it.each([
@@ -37,5 +37,31 @@ describe("depositPaymentInFlight", () => {
 
     await expect(depositPaymentInFlight(trx, "order-1")).resolves.toBe(true);
     expect(locked).toBe(true);
+  });
+});
+
+describe("jobDeclinedUnderLock (E-S4)", () => {
+  function fakeTrx(declinedAt: Date | null) {
+    const state = { locked: false };
+    const chain = {
+      select: () => chain,
+      where: () => chain,
+      forUpdate: () => {
+        state.locked = true;
+        return chain;
+      },
+      executeTakeFirstOrThrow: async () => ({ declined_at: declinedAt }),
+    };
+    return { state, trx: { selectFrom: () => chain } as unknown as Parameters<typeof jobDeclinedUnderLock>[0] };
+  }
+
+  it("reports a decline committed after the workspace loaded, read under the order lock", async () => {
+    const { state, trx } = fakeTrx(new Date("2026-12-14T02:00:00Z"));
+    await expect(jobDeclinedUnderLock(trx, "order-1")).resolves.toBe(true);
+    expect(state.locked).toBe(true);
+  });
+
+  it("lets a live quote through", async () => {
+    await expect(jobDeclinedUnderLock(fakeTrx(null).trx, "order-1")).resolves.toBe(false);
   });
 });

@@ -10,6 +10,7 @@ import {
 import { ContactChannelIcon } from "./contact-channel-icon";
 import { StatusBadge } from "./status-badge";
 import { DeleteOrderDialog } from "./delete-order-dialog";
+import { DeclineQuoteDialog } from "./decline-quote-dialog";
 import { OrderShipmentItems } from "./order-shipment-items";
 import {
   OrderSelectCheckbox,
@@ -44,16 +45,54 @@ export type OrderRow = {
   // Quiet "Payment received / PO sent N days ago" label — independent
   // metadata: its own column on desktop, under the status badge on mobile.
   statusCounter?: string | null;
+  // Phase 18 quote rows (Quotes / Declined tabs).
+  declined?: boolean;
+  /** Saved as a draft: "Quote — not submitted". */
+  notSubmitted?: boolean;
+  /** N5: "Declined 10 Dec 2026 · Competitor" on the Declined tab. */
+  declinedLabel?: string;
+  quoteSent?: string;
+  validUntil?: string | null;
+  expired?: boolean;
+  canDecline?: boolean;
+  /** Phase 18 D5: Extend the quote's expiry (owner/admin; no linked or in-flight invoice). */
+  canExtend?: boolean;
 };
+
+/** Which /orders tab the rows belong to (Phase 18 UI item 2). */
+export type OrdersVariant = "orders" | "quotes" | "declined";
 
 type Props = {
   orders: OrderRow[];
+  variant?: OrdersVariant;
   canDelete?: boolean;
   canSelect?: boolean;
   sort?: "identifier" | "status";
   direction?: "asc" | "desc";
   sortHrefs?: { identifier: string; status: string };
 };
+
+export function formatValidUntil(o: Pick<OrderRow, "validUntil">): string {
+  return o.validUntil ? formatDate(`${o.validUntil}T00:00:00`) : "—";
+}
+
+// Phase 18 D5 / UI 12: Extend opens the quotation with Valid until focused.
+export function ExtendQuoteLink({ orderId }: { orderId: string }) {
+  return (
+    <Link href={`/orders/${orderId}?focus=expiry`}
+      className="inline-flex min-h-11 items-center px-2 text-xs font-medium text-teal-700 hover:text-teal-900 sm:min-h-0 sm:py-1">
+      Extend
+    </Link>
+  );
+}
+
+export function ExpiredChip() {
+  return (
+    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700">
+      Expired
+    </span>
+  );
+}
 
 export function productLineLabel(line: "curtain" | "mesh"): string {
   return line === "mesh" ? "Mesh" : "Curtains & Blinds";
@@ -106,15 +145,20 @@ function SortableHeader({
 
 export function OrdersTable({
   orders,
+  variant = "orders",
   canDelete = false,
   canSelect = false,
   sort,
   direction = "asc",
   sortHrefs = { identifier: "/orders?sort=identifier&dir=asc", status: "/orders?sort=status&dir=asc" },
 }: Props) {
+  const fulfilment = variant === "orders";
+  const quotes = variant === "quotes";
+  const declinedTab = variant === "declined";
+  const hasActions = canDelete || orders.some((o) => o.canDecline || o.canExtend);
   return (
     <div className="hidden overflow-x-auto rounded-lg border border-slate-200 bg-white md:block">
-      <table className={`w-full ${canSelect ? "min-w-[106rem]" : "min-w-[103rem]"} text-sm`}>
+      <table className={`w-full ${fulfilment ? canSelect ? "min-w-[106rem]" : "min-w-[103rem]" : "min-w-[64rem]"} text-sm`}>
         <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
           <tr>
             {canSelect && (
@@ -131,19 +175,22 @@ export function OrdersTable({
             <th className="text-left px-4 py-3 font-medium">Customer</th>
             <th className="text-left px-4 py-3 font-medium">Development</th>
             <th className="text-left px-4 py-3 font-medium">Product</th>
-            <th className="min-w-72 px-4 py-3 text-left font-medium">Shippable items / freight</th>
+            {fulfilment && <th className="min-w-72 px-4 py-3 text-left font-medium">Shippable items / freight</th>}
             <th className="text-left px-4 py-3 font-medium">Move-in</th>
-            <th className="text-left px-4 py-3 font-medium">Installation date</th>
+            {fulfilment && <th className="text-left px-4 py-3 font-medium">Installation date</th>}
             <SortableHeader
               label="Status"
               active={sort === "status"}
               direction={direction}
               href={sortHrefs.status}
             />
-            <th className="whitespace-nowrap text-left px-4 py-3 font-medium">Elapsed time</th>
+            {fulfilment && <th className="whitespace-nowrap text-left px-4 py-3 font-medium">Elapsed time</th>}
+            {quotes && <th className="whitespace-nowrap text-left px-4 py-3 font-medium">Sent</th>}
+            {quotes && <th className="whitespace-nowrap text-left px-4 py-3 font-medium">Valid until</th>}
+            {declinedTab && <th className="whitespace-nowrap text-left px-4 py-3 font-medium">Declined</th>}
             <th className="text-right px-4 py-3 font-medium">Price</th>
             <th className="text-left px-4 py-3 font-medium">Consultant</th>
-            {canDelete && <th className="text-right px-4 py-3 font-medium">Actions</th>}
+            {hasActions && <th className="text-right px-4 py-3 font-medium">Actions</th>}
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-100">
@@ -179,21 +226,45 @@ export function OrdersTable({
               <td className="px-4 py-3 text-slate-600">
                 {productLineLabel(o.product_line)}
               </td>
-              <td className="px-4 py-3 text-slate-600">
-                <OrderShipmentItems order={o} />
-              </td>
+              {fulfilment && (
+                <td className="px-4 py-3 text-slate-600">
+                  <OrderShipmentItems order={o} />
+                </td>
+              )}
               <td className="px-4 py-3 text-slate-600">
                 {formatDate(o.move_in_date)}
               </td>
-              <td className="px-4 py-3 text-slate-600">
-                {formatDate(o.installation_date)}
-              </td>
+              {fulfilment && (
+                <td className="px-4 py-3 text-slate-600">
+                  {formatDate(o.installation_date)}
+                </td>
+              )}
               <td className="whitespace-nowrap px-4 py-3">
-                <StatusBadge status={o.current_status} />
+                <StatusBadge status={o.current_status} declined={o.declined} notSubmitted={o.notSubmitted} />
               </td>
-              <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">
-                {o.statusCounter ?? "—"}
-              </td>
+              {fulfilment && (
+                <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">
+                  {o.statusCounter ?? "—"}
+                </td>
+              )}
+              {quotes && (
+                <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">
+                  {o.quoteSent ?? "—"}
+                </td>
+              )}
+              {quotes && (
+                <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">
+                  <span className="inline-flex items-center gap-1.5">
+                    {formatValidUntil(o)}
+                    {o.expired && <ExpiredChip />}
+                  </span>
+                </td>
+              )}
+              {declinedTab && (
+                <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600">
+                  {o.declinedLabel ?? "—"}
+                </td>
+              )}
               <td className="px-4 py-3 text-right font-medium">
                 <span className="inline-flex items-center gap-1.5">
                   {o.isStale && (
@@ -210,17 +281,25 @@ export function OrdersTable({
               <td className="px-4 py-3 text-slate-600">
                 {o.consultant_name ?? "—"}
               </td>
-              {canDelete && (
+              {hasActions && (
                 <td className="px-2 py-3 text-right">
-                  <DeleteOrderDialog
-                    orderId={o.id}
-                    orderIdentifier={primaryOrderIdentifier(
-                      o.order_reference,
-                      o.display_id,
+                  <span className="inline-flex items-center justify-end gap-1">
+                    {o.canExtend && <ExtendQuoteLink orderId={o.id} />}
+                    {o.canDecline && (
+                      <DeclineQuoteDialog quotes={[{ id: o.id, displayId: o.display_id }]} variant="row" />
                     )}
-                    customerName={o.customer_name}
-                    compact
-                  />
+                    {canDelete && (
+                      <DeleteOrderDialog
+                        orderId={o.id}
+                        orderIdentifier={primaryOrderIdentifier(
+                          o.order_reference,
+                          o.display_id,
+                        )}
+                        customerName={o.customer_name}
+                        compact
+                      />
+                    )}
+                  </span>
                 </td>
               )}
             </tr>
@@ -229,7 +308,7 @@ export function OrdersTable({
       </table>
       {orders.length === 0 && (
         <div className="text-center py-12 text-sm text-slate-500">
-          No orders match your filters.
+          No {variant === "quotes" ? "quotes" : variant === "declined" ? "declined quotes" : "orders"} match your filters.
         </div>
       )}
     </div>

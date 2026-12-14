@@ -13,6 +13,7 @@ import type { LeadBatchError, LeadBatchSnapshot } from "@/lib/leads/batch-draft"
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { collisionMessage } from "@/lib/customers/collision";
 import { UserFacingError } from "@/lib/user-facing-error";
+import { bandRefusal, guardErrorMessage, loadCurrentCycleJobsByLead } from "@/lib/leads/job-band";
 
 const TERMINAL_STAGES = new Set(["Lost", "Not Qualified"]);
 const MAX_BATCH = 50;
@@ -31,8 +32,8 @@ const editableSelect = [
   sql<string | null>`move_in_date::text`.as("move_in_date_text"),
   "action_detail", "mobile", "development", "inbound_outbound", "contact_channel",
   "source", "primary_product", "keys_collected", "interaction_summary",
-  "quotation_breakdown", "historical_summary", "latest_quote_note",
-  "renovation_buying_stage", "engagement_quality", "latest_quote_cents",
+  "historical_summary",
+  "renovation_buying_stage", "engagement_quality", "estimated_value_cents",
   "assigned_consultant_id", "owner_id", "is_archived", "updated_at", "customer_id", "telegram_chat_id",
 ] as const;
 
@@ -72,16 +73,24 @@ export async function saveLeadBatch(input: unknown): Promise<
   // no-write: report it as a batch error, never a thrown (redacted) failure.
   const outcome = await runAtomic(() => db.transaction().execute(async (trx) => {
     // Lock every row in id order so concurrent batches cannot deadlock.
-    const beforeRows = await trx.selectFrom("leads").select(editableSelect)
+    const beforeRows = await trx.selectFrom("leads").select([...editableSelect, "merged_into_lead_id"])
       .where("id", "in", items.map(item => item.id)).orderBy("id").forUpdate().execute();
-    const before = new Map(beforeRows.map(row => [row.id, row as SnapshotRow]));
+    const before = new Map(beforeRows.map(row => [row.id, row as SnapshotRow & { merged_into_lead_id: string | null }]));
+    // Phase 18 §D: a stage change on a lead whose current enquiry has a live
+    // job must stay inside the job's band — refused per row, before any write.
+    const stageChanging = items.filter(item => {
+      const stage = (item.patch as Patch).funnel_stage;
+      const row = before.get(item.id);
+      return row && stage !== undefined && stage !== row.funnel_stage;
+    }).map(item => item.id);
+    const jobsByLead = await loadCurrentCycleJobsByLead(trx, stageChanging);
     const errors: LeadBatchError[] = [];
     const applicable: { item: (typeof items)[number]; row: SnapshotRow; set: Record<string, unknown>; contact?: { name: string; mobile: string | null } }[] = [];
     const skipped: string[] = [];
     for (const item of items) {
       const row = before.get(item.id);
       if (!row) { errors.push({ leadId: item.id, kind: "missing", message: "This lead no longer exists." }); continue; }
-      if (row.is_archived) { errors.push({ leadId: item.id, kind: "archived", message: "This lead was archived and can no longer be edited.", latest: toSnapshot(row) }); continue; }
+      if (row.is_archived || row.merged_into_lead_id) { errors.push({ leadId: item.id, kind: "archived", message: "This lead was archived and can no longer be edited.", latest: toSnapshot(row) }); continue; }
       if (Math.floor(row.updated_at.getTime()) !== Math.floor(item.expected_updated_at.getTime())) {
         errors.push({ leadId: item.id, kind: "conflict", message: "Someone else saved this lead after you opened it.", latest: toSnapshot(row) }); continue;
       }
@@ -92,7 +101,11 @@ export async function saveLeadBatch(input: unknown): Promise<
         const effectiveOwner = row.assigned_consultant_id ?? row.owner_id;
         if (patch.owner_id !== effectiveOwner) { set.owner_id = patch.owner_id; set.assigned_consultant_id = patch.owner_id; }
       }
-      if (patch.funnel_stage !== undefined && patch.funnel_stage !== row.funnel_stage) set.funnel_stage = patch.funnel_stage;
+      if (patch.funnel_stage !== undefined && patch.funnel_stage !== row.funnel_stage) {
+        const refusal = bandRefusal(jobsByLead.get(item.id) ?? [], patch.funnel_stage);
+        if (refusal) { errors.push({ leadId: item.id, kind: "validation", field: "funnel_stage", message: refusal }); continue; }
+        set.funnel_stage = patch.funnel_stage;
+      }
       if (patch.closure_reason !== undefined && patch.closure_reason !== row.closure_reason) set.closure_reason = patch.closure_reason;
       if (patch.last_outcome !== undefined && patch.last_outcome !== row.last_outcome) set.last_outcome = patch.last_outcome;
       if (patch.next_action_date !== undefined && patch.next_action_date !== row.next_action_date_text) set.next_action_date = patch.next_action_date;
@@ -106,14 +119,12 @@ export async function saveLeadBatch(input: unknown): Promise<
       if (patch.primary_product !== undefined && patch.primary_product !== row.primary_product) set.primary_product = patch.primary_product;
       if (patch.keys_collected !== undefined && patch.keys_collected !== row.keys_collected) set.keys_collected = patch.keys_collected;
       if (patch.interaction_summary !== undefined && patch.interaction_summary !== row.interaction_summary) set.interaction_summary = patch.interaction_summary;
-      if (patch.quotation_breakdown !== undefined && patch.quotation_breakdown !== row.quotation_breakdown) set.quotation_breakdown = patch.quotation_breakdown;
       if (patch.historical_summary !== undefined && patch.historical_summary !== row.historical_summary) set.historical_summary = patch.historical_summary;
-      if (patch.latest_quote_note !== undefined && patch.latest_quote_note !== row.latest_quote_note) set.latest_quote_note = patch.latest_quote_note;
       if (patch.renovation_buying_stage !== undefined && patch.renovation_buying_stage !== row.renovation_buying_stage) set.renovation_buying_stage = patch.renovation_buying_stage;
       if (patch.engagement_quality !== undefined && patch.engagement_quality !== row.engagement_quality) set.engagement_quality = patch.engagement_quality;
-      if (patch.latest_quote_sgd !== undefined) {
-        const cents = patch.latest_quote_sgd === null ? null : Math.round(patch.latest_quote_sgd * 100);
-        if (cents !== row.latest_quote_cents) set.latest_quote_cents = cents;
+      if (patch.estimated_value_sgd !== undefined) {
+        const cents = patch.estimated_value_sgd === null ? null : Math.round(patch.estimated_value_sgd * 100);
+        if (cents !== row.estimated_value_cents) set.estimated_value_cents = cents;
       }
       // An unchanged record is skipped outright: no timestamp or audit writes,
       // and a legacy closed record missing its reason cannot block the batch.
@@ -211,6 +222,10 @@ export async function saveLeadBatch(input: unknown): Promise<
     }
     return { ok: true as const, saved, skipped };
   })).catch((error: unknown) => {
+    // The database guard (raced past the pre-check) names the job; report it
+    // as a batch error rather than a redacted throw.
+    const guarded = guardErrorMessage(error, "");
+    if (guarded) return { ok: false as const, errors: [{ leadId: "", kind: "validation" as const, field: "funnel_stage", message: guarded }] };
     const readable = identityWriteError(error);
     if (readable instanceof UserFacingError) {
       return { ok: false as const, errors: [{ leadId: "", kind: "validation" as const, message: readable.message }] };

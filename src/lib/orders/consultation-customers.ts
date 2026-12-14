@@ -1,6 +1,8 @@
 import "server-only";
 
+import { sql } from "kysely";
 import { db } from "@/lib/db/kysely";
+import { liveLeadSql } from "@/lib/leads/live-lead";
 import { ATTEND_APPOINTMENT_STAGE } from "@/lib/leads/funnel-types";
 
 import {
@@ -12,12 +14,12 @@ import {
  * Attend Appointment leads with a scheduled booking and no order yet — the
  * "Appointment leads" optgroup in the consultation picker. A new scheduled
  * lead qualifies on its own row only: an old paid order on the same customer
- * can never disqualify it, because the gate is THIS lead having no order.
+ * can never disqualify it, because the gate is THIS lead having no job in its
+ * current enquiry.
  */
 export async function loadConsultationLeadRows() {
   return db
     .selectFrom("leads")
-    .leftJoin("orders", "orders.lead_id", "leads.id")
     .innerJoin("appointments", (join) => join
       .onRef("appointments.lead_id", "=", "leads.id")
       .on("appointments.status", "=", "scheduled"))
@@ -29,9 +31,11 @@ export async function loadConsultationLeadRows() {
       "appointments.development as appointment_development",
       "leads.development as lead_development",
     ])
-    .where("leads.is_archived", "=", false)
+    .where(liveLeadSql())
     .where("leads.funnel_stage", "=", ATTEND_APPOINTMENT_STAGE)
-    .where("orders.id", "is", null)
+    // Phase 18 §C: the stage gate is for the first job of an enquiry, so the
+    // picker offers a lead with no job yet in its current enquiry.
+    .where(sql<boolean>`not exists (select 1 from public.orders o where o.lead_id = leads.id and o.lead_cycle = leads.cycle)`)
     .orderBy("leads.updated_at", "desc")
     .execute();
 }

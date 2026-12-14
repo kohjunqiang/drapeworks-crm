@@ -4,8 +4,22 @@ import type { DB, JsonObject } from "../db/schema";
 import { UserFacingError } from "../user-facing-error";
 import { lockIdentityKeys } from "./identity";
 import { mobileKey } from "./identity-key";
+import { mergeLeadsIntoCycles } from "./lead-merge";
+import { lockedSurvivorLeadId, MERGE_SURVIVOR_LOCKED_MESSAGE } from "./merge-survivor";
 
 type Trx = Transaction<DB>;
+
+/** Phase 18 §A / G: one customer's live lead (its current enquiry). */
+export type MergeEnquiry = {
+  customerId: string;
+  leadId: string;
+  leadRef: string;
+  funnelStage: string;
+  cycle: number;
+  open: boolean;
+  hasScheduledAppointment: boolean;
+  liveQuoteDisplayIds: string[];
+};
 
 export type MergePlan = {
   aId: string;
@@ -28,6 +42,10 @@ export type MergePlan = {
   orderDisplayIds: string[];
   appointmentIds: string[];
   appointmentCount: number;
+  /** Both customers' live leads; two of them merge into enquiries of one lead. */
+  enquiries: MergeEnquiry[];
+  /** The enquiry that survives unless an admin picks the other one. */
+  defaultSurvivorLeadId: string | null;
   refusal: string | null;
   fingerprint: string;
 };
@@ -35,6 +53,8 @@ export type MergePlan = {
 export type ExecuteMergeResult = {
   survivorId: string;
   loserId: string;
+  /** Phase 18: the lead that kept the other as earlier enquiries, if two merged. */
+  survivorLeadId: string | null;
   /** Moved appointments still scheduled: the only ones Calendar re-syncs. */
   scheduledAppointmentIds: string[];
   moved: {
@@ -107,6 +127,7 @@ function makeFingerprint(plan: Omit<MergePlan, "fingerprint">): string {
     leadIds: plan.leadIds,
     orderIds: plan.orderIds,
     appointmentIds: plan.appointmentIds,
+    enquiries: plan.enquiries,
     refusal: plan.refusal,
   });
 }
@@ -128,7 +149,7 @@ export async function planMerge(trx: Trx, aId: string, bId: string): Promise<Mer
     zohoContacts(trx, ids),
     trx
       .selectFrom("leads")
-      .select(["id", "lead_ref", "customer_id", "lead_status", "is_archived"])
+      .select(["id", "lead_ref", "customer_id", "lead_status", "is_archived", "merged_into_lead_id", "funnel_stage", "cycle", "created_at", "last_contact_at"])
       .where("customer_id", "in", ids)
       .orderBy("created_at", "asc")
       .execute(),
@@ -171,9 +192,43 @@ export async function planMerge(trx: Trx, aId: string, bId: string): Promise<Mer
     lead.customer_id === id && !lead.is_archived && (lead.lead_status === "Active" || lead.lead_status === "Unresponsive")
   );
 
+  // Phase 18 §A: each customer has at most one live lead. When both do, the
+  // merge folds them into enquiries of one lead (lead-merge.ts, the same
+  // rules as repair step 3).
+  const liveLeads = leads.filter((lead) => !lead.is_archived && !lead.merged_into_lead_id);
+  const liveIds = liveLeads.map((lead) => lead.id);
+  const [scheduledRows, quoteRows] = liveIds.length ? await Promise.all([
+    trx.selectFrom("appointments").select("lead_id")
+      .where("lead_id", "in", liveIds).where("status", "=", "scheduled").execute(),
+    trx.selectFrom("orders").select(["lead_id", "display_id"])
+      .innerJoin("leads", "leads.id", "orders.lead_id")
+      .where("orders.lead_id", "in", liveIds)
+      .where("orders.stage", "=", "quote").where("orders.is_draft", "=", false)
+      .where(sql<boolean>`orders.lead_cycle = leads.cycle`)
+      .orderBy("orders.created_at").execute(),
+  ]) : [[], []];
+  const enquiries: MergeEnquiry[] = [aId, bId].flatMap((customerId) => liveLeads
+    .filter((lead) => lead.customer_id === customerId)
+    .map((lead) => ({
+      customerId,
+      leadId: lead.id,
+      leadRef: lead.lead_ref,
+      funnelStage: lead.funnel_stage,
+      cycle: lead.cycle,
+      open: lead.lead_status === "Active" || lead.lead_status === "Unresponsive",
+      hasScheduledAppointment: scheduledRows.some((row) => row.lead_id === lead.id),
+      liveQuoteDisplayIds: quoteRows.filter((row) => row.lead_id === lead.id).map((row) => row.display_id),
+    })));
+  const defaultSurvivorLeadId = defaultSurvivingEnquiry(liveLeads, survivor.id);
+
   let refusal: string | null = null;
+  if (enquiries.length === 2 && enquiries.every((enquiry) => enquiry.hasScheduledAppointment)) {
+    refusal = "Both customers' leads have a scheduled appointment. Cancel or complete one before merging them.";
+  }
   if (a.merged_into_id || b.merged_into_id) {
     refusal = "One of these customers has already been merged.";
+  } else if (refusal) {
+    // Two scheduled appointments: kept from above.
   } else if (aZoho && bZoho) {
     refusal = `Cannot merge because both customers are linked to Zoho contacts (${aZoho} and ${bZoho}).`;
   } else {
@@ -186,7 +241,7 @@ export async function planMerge(trx: Trx, aId: string, bId: string): Promise<Mer
       const survivorLink = survivorZoho
         ? `is linked to Zoho contact ${survivorZoho}`
         : "has no Zoho contact";
-      refusal = `Cannot merge: ${survivor.name} ${survivorLink}, but jobs reference Zoho contact ${invalid.join(", ")}. Every job must use the surviving customer's Zoho contact.`;
+      refusal = `Cannot merge: ${survivor.name} ${survivorLink}, but quotes or orders reference Zoho contact ${invalid.join(", ")}. Every quote and order must use the surviving customer's Zoho contact.`;
     }
   }
 
@@ -211,15 +266,47 @@ export async function planMerge(trx: Trx, aId: string, bId: string): Promise<Mer
     orderDisplayIds: loserOrders.map((order) => order.display_id),
     appointmentIds: loserAppointments.map((appointment) => appointment.id),
     appointmentCount: loserAppointments.length,
+    enquiries,
+    defaultSurvivorLeadId,
     refusal,
   };
   return { ...base, fingerprint: makeFingerprint(base) };
 }
 
-/** The narrower consultant Link rule. Admins use the A-Z-checked plan itself. */
+/**
+ * Repair step 3's survivor rule: the open lead; both open → the latest
+ * contact (then the surviving customer's lead); none open → the latest
+ * created.
+ */
+export function defaultSurvivingEnquiry(
+  liveLeads: ReadonlyArray<{ id: string; customer_id: string; lead_status: string; created_at: Date; last_contact_at: Date | null }>,
+  survivorCustomerId: string,
+): string | null {
+  if (liveLeads.length === 0) return null;
+  if (liveLeads.length === 1) return liveLeads[0].id;
+  const open = liveLeads.filter((lead) => lead.lead_status === "Active" || lead.lead_status === "Unresponsive");
+  if (open.length === 1) return open[0].id;
+  const time = (value: Date | null) => value ? new Date(value).getTime() : 0;
+  const pool = open.length ? open : liveLeads;
+  const sorted = [...pool].sort((x, y) => open.length
+    ? time(y.last_contact_at) - time(x.last_contact_at)
+      || Number(y.customer_id === survivorCustomerId) - Number(x.customer_id === survivorCustomerId)
+    : time(y.created_at) - time(x.created_at));
+  return sorted[0].id;
+}
+
+/**
+ * The narrower consultant Link rule. Admins use the A-Z-checked plan itself.
+ * Phase 18 §A: refused when both leads are open or both have a scheduled
+ * appointment ("Ask an admin to merge"), and when both customers have jobs.
+ */
 export function linkAllowed(plan: MergePlan): boolean {
   if (plan.refusal) return false;
   if (plan.survivorJobCount > 0 && plan.loserJobCount > 0) return false;
+  if (plan.enquiries.length === 2) {
+    if (plan.enquiries.every((enquiry) => enquiry.open)) return false;
+    if (plan.enquiries.every((enquiry) => enquiry.hasScheduledAppointment)) return false;
+  }
   return !(plan.survivorHasOpenLead && plan.loserHasOpenLead);
 }
 
@@ -255,6 +342,7 @@ export async function executeMerge(
   preview: MergePlan,
   actorId: string,
   source: "admin" | "link" | "repair",
+  options: { survivorLeadId?: string | null } = {},
 ): Promise<ExecuteMergeResult> {
   if (preview.refusal) throw new UserFacingError(preview.refusal);
   await sql`set constraints public.orders_lead_customer_id_fkey deferred`.execute(trx);
@@ -323,6 +411,33 @@ export async function executeMerge(
   }
   if (movedAppointmentIds.length > 0) {
     await trx.updateTable("appointments").set({ customer_id: survivor.id }).where("id", "in", movedAppointmentIds).execute();
+  }
+
+  // Phase 18 §A / G: two live leads become enquiries of one lead, under the
+  // repair actor and deferred FK set above (lead-merge.ts, as repair step 3).
+  // The other enquiry's live quotes carry into the survivor's current one.
+  // This runs before the leads move: the merged-away lead is archived first,
+  // so the one-live-lead-per-customer index never sees two live leads.
+  let survivorLeadId: string | null = current.defaultSurvivorLeadId;
+  let leadMerge: JsonObject | null = null;
+  if (current.enquiries.length === 2) {
+    // Spec 21b: exactly one open enquiry → it survives, whatever was picked.
+    const locked = lockedSurvivorLeadId(current.enquiries);
+    if (locked && options.survivorLeadId && options.survivorLeadId !== locked) throw new UserFacingError(MERGE_SURVIVOR_LOCKED_MESSAGE);
+    const chosen = locked ?? options.survivorLeadId ?? current.defaultSurvivorLeadId;
+    if (!chosen || !current.enquiries.some((enquiry) => enquiry.leadId === chosen)) {
+      throw new UserFacingError("Choose which enquiry survives the merge.");
+    }
+    const other = current.enquiries.find((enquiry) => enquiry.leadId !== chosen)!;
+    const result = await mergeLeadsIntoCycles(trx, {
+      survivorId: chosen,
+      loserIds: [other.leadId],
+      actorId,
+      source: "user",
+      mergingCustomerIds: [survivor.id, loser.id],
+    });
+    survivorLeadId = result.survivorId;
+    leadMerge = { survivor_lead_id: result.survivorId, merged_lead_ids: result.loserIds, survivor_cycle: result.survivorCycle };
   }
   if (movedLeadIds.length > 0) {
     await trx.updateTable("leads").set({ customer_id: survivor.id, updated_at: new Date() }).where("id", "in", movedLeadIds).execute();
@@ -408,6 +523,7 @@ export async function executeMerge(
     copied_to_survivor: copiedFields,
     survivor_zoho_contact_id: current.survivorZohoContactId,
     merged_zoho_contact_id: current.loserZohoContactId,
+    ...(leadMerge ? { lead_merge: leadMerge } : {}),
   };
   await trx.insertInto("customer_merges").values({
     survivor_id: survivor.id,
@@ -425,6 +541,7 @@ export async function executeMerge(
   return {
     survivorId: survivor.id,
     loserId: loser.id,
+    survivorLeadId,
     scheduledAppointmentIds: scheduled.map((row) => row.id),
     moved: {
       leadIds: movedLeadIds,

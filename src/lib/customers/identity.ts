@@ -1,5 +1,6 @@
 import { sql, type Selectable, type Transaction, type UpdateObject } from "kysely";
 
+import { liveLeadSql } from "../leads/live-lead";
 import type { Customers, DB } from "../db/schema";
 import { UserFacingError } from "../user-facing-error";
 import { mobileChanged, mobileKey, normalizeTelegramChatId } from "./identity-key";
@@ -185,7 +186,7 @@ async function leadForCustomer(
     .selectFrom("leads")
     .select(["id", "lead_ref"])
     .where("customer_id", "=", customerId)
-    .where("is_archived", "=", false)
+    .where(liveLeadSql())
     .orderBy(sql`case when lead_status in ('Active', 'Unresponsive') then 0 else 1 end`)
     .orderBy("created_at", "desc")
     .limit(1)

@@ -26,6 +26,12 @@ export const assumptionsSchema = z.object({
   // rail is two runs of the same rail, so it bills twice the width. It has no
   // sale price — we never bill it — which is why it is here and not an add-on.
   trackCostRmb: z.coerce.number().min(0).max(10_000_000),
+  // Phase 18 (PM S10): days a sent quote stays valid when its quotation has
+  // no expiry date of its own. Whole days, 1–365.
+  quoteValidDaysDefault: z.coerce.number()
+    .int("Enter a whole number of days")
+    .min(1, "Enter at least 1 day")
+    .max(365, "Enter at most 365 days"),
 }).refine((v) => v.meshAirFreightCapRmb >= v.airFreightFloorRmb, {
   message: "Mesh air freight max must be at least the air freight min.",
   path: ["meshAirFreightCapRmb"],
@@ -56,6 +62,7 @@ export type AssumptionsRow = {
   min_margin_bps: number;
   min_margin_carousell_bps: number;
   track_cost_rmb_cents_per_m: number;
+  quote_valid_days_default: number;
 };
 
 const pct = (n: number) => Math.round(n * 100); // 9(%)   → 900
@@ -82,6 +89,7 @@ export function assumptionsToStorage(h: AssumptionsInput): AssumptionsRow {
     min_margin_bps: pct(h.minMarginPct),
     min_margin_carousell_bps: pct(h.minMarginCarousellPct),
     track_cost_rmb_cents_per_m: cents(h.trackCostRmb),
+    quote_valid_days_default: h.quoteValidDaysDefault,
   };
 }
 
@@ -105,6 +113,7 @@ export function assumptionsFromStorage(r: AssumptionsRow): AssumptionsInput {
     minMarginPct: r.min_margin_bps / 100,
     minMarginCarousellPct: r.min_margin_carousell_bps / 100,
     trackCostRmb: r.track_cost_rmb_cents_per_m / 100,
+    quoteValidDaysDefault: r.quote_valid_days_default,
   };
 }
 

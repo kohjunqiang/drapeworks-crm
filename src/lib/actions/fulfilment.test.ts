@@ -6,12 +6,20 @@ const mocks = vi.hoisted(() => ({
   role: vi.fn(),
   revalidatePath: vi.fn(),
   sync: vi.fn(),
+  // Phase 18 visibility: ops sessions read the job's stage first.
+  selectFrom: vi.fn(() => {
+    const chain: Record<string, unknown> = {};
+    chain.select = () => chain;
+    chain.where = () => chain;
+    chain.executeTakeFirst = async () => ({ stage: "order" });
+    return chain;
+  }),
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.role }));
 vi.mock("@/lib/db/kysely", () => ({
-  db: { transaction: mocks.transaction, updateTable: mocks.updateTable },
+  db: { transaction: mocks.transaction, updateTable: mocks.updateTable, selectFrom: mocks.selectFrom },
 }));
 vi.mock("@/lib/calendar/fulfilment-sync", () => ({
   syncFulfilmentArrangement: mocks.sync,
@@ -65,7 +73,7 @@ function setup(
         executeTakeFirst: async () => undefined,
       };
       if (table === "orders") {
-        chain.executeTakeFirst = async () => ({ current_status: state.status });
+        chain.executeTakeFirst = async () => ({ current_status: state.status, stage: "order" });
       } else if (table === "order_shipments") {
         chain.execute = async () => opts.shipments ?? [];
       } else if (table === "fulfilment_arrangements") {
@@ -129,7 +137,7 @@ const statusEvents = (events: { table: string; values: Record<string, unknown> }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.role.mockResolvedValue({ user: { id: "ops-user" } });
+  mocks.role.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
   mocks.sync.mockResolvedValue({ ok: true });
 });
 
@@ -301,6 +309,7 @@ function setupDetails(
           id: orderId,
           current_status: opts.status ?? "fulfilment",
           product_line: opts.productLine ?? "curtain",
+          stage: "order",
         });
       } else if (table === "rooms") {
         chain.execute = async () => [{ id: roomId }];
@@ -546,5 +555,18 @@ describe("resetInstallerLink", () => {
     await expect(
       resetInstallerLink({ order_id: orderId }),
     ).rejects.toThrow("No active installation booking");
+  });
+
+  // Phase 18 §C: a quote does not exist for ops.
+  it("refuses ops on a quote as not found before touching the booking", async () => {
+    mocks.selectFrom.mockImplementationOnce(() => {
+      const chain: Record<string, unknown> = {};
+      chain.select = () => chain;
+      chain.where = () => chain;
+      chain.executeTakeFirst = async () => ({ stage: "quote" });
+      return chain;
+    });
+    await expect(resetInstallerLink({ order_id: orderId })).rejects.toThrow("Order not found");
+    expect(mocks.updateTable).not.toHaveBeenCalled();
   });
 });

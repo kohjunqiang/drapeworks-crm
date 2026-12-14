@@ -103,30 +103,25 @@ function fakeTransaction(options: {
 describe("completeAppointmentForOrder", () => {
   beforeEach(() => vi.useRealTimers());
 
-  it("atomically completes a scheduled appointment and advances its lead", async () => {
+  // Phase 18 §E: the consultation completes its appointment only. The lead's
+  // stage follows the new job through the database derive — the app writes
+  // no lead row and no lead stage event (the appointment fallback is gone).
+  it("atomically completes a scheduled appointment without writing the lead", async () => {
     const { trx, inserts, updates } = fakeTransaction({ appointmentStatus: "scheduled" });
 
     await completeAppointmentForOrder(trx, "appointment-1", "lead-1", "user-1");
 
-    expect(updates.map(item => item.table)).toEqual(["appointments", "leads"]);
-    expect(inserts.map(item => item.table)).toEqual([
-      "appointment_events",
-      "lead_stage_events",
-    ]);
-    expect(updates[1].values).toMatchObject({
-      funnel_stage: "Send Quotation",
-      last_outcome: null,
-      next_action_date: null,
-    });
+    expect(updates.map(item => item.table)).toEqual(["appointments"]);
+    expect(inserts.map(item => item.table)).toEqual(["appointment_events"]);
   });
 
-  it("advances a directly selected lead when no appointment was linked", async () => {
+  it("writes nothing for a directly selected lead when no appointment was linked", async () => {
     const { trx, inserts, updates } = fakeTransaction({});
 
     await completeAppointmentForOrder(trx, null, "lead-1", "user-1");
 
-    expect(updates.map(item => item.table)).toEqual(["leads"]);
-    expect(inserts.map(item => item.table)).toEqual(["lead_stage_events"]);
+    expect(updates).toEqual([]);
+    expect(inserts).toEqual([]);
   });
 
   it("does not duplicate completion history for an already completed appointment", async () => {
@@ -137,7 +132,7 @@ describe("completeAppointmentForOrder", () => {
 
     await completeAppointmentForOrder(trx, "appointment-1", "lead-1", "user-1");
 
-    expect(updates.map(item => item.table)).toEqual(["leads"]);
+    expect(updates).toEqual([]);
     expect(inserts).toEqual([]);
   });
 

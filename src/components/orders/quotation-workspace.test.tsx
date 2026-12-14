@@ -22,7 +22,7 @@ vi.mock("@/lib/actions/quotations", () => ({
   syncQuotationUi: vi.fn(),
 }));
 
-import { QuotationWorkspace } from "./quotation-workspace";
+import { expiryFocusAction, QuotationWorkspace } from "./quotation-workspace";
 
 const GENERATED = [
   "For the following rooms and configurations,",
@@ -119,5 +119,79 @@ describe("QuotationWorkspace mesh description", () => {
   it("offers no fill button for a mesh order with nothing to generate", () => {
     const html = render({ generatedDescription: "" });
     expect(html).not.toContain("Fill from rooms");
+  });
+});
+
+// X1: the Extend deep link renders the quotation workspace on a SENT quote
+// (invoice stage) with the details open and an editable Valid until.
+describe("QuotationWorkspace Extend deep link", () => {
+  const sentQuote: NonNullable<Props["quote"]> = {
+    id: "q-sent",
+    revision: 1,
+    status: "sent",
+    issueDate: "2026-12-01",
+    expiryDate: "2026-12-08",
+    lines: [{ zohoItemId: null, name: "Curtains", description: "Synthetic", quantity: 1, rateCents: 240_000, discountPercent: 0 }],
+    totalCents: 240_000,
+    customerMessage: "",
+    notes: "",
+    terms: "",
+    estimateNumber: "EST-0001",
+    invoiceNumber: null,
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    syncError: null,
+    invoiceSyncState: "none",
+    invoiceSyncError: null,
+    paymentNumber: null,
+    paymentSyncState: "none",
+    paymentSyncError: null,
+    hasZohoEstimate: true,
+    hasZohoInvoice: false,
+    hasPdf: true,
+    sentAt: "2026-12-01T02:00:00.000Z",
+  };
+
+  it("opens the details with an editable Valid until for a sent quote the user manages", () => {
+    const html = render({
+      productLine: "curtain",
+      currentOrderStatus: "quotation_sent",
+      focusExpiry: true,
+      quote: { ...sentQuote },
+    });
+    expect(html).toMatch(/Valid until<input[^>]*type="date"[^>]*value="2026-12-08"/);
+  });
+
+  it("shows Valid until read-only to someone who cannot manage the quote", () => {
+    const html = render({
+      productLine: "curtain",
+      currentOrderStatus: "quotation_sent",
+      focusExpiry: true,
+      canManage: false,
+      quote: { ...sentQuote },
+    });
+    expect(html).not.toMatch(/Valid until<input/);
+    expect(html).toContain("2026-12-08");
+  });
+});
+
+describe("expiryFocusAction (X1 ?focus=expiry)", () => {
+  const base = { focusExpiry: true, done: false, inputEnabled: true, activeIsInput: false, activeIsNeutral: true };
+
+  it("focuses Valid until once it is enabled, whatever held it disabled", () => {
+    expect(expiryFocusAction({ ...base, inputEnabled: false })).toBe("wait");
+    expect(expiryFocusAction(base)).toBe("focus");
+  });
+
+  it("re-focuses after the options load disabled the fieldset and dropped focus to <body>", () => {
+    // focused → fieldset disabled (focus lost) → enabled again, user never left
+    expect(expiryFocusAction({ ...base, activeIsInput: true })).toBe("wait");
+    expect(expiryFocusAction({ ...base, inputEnabled: false })).toBe("wait");
+    expect(expiryFocusAction({ ...base, inputEnabled: true, activeIsNeutral: true })).toBe("focus");
+  });
+
+  it("stops once the user has left the input or focused something else", () => {
+    expect(expiryFocusAction({ ...base, done: true })).toBe("stop");
+    expect(expiryFocusAction({ ...base, activeIsNeutral: false })).toBe("stop");
+    expect(expiryFocusAction({ ...base, focusExpiry: false })).toBe("stop");
   });
 });

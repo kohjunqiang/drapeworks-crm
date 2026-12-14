@@ -37,6 +37,15 @@ import {
   type ExistingCustomerOption,
 } from "./customer-section";
 import { CustomerCollisionNotice } from "@/components/customers/customer-collision-notice";
+import { defaultEnquiryChoice, type EntryLead } from "@/lib/orders/entry-rules";
+import type { SgDate } from "@/lib/leads/sg-date";
+import {
+  EntryOfferNotice,
+  ExistingCustomerEntry,
+  WalkInLeadSource,
+  useConsultationEntry,
+  type EntryOfferState,
+} from "./entry-controls";
 import { isCustomerCollisionRefusal, type CustomerCollisionRefusal } from "@/lib/customers/collision-types";
 import { LiveQuote } from "./live-quote";
 import { PricingSection } from "./pricing-section";
@@ -102,6 +111,12 @@ type Props = {
    * clearable) rather than vanishing. Empty on a new consultation.
    */
   persistedAddonIdsByWindow?: Record<string, string[]>;
+  /** Phase 18 §C: the loaded customer's / lead's live lead (UI 13/14). */
+  entryLead?: EntryLead | null;
+  /** Today in Singapore, for the Add / New 30-day default. */
+  today?: SgDate;
+  /** PM 5: what this form saves — a quote until the deposit makes it an order. */
+  savedNoun?: "Quote" | "Order";
 };
 
 function makeWindow(roomType: RoomType, position: number) {
@@ -252,9 +267,15 @@ export function ConsultationForm({
   roomPhotos,
   windowPhotos,
   persistedAddonIdsByWindow = {},
+  entryLead = null,
+  today,
+  savedNoun = "Quote",
 }: Props) {
   const [pending, startTransition] = useTransition();
   const router = useRouter();
+  // Phase 18 §C: idempotency key, enquiry choice, walk-in source, same-line.
+  const entry = useConsultationEntry(today ? defaultEnquiryChoice(entryLead, today) : null);
+  const walkIn = mode === "create" && !appointment?.leadId && !appointment?.customerId;
 
   const schema = mode === "create" ? orderCreateSchema : orderEditSchema;
   const initial = withWindowClientKeys(
@@ -340,8 +361,15 @@ export function ConsultationForm({
     callback: ({ name }) => { if (name?.startsWith("customer.")) setCollision(null); },
   }), [form]);
 
-  function refused(result: unknown, draft: boolean): result is CustomerCollisionRefusal {
+  function refused(result: unknown, draft: boolean, linkCustomerId?: string): result is CustomerCollisionRefusal {
     if (!isCustomerCollisionRefusal(result)) return false;
+    if (result.entry) {
+      // Disposition A: the form keeps every measurement; the notice (or the
+      // same-line dialog) resolves the enquiry and repeats this save.
+      entry.setOffer({ offer: result.entry, error: result.error, draft, linkCustomerId });
+      if (result.entry.kind !== "same-line") toast.error(result.error);
+      return true;
+    }
     setCollision({ refusal: result, draft });
     toast.error(result.error);
     return true;
@@ -353,9 +381,11 @@ export function ConsultationForm({
     const result = await action({
       ...(payload as Record<string, unknown>),
       link_customer_id: linkCustomerId,
+      ...entry.payload(walkIn),
     }, true);
-    if (refused(result, draft)) return;
+    if (refused(result, draft, linkCustomerId)) return;
     setCollision(null);
+    entry.setOffer(null);
     const saved = {
       ...result,
       roomKeys,
@@ -409,13 +439,16 @@ export function ConsultationForm({
         if (mode === "edit") {
           if (!orderId) throw new Error("Missing order id for edit");
           const roomKeys = rooms.map((room) => room.id);
-                    const result = await updateOrder(
+          // E-S2: submitting a draft runs the entry decision — the answers
+          // to its offer (Add / second quote) travel with the edit.
+          const result = await updateOrder(
             orderId,
-            { ...normalised, link_customer_id: linkCustomerId },
+            { ...normalised, link_customer_id: linkCustomerId, ...entry.payload(false) },
             true,
           );
           if (refused(result, false)) return;
           setCollision(null);
+          entry.setOffer(null);
           const windowKeyToIdMap = windowKeyToId(
             normalised.rooms,
             result.windowIds,
@@ -429,7 +462,7 @@ export function ConsultationForm({
               (await pendingWindowPhotos.upload(windowKeyToIdMap));
             if (failures > 0) {
               toast.error(
-                `Order saved, but ${failures} ${failures === 1 ? "photo" : "photos"} failed to upload. Save changes to retry.`,
+                `${savedNoun} saved, but ${failures} ${failures === 1 ? "photo" : "photos"} failed to upload. Save changes to retry.`,
               );
               return;
             }
@@ -437,8 +470,8 @@ export function ConsultationForm({
           clearDraft();
           toast.success(
             pendingPhotos.hasPending || pendingWindowPhotos.hasPending
-              ? "Order and photos saved"
-              : "Order saved",
+              ? `${savedNoun} and photos saved`
+              : `${savedNoun} saved`,
           );
           router.push(`/orders/${orderId}`);
         } else {
@@ -564,7 +597,17 @@ export function ConsultationForm({
           selectedCustomerId={
             appointment?.leadId ? undefined : appointment?.customerId
           }
+          entrySlot={mode === "create" ? (revertPicker) => walkIn
+            ? <WalkInLeadSource entry={entry} />
+            : <ExistingCustomerEntry lead={entryLead} entry={entry} productLine="curtain"
+                onReopened={() => router.refresh()} onCancelReopen={revertPicker} />
+            : undefined}
         />
+        <EntryOfferNotice entry={entry} pending={pending} onRetry={(state: EntryOfferState) => {
+          router.refresh();
+          if (state.draft) saveAsDraft(state.linkCustomerId);
+          else void submitFinal(state.linkCustomerId)();
+        }} />
         {collision && (
           <CustomerCollisionNotice
             refusal={collision.refusal}
@@ -718,7 +761,7 @@ export function ConsultationForm({
                 ? pendingPhotos.hasPending
                   ? "Save changes & upload photos"
                   : "Save changes"
-                : "Create order"}
+                : "Create quote"}
           </button>
         </FormActionBar>
         </fieldset>

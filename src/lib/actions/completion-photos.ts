@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
-import { requireRole } from "@/lib/auth/require-role";
+import { requireRole, type SessionData } from "@/lib/auth/require-role";
+import { orderVisibleTo } from "@/lib/orders/visibility";
 import { COMPLETION_PHOTO_BUCKET } from "@/lib/db/completion-photos";
 import { db } from "@/lib/db/kysely";
 import { userMessage } from "@/lib/errors";
@@ -27,13 +28,14 @@ function extForMime(mime: string): string {
   return "jpg";
 }
 
-async function assertOrderExists(orderId: string): Promise<void> {
+async function assertOrderExists(session: SessionData, orderId: string): Promise<void> {
   const order = await db
     .selectFrom("orders")
-    .select("id")
+    .select(["id", "stage"])
     .where("id", "=", orderId)
     .executeTakeFirst();
-  if (!order) throw new Error("Order not found");
+  // Ops never see a quote or declined job (Phase 18).
+  if (!order || !orderVisibleTo(session, order)) throw new Error("Order not found");
 }
 
 const requestSchema = z.object({
@@ -44,13 +46,13 @@ const requestSchema = z.object({
 });
 
 export async function requestCompletionPhotoUpload(input: unknown) {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const parsed = requestSchema.parse(input);
   if (!ALLOWED_MIME.has(parsed.mime)) throw new Error("Unsupported file type");
   if (parsed.sizeBytes > MAX_BYTES) {
     throw new Error("File too large (max 10MB)");
   }
-  await assertOrderExists(parsed.orderId);
+  await assertOrderExists(session, parsed.orderId);
 
   const path = `orders/${parsed.orderId}/completion/${randomUUID()}.${extForMime(parsed.mime)}`;
   const { data, error } = await adminClient()
@@ -77,7 +79,7 @@ export async function confirmCompletionPhotoUpload(input: unknown) {
   if (parsed.sizeBytes > MAX_BYTES) {
     throw new Error("File too large (max 10MB)");
   }
-  await assertOrderExists(parsed.orderId);
+  await assertOrderExists(session, parsed.orderId);
   const expectedPrefix = `orders/${parsed.orderId}/completion/`;
   if (!parsed.path.startsWith(expectedPrefix)) {
     throw new Error("Upload path does not match order");
@@ -119,9 +121,9 @@ const cleanupSchema = z.object({
 });
 
 export async function cleanupOrphanCompletionPhoto(input: unknown) {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const parsed = cleanupSchema.parse(input);
-  await assertOrderExists(parsed.orderId);
+  await assertOrderExists(session, parsed.orderId);
   if (!parsed.path.startsWith(`orders/${parsed.orderId}/completion/`)) {
     throw new Error("Cleanup path does not match order");
   }
@@ -132,7 +134,7 @@ export async function cleanupOrphanCompletionPhoto(input: unknown) {
 }
 
 export async function deleteCompletionPhoto(photoId: string): Promise<void> {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   if (typeof photoId !== "string" || photoId.length === 0) {
     throw new Error("Invalid photo id");
   }
@@ -142,6 +144,7 @@ export async function deleteCompletionPhoto(photoId: string): Promise<void> {
     .where("id", "=", photoId)
     .executeTakeFirst();
   if (!photo) throw new Error("Photo not found");
+  await assertOrderExists(session, photo.order_id);
 
   await db.deleteFrom("order_completion_photos").where("id", "=", photo.id).execute();
   const { error } = await adminClient()

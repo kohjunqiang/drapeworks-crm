@@ -51,10 +51,10 @@ describe("Lead priority", () => {
     expect(sortLeadRows(rows,"priority","desc",r=>r.due).at(-1)?.id).toBe("closed");
   });
   it("validates manual fields in create, details and quick edit; rejects manual scores", () => {
-    const common = { name:"Test",contact_channel:"Other",first_initiated_date:"2026-09-15",id:"00000000-0000-4000-8000-000000000001",owner_id:"00000000-0000-4000-8000-000000000002",expected_updated_at:new Date(),funnel_stage:"Qualify Lead",latest_quote_sgd:"",source:"",primary_product:"" };
+    const common = { name:"Test",contact_channel:"Other",first_initiated_date:"2026-09-15",id:"00000000-0000-4000-8000-000000000001",owner_id:"00000000-0000-4000-8000-000000000002",expected_updated_at:new Date(),funnel_stage:"Qualify Lead",estimated_value_sgd:"",source:"",primary_product:"" };
     for (const schema of [leadCreateSchema,leadDetailsSchema,leadQuickEditSchema]) {
       const parsed = schema.parse({...common,renovation_buying_stage:"",engagement_quality:"",priority_score:100});
-      expect(parsed).toMatchObject({renovation_buying_stage:null,engagement_quality:null,latest_quote_sgd:null});
+      expect(parsed).toMatchObject({renovation_buying_stage:null,engagement_quality:null,estimated_value_sgd:null});
       expect(parsed).not.toHaveProperty("priority_score");
       expect(schema.safeParse({...common,engagement_quality:"Very High"}).success).toBe(false);
     }

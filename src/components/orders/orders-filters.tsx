@@ -20,6 +20,12 @@ type Props = {
     zohoAttention?: boolean;
   };
   consultants: Consultant[];
+  /** Phase 18 /orders tab: kept in every filter link. */
+  tab?: string;
+  /** The tab's statuses; the status filter is hidden when empty. */
+  statusOptions?: readonly FulfilmentStatus[];
+  /** Label for "no status filter" (e.g. "Open quotes"). */
+  defaultStatusLabel?: string;
 };
 
 const INPUT_CLS =
@@ -35,9 +41,11 @@ function buildHref(
     sort?: string;
     dir?: string;
     zohoAttention?: boolean;
+    tab?: string;
   },
 ): string {
   const params = new URLSearchParams();
+  if (next.tab) params.set("tab", next.tab);
   if (next.q) params.set("q", next.q);
   if (next.status) params.set("status", next.status);
   if (next.consultant) params.set("consultant", next.consultant);
@@ -49,7 +57,7 @@ function buildHref(
   return qs ? `${base}?${qs}` : base;
 }
 
-export function OrdersFilters({ defaults, consultants }: Props) {
+export function OrdersFilters({ defaults, consultants, tab, statusOptions = STATUS_FLOW, defaultStatusLabel = "Current orders" }: Props) {
   const router = useRouter();
   const pathname = usePathname();
   const [pending, startTransition] = useTransition();
@@ -120,6 +128,7 @@ export function OrdersFilters({ defaults, consultants }: Props) {
           sort: defaults.sort,
           dir: defaults.dir,
           zohoAttention: defaults.zohoAttention,
+          tab,
         }), { scroll: false });
       });
     }, 300);
@@ -140,19 +149,21 @@ export function OrdersFilters({ defaults, consultants }: Props) {
         className={`flex-1 ${INPUT_CLS}`}
       />
       <div className="grid grid-cols-1 sm:flex gap-2 sm:gap-3">
-        <AppSelect
-          value={status}
-          onChange={(value) => {
-            setStatus(value);
-            scheduleSearch({ q, status: value, consultant, product });
-          }}
-          noneLabel="Current orders"
-          triggerClassName="w-full sm:w-44"
-          options={[{ value: "all", label: "All orders" }, ...STATUS_FLOW.map((s: FulfilmentStatus) => ({
-            value: s,
-            label: STATUS_LABELS[s],
-          }))]}
-        />
+        {statusOptions.length > 0 && (
+          <AppSelect
+            value={status}
+            onChange={(value) => {
+              setStatus(value);
+              scheduleSearch({ q, status: value, consultant, product });
+            }}
+            noneLabel={defaultStatusLabel}
+            triggerClassName="w-full sm:w-44"
+            options={[{ value: "all", label: tab === "quotes" ? "All quotes" : "All orders" }, ...statusOptions.map((s: FulfilmentStatus) => ({
+              value: s,
+              label: STATUS_LABELS[s],
+            }))]}
+          />
+        )}
         <AppSelect
           value={consultant}
           onChange={(value) => {

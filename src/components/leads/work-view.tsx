@@ -1,15 +1,17 @@
-import { comparePriority } from "@/lib/leads/priority";
+import { comparePriority, withLeadValue } from "@/lib/leads/priority";
+import { engineQuoteInputs, leadValueCents, loadCurrentQuotesByLead, loadQuoteValidDaysDefault } from "@/lib/leads/current-quotes";
 import { PriorityBadge } from "@/components/leads/priority";
 import Link from "next/link";
 import { sql } from "kysely";
 
 import { db } from "@/lib/db/kysely";
+import { liveLeadSql } from "@/lib/leads/live-lead";
 import { deriveLead } from "@/lib/leads/funnel-engine";
 import { leadFollowUpLabel, loadLastCompletedAppointments } from "@/lib/leads/follow-up";
 import { loadPastCustomers } from "@/lib/customers/past-customer";
 import { PastCustomerBadge } from "@/components/customers/past-customer-badge";
 import { CONTACT_CHANNELS, FUNNEL_STAGES, LEAD_SOURCES, LEAD_STATUSES, PRIMARY_PRODUCTS } from "@/lib/leads/funnel-types";
-import { todayInSingapore, toSgDate, type SgDate } from "@/lib/leads/sg-date";
+import { todayInSingapore, type SgDate } from "@/lib/leads/sg-date";
 import { formatSGD } from "@/lib/money";
 import { QuickEditLead } from "@/components/leads/phase16-forms";
 import { ArchiveLeadButton, EditableLeadRow } from "@/components/leads/editable-lead-row";
@@ -30,14 +32,19 @@ export async function WorkView({ params, userId }: { params: Record<string, stri
   const leads = await db.selectFrom("leads").selectAll().select([
     sql<string | null>`next_action_date::text`.as("next_action_date_text"),
     sql<string | null>`move_in_date::text`.as("move_in_date_text"),
-  ]).where("is_archived", "=", false).where("lead_status", "in", ["Active", "Unresponsive"]).execute();
-  const scopedRows = leads.map(lead => {
-    const input = { ...lead, next_action_date: lead.next_action_date_text as SgDate | null, move_in_date: lead.move_in_date_text as SgDate | null, quotation_sent_at: lead.quotation_sent_at ? toSgDate(new Date(lead.quotation_sent_at)) : null };
+  ]).where(liveLeadSql()).where("lead_status", "in", ["Active", "Unresponsive"]).execute();
+  // Phase 18 §E: quote inputs and value come from the current enquiry's quotes.
+  const validDays = await loadQuoteValidDaysDefault(db);
+  const quotesByLead = await loadCurrentQuotesByLead(db, leads.map(lead => lead.id), validDays);
+  const scopedRows = leads.map(rawLead => {
+    const quotes = quotesByLead.get(rawLead.id) ?? [];
+    const lead = withLeadValue(rawLead, leadValueCents(quotes, rawLead.estimated_value_cents), quotes.some(quote => quote.status === "sent"));
+    const input = { ...lead, next_action_date: lead.next_action_date_text as SgDate | null, move_in_date: lead.move_in_date_text as SgDate | null, ...engineQuoteInputs(quotes, validDays) };
     return { ...lead, next_action_date: lead.next_action_date_text, move_in_date: lead.move_in_date_text, derived: deriveLead(input, today, presales) };
   }).filter(row => row.derived.dueStatus === "Closed" || row.lead_status !== "Unresponsive" || (row.next_action_date_text !== null && row.next_action_date_text <= today))
     .filter(row => !["Won", "Lost", "Not Qualified"].includes(row.funnel_stage))
     .filter(row => owner === "team" || row.derived.currentOwnerId === userId)
-    .sort((a, b) => { const rank: Record<string, number> = { Closed: -1, Overdue: 0, "Due Today": 1, Upcoming: 2, "No Date": 3 }; return rank[a.derived.dueStatus] - rank[b.derived.dueStatus] || comparePriority(a, b) || String(a.next_action_date_text ?? "9999").localeCompare(String(b.next_action_date_text ?? "9999")) || (b.latest_quote_cents ?? 0) - (a.latest_quote_cents ?? 0) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id); });
+    .sort((a, b) => { const rank: Record<string, number> = { Closed: -1, Overdue: 0, "Due Today": 1, Upcoming: 2, "No Date": 3 }; return rank[a.derived.dueStatus] - rank[b.derived.dueStatus] || comparePriority(a, b) || String(a.next_action_date_text ?? "9999").localeCompare(String(b.next_action_date_text ?? "9999")) || (b.priority_value_cents ?? 0) - (a.priority_value_cents ?? 0) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id); });
   const search = params.q?.trim().toLowerCase();
   const rows = scopedRows.filter(row => !search || [row.name, row.mobile, row.development, row.lead_ref].some(value => value?.toLowerCase().includes(search)))
     .filter(row => !FUNNEL_STAGES.includes(params.stage as never) || row.funnel_stage === params.stage)
@@ -45,7 +52,7 @@ export async function WorkView({ params, userId }: { params: Record<string, stri
     .filter(row => !CONTACT_CHANNELS.includes(params.channel as never) || row.contact_channel === params.channel)
     .filter(row => !LEAD_SOURCES.includes(params.source as never) || row.source === params.source)
     .filter(row => !PRIMARY_PRODUCTS.includes(params.product as never) || row.primary_product === params.product);
-  const pipeline = rows.reduce((sum, row) => sum + (row.latest_quote_cents ?? 0), 0);
+  const pipeline = rows.reduce((sum, row) => sum + (row.priority_value_cents ?? 0), 0);
   const overdue = rows.filter(row => row.derived.dueStatus === "Overdue").length;
   const dueToday = rows.filter(row => row.derived.dueStatus === "Due Today").length;
   const requestedPageSize = Number.parseInt(params.pageSize ?? "25", 10);
@@ -97,7 +104,7 @@ export async function WorkView({ params, userId }: { params: Record<string, stri
       const items = pageRows.filter(row => row.derived.dueStatus === group);
       if (!items.length) return null;
       return <section key={group} aria-label={GROUP_LABELS[group]} className="mb-6">
-        <div className="space-y-3 md:hidden">{items.map(row => <article key={row.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><QuickEditLead lead={row} consultants={consultants} trigger="name"/><div className="mt-0.5 text-xs text-slate-500">{row.lead_ref} · {names.get(row.derived.currentOwnerId ?? "") ?? "Unassigned"}</div><FollowUpLabel label={followUpLabelFor(row)}/>{pastCustomers.has(row.id) ? <div className="mt-1"><PastCustomerBadge customerId={pastCustomers.get(row.id)}/></div> : null}</div>{row.latest_quote_cents ? <span className="shrink-0 text-sm font-semibold">{formatSGD(row.latest_quote_cents)}</span> : null}</div><PriorityBadge lead={row} compact/><div className="mt-3 rounded-lg bg-slate-50 p-3"><div className="text-xs font-medium uppercase tracking-wide text-slate-500">Next action</div><div className="mt-1 font-medium text-slate-900">{row.derived.actionRequired}</div>{row.action_detail && <p className="mt-1 text-sm text-slate-600">{row.action_detail}</p>}</div><div className="mt-3 flex items-center justify-between gap-3 text-sm"><FunnelStagePill stage={row.funnel_stage}/><span className="font-medium text-slate-700">{row.next_action_date_text ?? "No date"}</span></div><div className="mt-4 grid grid-cols-3 gap-2"><QuickEditLead lead={row} consultants={consultants} trigger="view" fullWidth/><QuickEditLead lead={row} consultants={consultants} fullWidth/><ArchiveLeadButton leadId={row.id} leadName={row.name} fullWidth/></div></article>)}</div>
+        <div className="space-y-3 md:hidden">{items.map(row => <article key={row.id} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><QuickEditLead lead={row} consultants={consultants} trigger="name"/><div className="mt-0.5 text-xs text-slate-500">{row.lead_ref} · {names.get(row.derived.currentOwnerId ?? "") ?? "Unassigned"}</div><FollowUpLabel label={followUpLabelFor(row)}/>{pastCustomers.has(row.id) ? <div className="mt-1"><PastCustomerBadge customerId={pastCustomers.get(row.id)}/></div> : null}</div>{row.priority_value_cents ? <span className="shrink-0 text-sm font-semibold">{formatSGD(row.priority_value_cents)}</span> : null}</div><PriorityBadge lead={row} compact/><div className="mt-3 rounded-lg bg-slate-50 p-3"><div className="text-xs font-medium uppercase tracking-wide text-slate-500">Next action</div><div className="mt-1 font-medium text-slate-900">{row.derived.actionRequired}</div>{row.action_detail && <p className="mt-1 text-sm text-slate-600">{row.action_detail}</p>}</div><div className="mt-3 flex items-center justify-between gap-3 text-sm"><FunnelStagePill stage={row.funnel_stage}/><span className="font-medium text-slate-700">{row.next_action_date_text ?? "No date"}</span></div><div className="mt-4 grid grid-cols-3 gap-2"><QuickEditLead lead={row} consultants={consultants} trigger="view" fullWidth/><QuickEditLead lead={row} consultants={consultants} fullWidth/><ArchiveLeadButton leadId={row.id} leadName={row.name} fullWidth/></div></article>)}</div>
         <div className="hidden overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm md:block"><table className="w-full min-w-[1580px] text-sm"><thead><tr className="border-b bg-slate-50/70 text-left text-slate-600">{["Customer", "Action", "Stage", "Detail", "Next date", "Priority", "Move-in / days", "Quote", "Last contact", "Owner", "Actions"].map(label => <th className="p-3 font-medium" key={label}>{label}</th>)}</tr></thead><tbody>{items.map(row => <EditableLeadRow key={row.id} lead={row} consultants={consultants} variant="work" ownerName={row.derived.currentOwnerId ? names.get(row.derived.currentOwnerId) ?? "Unknown" : "Unassigned"} actionLabel={row.derived.actionRequired} moveInDisplay={row.move_in_date_text ? `${row.move_in_date_text} (${row.derived.daysToMoveIn}d)` : "—"} lastContactText={row.last_contact_at ? new Date(row.last_contact_at).toLocaleDateString("en-SG") : "—"} followUpLabel={followUpLabelFor(row)} pastCustomerId={pastCustomers.get(row.id)}/> )}</tbody></table></div>
       </section>;
     })}

@@ -27,6 +27,7 @@ const EXCEL_ROW: AssumptionsRow = {
   min_margin_bps: 3500,
   min_margin_carousell_bps: 3000,
   track_cost_rmb_cents_per_m: 2500,
+  quote_valid_days_default: 7,
 };
 
 describe("assumptions conversion", () => {
@@ -79,6 +80,7 @@ describe("assumptions conversion", () => {
       minMarginPct: "35",
       minMarginCarousellPct: "30",
       trackCostRmb: "25",
+      quoteValidDaysDefault: "7",
     });
     expect(assumptionsToStorage(parsed)).toEqual(EXCEL_ROW);
   });
@@ -104,6 +106,7 @@ describe("assumptions conversion", () => {
         minMarginPct: 35,
         minMarginCarousellPct: 30,
         trackCostRmb: 25,
+        quoteValidDaysDefault: 7,
       }),
     ).toThrow();
   });
@@ -128,6 +131,7 @@ describe("assumptions conversion", () => {
       minMarginPct: 35,
       minMarginCarousellPct: 30,
       trackCostRmb: 25,
+      quoteValidDaysDefault: 7,
     });
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -157,6 +161,7 @@ describe("assumptions conversion", () => {
       minMarginPct: 35,
       minMarginCarousellPct: 30,
       trackCostRmb: 25,
+      quoteValidDaysDefault: 7,
     });
     expect(result.success).toBe(false);
     if (!result.success) {
@@ -165,6 +170,38 @@ describe("assumptions conversion", () => {
       );
       expect(result.error.issues[0].path).toEqual(["airFreightCapRmb"]);
     }
+  });
+});
+
+// Phase 18 (D5): the default quote validity is a whole number of days, 1–365.
+describe("quoteValidDaysDefault", () => {
+  const valid = {
+    fx: 5.3, gstPct: 9, otherCostPct: 10, groupbuyDiscountPct: 15, bundleDiscountPct: 20,
+    styleMultiplier: 2, handymanSingleSgd: 60, handymanDoubleSgd: 100, handymanBlindsSgd: 80,
+    handymanMeshSgd: 45, seaFreightRmb: 400, airFreightRatePct: 60, airFreightFloorRmb: 500,
+    airFreightCapRmb: 1400, meshAirFreightCapRmb: 4000, minMarginPct: 35, minMarginCarousellPct: 30,
+    trackCostRmb: 25, quoteValidDaysDefault: 7,
+  };
+  const issue = (value: unknown) => {
+    const result = assumptionsSchema.safeParse({ ...valid, quoteValidDaysDefault: value });
+    return result.success ? null : result.error.issues.find((item) => item.path[0] === "quoteValidDaysDefault")?.message;
+  };
+
+  it.each([1, 7, 365, "30"])("accepts %s", (value) => {
+    expect(issue(value)).toBeNull();
+  });
+
+  it("stores the days unchanged", () => {
+    expect(assumptionsToStorage(assumptionsSchema.parse({ ...valid, quoteValidDaysDefault: "14" })).quote_valid_days_default).toBe(14);
+  });
+
+  it.each([
+    [0, "Enter at least 1 day"],
+    [-3, "Enter at least 1 day"],
+    [366, "Enter at most 365 days"],
+    [7.5, "Enter a whole number of days"],
+  ])("rejects %s", (value, message) => {
+    expect(issue(value)).toBe(message);
   });
 });
 

@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import { db } from "@/lib/db/kysely";
 import { requireSession } from "@/lib/auth/require-role";
+import { orderVisibleTo } from "@/lib/orders/visibility";
 import { getZohoInvoiceBinding, getZohoInvoice, getZohoCustomerPayment, getZohoCustomerPaymentPdf } from "@/lib/zoho/books";
 
 export const dynamic = "force-dynamic";
@@ -8,8 +9,9 @@ export const dynamic = "force-dynamic";
 export async function GET(_request: Request, { params }: { params: Promise<{ orderId: string }> }) {
   const session = await requireSession();
   const { orderId } = await params;
-  const order = await db.selectFrom("orders").select(["consultant_id", "deposit_cents"]).where("id", "=", orderId).executeTakeFirst();
-  if (!order) return new Response("Receipt not found", { status: 404 });
+  const order = await db.selectFrom("orders").select(["consultant_id", "deposit_cents", "stage"]).where("id", "=", orderId).executeTakeFirst();
+  // Ops never see a quote or declined job (Phase 18): not found, as if absent.
+  if (!order || !orderVisibleTo(session, order)) return new Response("Receipt not found", { status: 404 });
   if (!["admin", "ops"].includes(session.profile.role) && !(session.profile.role === "consultant" && order.consultant_id === session.user.id)) return new Response("Forbidden", { status: 403 });
   const ledger = (await sql<{organization_id:string|null;customer_id:string|null;invoice_id:string|null;payment_id:string|null;invoice_state:string;payment_state:string;claim_token:string|null;legacy_unresolved:boolean}>`select organization_id,customer_id,invoice_id,payment_id,invoice_state,payment_state,claim_token,legacy_unresolved from public.order_invoice_ledger where order_id=${orderId}::uuid`.execute(db)).rows[0];
   if (!ledger?.organization_id || !ledger.customer_id || !ledger.invoice_id || !ledger.payment_id || ledger.invoice_state !== "linked" || ledger.payment_state !== "linked" || ledger.claim_token || ledger.legacy_unresolved) return new Response("A verified payment receipt is not available", { status: 404 });

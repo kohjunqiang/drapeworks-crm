@@ -1,3 +1,4 @@
+import { canExtendQuote, loadInvoiceFlags } from "@/lib/orders/extend";
 import Link from "next/link";
 import { sql } from "kysely";
 
@@ -29,6 +30,21 @@ import {
   orderDayCounterLabel,
 } from "@/lib/orders/day-counter";
 import { todayInSingapore } from "@/lib/leads/sg-date";
+import { formatSGD } from "@/lib/money";
+import { opsOrderFilterSql } from "@/lib/orders/visibility";
+import { loadJobQuoteFacts, quoteDateFacts, type JobQuoteFacts } from "@/lib/orders/quote-facts";
+import {
+  ORDER_TAB_STATUSES,
+  QUOTE_TAB_STATUSES,
+  declinedLabel,
+  ordersTabHref,
+  ordersTabNoun,
+  quoteSentLabel,
+  resolveOrdersTab,
+  statusForTab,
+  tabStatuses,
+  type OrdersTab,
+} from "@/lib/orders/tabs";
 import { STATUS_FLOW } from "@/lib/status-flow";
 import type { FulfilmentStatus } from "@/lib/db/schema";
 import { requireSession } from "@/lib/auth/require-role";
@@ -50,6 +66,7 @@ function isStatus(s: string | undefined): s is FulfilmentStatus {
 }
 
 type SearchParams = {
+  tab?: string;
   q?: string;
   status?: string;
   consultant?: string;
@@ -74,6 +91,7 @@ export default async function OrdersDashboardPage({
   searchParams: Promise<SearchParams>;
 }) {
   const {
+    tab: tabRaw,
     q: qRaw,
     status: statusRaw,
     consultant: consultantRaw,
@@ -85,7 +103,12 @@ export default async function OrdersDashboardPage({
   } = await searchParams;
   const session = await requireSession();
   const q = (qRaw ?? "").trim();
-  const status = statusRaw === "all" ? "all" : isStatus(statusRaw) ? statusRaw : undefined;
+  // Phase 18 §C: Quotes / Orders / Declined tabs; ops have none and see
+  // non-draft Orders only.
+  const isOps = session.profile.role === "ops";
+  const tab = resolveOrdersTab(session.profile.role, tabRaw, statusRaw);
+  const listTab: OrdersTab = tab ?? "orders";
+  const status = statusForTab(tab, statusRaw === "all" ? "all" : isStatus(statusRaw) ? statusRaw : undefined);
   const consultantId =
     typeof consultantRaw === "string" && consultantRaw.length > 0
       ? consultantRaw
@@ -139,6 +162,20 @@ export default async function OrdersDashboardPage({
         )
         .as("completed_this_month"),
     ])
+    .where(opsOrderFilterSql(session))
+    .executeTakeFirstOrThrow();
+
+  // "Open quotes": submitted quote-stage jobs. Not-submitted drafts are not
+  // counted or valued, but the Quotes tab lists them, so the card says how
+  // many (N3). Not shown to ops.
+  const openQuotes = isOps ? null : await db
+    .selectFrom("orders")
+    .select([
+      sql<string>`count(*) filter (where not is_draft)`.as("count"),
+      sql<string>`coalesce(sum(price_quoted_cents) filter (where not is_draft), 0)`.as("value"),
+      sql<string>`count(*) filter (where is_draft)`.as("drafts"),
+    ])
+    .where("stage", "=", "quote")
     .executeTakeFirstOrThrow();
 
   // Orders list with filters. Left join to profiles in case consultant_id is
@@ -165,18 +202,31 @@ export default async function OrdersDashboardPage({
       "orders.created_at as created_at",
       "orders.consultant_id as consultant_id",
       "orders.product_line as product_line",
+      "orders.is_draft as is_draft",
+      "orders.stage as stage",
+      "orders.declined_at as declined_at",
+      "orders.declined_reason as declined_reason",
       "customers.name as customer_name",
       "leads.contact_channel as contact_channel",
       "profiles.full_name as consultant_name",
       "profiles.email as consultant_email",
     ]);
 
-  if (status && status !== "all") {
-    listQ = listQ.where("orders.current_status", "=", status);
-  } else if (status !== "all") {
-    listQ = listQ.where("orders.current_status", "in", [
-      ...DEFAULT_ORDER_LIST_STATUSES,
-    ]);
+  listQ = listQ.where(opsOrderFilterSql(session));
+  if (listTab === "declined") {
+    listQ = listQ.where("orders.stage", "=", "declined");
+  } else if (listTab === "quotes") {
+    listQ = listQ.where("orders.stage", "=", "quote");
+    if (status && status !== "all") listQ = listQ.where("orders.current_status", "=", status);
+  } else {
+    listQ = listQ.where("orders.stage", "=", "order");
+    if (status && status !== "all") {
+      listQ = listQ.where("orders.current_status", "=", status);
+    } else if (status !== "all") {
+      listQ = listQ.where("orders.current_status", "in", DEFAULT_ORDER_LIST_STATUSES.filter(
+        (value) => !(QUOTE_TAB_STATUSES as readonly string[]).includes(value),
+      ));
+    }
   }
   if (productLine) listQ = listQ.where("orders.product_line", "=", productLine);
   if (consultantId) listQ = listQ.where("orders.consultant_id", "=", consultantId);
@@ -245,6 +295,7 @@ export default async function OrdersDashboardPage({
       "orders.development",
       "customers.name as customer_name",
     ]);
+  freightQuery = freightQuery.where(opsOrderFilterSql(session));
   freightQuery = rows.length > 0
     ? freightQuery.where((eb) => eb.or([
         eb("orders.current_status", "in", [...ACTIVE_ORDER_STATUSES]),
@@ -326,6 +377,21 @@ export default async function OrdersDashboardPage({
   );
   const today = todayInSingapore();
 
+  // Quotes tab: sent date and effective expiry (quotation expiry, else sent
+  // date + quote_valid_days_default) — the same quote facts the lead page
+  // reads (UI-B1), including a sent date taken from the quotation_sent event.
+  const quoteByOrder = listTab === "quotes"
+    ? await loadJobQuoteFacts(db, rows.map((row) => row.id))
+    : new Map<string, JobQuoteFacts>();
+  const validDaysDefault = listTab === "quotes"
+    ? (await db.selectFrom("pricing_assumptions").select("quote_valid_days_default").executeTakeFirst())?.quote_valid_days_default ?? 7
+    : 7;
+  // Phase 18 D5: Extend is hidden when the quote's invoice is linked or in flight.
+  const invoiceFlags = listTab === "quotes" ? await loadInvoiceFlags(db, rows.map((row) => row.id)) : new Map();
+  const canDeclineRow = (row: { stage: string; is_draft: boolean; consultant_id: string | null }) =>
+    !isOps && !row.is_draft && row.stage === "quote" &&
+    (session.profile.role === "admin" || row.consultant_id === session.user.id);
+
   const orders: OrderRow[] = rows.map((r) => ({
     id: r.id,
     display_id: r.display_id,
@@ -353,6 +419,19 @@ export default async function OrdersDashboardPage({
         today,
       }),
     ),
+    declined: r.stage === "declined",
+    notSubmitted: r.is_draft,
+    ...(r.stage === "declined" && r.declined_at ? { declinedLabel: declinedLabel(r.declined_at, r.declined_reason) } : {}),
+    canDecline: canDeclineRow(r),
+    ...(listTab === "quotes" ? (() => {
+      const dates = quoteDateFacts(r.current_status, quoteByOrder.get(r.id), validDaysDefault, today);
+      return {
+        quoteSent: r.is_draft ? "Not submitted" : quoteSentLabel(dates.sentAt, today),
+        canExtend: !isOps && canExtendQuote(session.profile.role, session.user.id, r, invoiceFlags.get(r.id)),
+        validUntil: dates.validUntil,
+        expired: dates.expired,
+      };
+    })() : {}),
   }));
 
   const freightComponents: FreightComponent[] = freightRows.map((shipment) => ({
@@ -385,6 +464,7 @@ export default async function OrdersDashboardPage({
     .selectFrom("orders")
     .innerJoin("profiles", "profiles.id", "orders.consultant_id")
     .select(["profiles.id as id", "profiles.full_name as full_name", "profiles.email as email"])
+    .where(opsOrderFilterSql(session))
     .distinct()
     .orderBy("profiles.full_name", "asc")
     .execute();
@@ -395,6 +475,7 @@ export default async function OrdersDashboardPage({
 
   function listParams(): URLSearchParams {
     const params = new URLSearchParams();
+    if (tab) params.set("tab", tab);
     if (q) params.set("q", q);
     if (status) params.set("status", status);
     if (consultantId) params.set("consultant", consultantId);
@@ -425,6 +506,7 @@ export default async function OrdersDashboardPage({
 
   function completedHref(): string {
     const params = new URLSearchParams();
+    if (tab) params.set("tab", "orders");
     if (q) params.set("q", q);
     params.set("status", "completed");
     if (consultantId) params.set("consultant", consultantId);
@@ -437,11 +519,17 @@ export default async function OrdersDashboardPage({
   }
 
   const canManage = session.profile.role === "ops" || session.profile.role === "admin";
+  // Freight selection and the toolbar live on the Orders tab only.
+  const freightTab = listTab === "orders";
+  const tabClass = (selected: boolean) => `inline-flex min-h-11 items-center whitespace-nowrap rounded-lg px-2 py-2 text-xs sm:min-h-0 font-medium transition-colors sm:px-4 sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${selected ? "bg-slate-900 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"}`;
+  const TAB_LABELS: Record<OrdersTab, string> = { quotes: "Quotes", orders: "Orders", declined: "Declined" };
+  const otherTabs = (["quotes", "orders", "declined"] as const).filter((value) => value !== listTab);
+  const filtersActive = Boolean(q || status || consultantId || productLine || zohoAttention);
 
   return (
     <OrderSelectionProvider
       actorId={session.user.id}
-      canSelect={canManage}
+      canSelect={canManage && freightTab}
       pageOrders={orders.map((o) => ({
         id: o.id,
         label: primaryOrderIdentifier(o.order_reference, o.display_id),
@@ -463,7 +551,7 @@ export default async function OrdersDashboardPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canManage && (
+          {canManage && freightTab && (
             <ManageFreightButton />
           )}
           <Link
@@ -475,6 +563,16 @@ export default async function OrdersDashboardPage({
         </div>
       </div>
 
+      {tab && (
+        <nav aria-label="Orders views" className="mb-5 inline-flex max-w-full min-w-0 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+          {(["quotes", "orders", "declined"] as const).map((value) => (
+            <Link key={value} aria-current={tab === value ? "page" : undefined} href={ordersTabHref(value)} className={tabClass(tab === value)}>
+              {TAB_LABELS[value]}
+            </Link>
+          ))}
+        </nav>
+      )}
+
       {zohoAttention && (
         <div className="mb-5 flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between">
           <span>Showing orders with interrupted or failed Zoho quotation/invoice work.</span>
@@ -483,6 +581,10 @@ export default async function OrdersDashboardPage({
       )}
 
       <OrdersStats
+        openQuotes={openQuotes ? {
+          count: Number(openQuotes.count),
+          value: `${formatSGD(Number(openQuotes.value))}${Number(openQuotes.drafts) ? ` · ${openQuotes.drafts} not submitted` : ""}`,
+        } : null}
         active={Number(counts.active)}
         inProduction={Number(counts.in_production)}
         awaitingShipment={Number(counts.awaiting_shipment)}
@@ -506,33 +608,64 @@ export default async function OrdersDashboardPage({
           zohoAttention,
         }}
         consultants={consultants}
+        tab={tab ?? undefined}
+        statusOptions={tab ? tabStatuses(tab) : ORDER_TAB_STATUSES}
+        defaultStatusLabel={listTab === "quotes" ? "Open quotes" : "Current orders"}
       />
 
       {orders.length === 0 && q && (status !== "all" || consultantId || productLine || zohoAttention) && (
         <div className="mb-4 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">
           Your search is limited by the selected filters. {" "}
           <Link
-            href={`/orders?${new URLSearchParams({ q, status: "all" })}`}
+            href={`/orders?${new URLSearchParams({ ...(tab ? { tab } : {}), q, status: "all" })}`}
             className="inline-flex min-h-11 items-center font-medium text-teal-700 underline"
           >
-            Search all orders
+            {listTab === "quotes" ? "Search all quotes" : "Search all orders"}
           </Link>
         </div>
       )}
+      {orders.length === 0 && q && tab && (
+        <div className="mb-4 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">
+          No {TAB_LABELS[listTab].toLowerCase()} match. Search{" "}
+          {otherTabs.map((value, index) => (
+            <span key={value}>
+              {index > 0 ? " or " : ""}
+              <Link href={ordersTabHref(value, q)} className="inline-flex min-h-11 items-center font-medium text-teal-700 underline">
+                {TAB_LABELS[value]}
+              </Link>
+            </span>
+          ))}
+          .
+        </div>
+      )}
 
-      {orders.length === 0 && !q && !status && !consultantId && !productLine && !zohoAttention ? (
-        <EmptyState
-          title="No current orders"
-          description="Current orders will appear here. Use the status filter to view completed or earlier workflow stages."
-          cta={{ href: "/orders/new", label: "+ New Consultation" }}
-        />
+      {orders.length === 0 && !filtersActive ? (
+        listTab === "quotes" ? (
+          <EmptyState
+            title="No open quotes"
+            description="Quotes appear here once a consultation is submitted, until the deposit is recorded or the quote is declined."
+            cta={{ href: "/orders/new", label: "+ New Consultation" }}
+          />
+        ) : listTab === "declined" ? (
+          <EmptyState
+            title="No declined quotes"
+            description="Quotes the customer declined appear here."
+          />
+        ) : (
+          <EmptyState
+            title="No current orders"
+            description="Current orders will appear here. Use the status filter to view completed or earlier workflow stages."
+            cta={{ href: "/orders/new", label: "+ New Consultation" }}
+          />
+        )
       ) : (
         <>
-          <OrdersFreightToolbar />
+          {freightTab && <OrdersFreightToolbar />}
           <OrdersTable
             orders={orders}
+            variant={listTab}
             canDelete={session.profile.role === "admin"}
-            canSelect={canManage}
+            canSelect={canManage && freightTab}
             sort={sort}
             direction={direction}
             sortHrefs={{
@@ -540,9 +673,9 @@ export default async function OrdersDashboardPage({
               status: sortHref("status"),
             }}
           />
-          <OrdersCards orders={orders} canDelete={session.profile.role === "admin"} canSelect={canManage} />
+          <OrdersCards orders={orders} variant={listTab} canDelete={session.profile.role === "admin"} canSelect={canManage && freightTab} />
           <nav aria-label="Orders pagination" className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-600">
-            <span>Showing {pagination.first}–{pagination.last} of {totalOrders} orders</span>
+            <span>Showing {pagination.first}–{pagination.last} of {totalOrders} {ordersTabNoun(listTab)}</span>
             <div className="flex items-center gap-3">
               {pagination.page > 1 && (
                 <Link href={pageHref(pagination.page - 1)} className="inline-flex min-h-11 items-center rounded border border-slate-200 bg-white px-3 font-medium text-teal-700 hover:bg-slate-50">Previous</Link>

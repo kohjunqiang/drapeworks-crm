@@ -1,3 +1,5 @@
+import { Fragment } from "react";
+
 import { STATUS_FLOW, STATUS_LABELS, statusIndex } from "@/lib/status-flow";
 import type { FulfilmentStatus } from "@/lib/db/schema";
 
@@ -49,6 +51,14 @@ export function StatusTimeline({
     eventsByStatus.set(ev.status, list);
   }
 
+  // Phase 18 §C (UI item 5): an un-numbered divider marks where the quote
+  // became an order. Shown only while the job is at deposit_received or later
+  // (an admin revert hides it); dated by the first deposit event.
+  const depositIdx = statusIndex("deposit_received");
+  const depositEvents = eventsByStatus.get("deposit_received") ?? [];
+  const firstDeposit = depositEvents[depositEvents.length - 1];
+  const showOrderDivider = currentIdx >= depositIdx;
+
   const atStart = currentIdx <= 0;
   const prevLabel = atStart
     ? undefined
@@ -66,7 +76,13 @@ export function StatusTimeline({
           const current = i === currentIdx;
           const headEv = evs[0]; // most recent
           return (
-            <li key={s} className="flex gap-4 pb-5 last:pb-0 relative">
+            <Fragment key={s}>
+            {showOrderDivider && i === depositIdx && (
+              <li className="mb-5 border-t border-slate-200 pt-2 text-xs text-slate-500">
+                Became an order — deposit recorded{firstDeposit ? ` ${formatDate(firstDeposit.created_at)}` : ""}
+              </li>
+            )}
+            <li className="flex gap-4 pb-5 last:pb-0 relative">
               {i < STATUS_FLOW.length - 1 && (
                 <div
                   className={`absolute left-3 top-6 bottom-0 w-px ${
@@ -114,6 +130,7 @@ export function StatusTimeline({
                 )}
               </div>
             </li>
+            </Fragment>
           );
         })}
       </ol>

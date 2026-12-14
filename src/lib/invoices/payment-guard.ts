@@ -35,3 +35,15 @@ export async function depositPaymentInFlight(trx: Connection, orderId: string): 
     .executeTakeFirst();
   return paymentOperationInFlight(ledger);
 }
+
+/**
+ * E-S4: whether the job was declined, read under its order row lock. A Zoho
+ * invoice, update or deposit claim must re-check this inside the claiming
+ * transaction — a decline committed after the workspace was loaded would
+ * otherwise still reach Zoho.
+ */
+export async function jobDeclinedUnderLock(trx: Connection, orderId: string): Promise<boolean> {
+  const job = await trx.selectFrom("orders").select("declined_at")
+    .where("id", "=", orderId).forUpdate().executeTakeFirstOrThrow();
+  return job.declined_at !== null;
+}

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   loadMeshDrawRules: vi.fn(),
   materializeShipmentManifest: vi.fn(),
   generateOrderPos: vi.fn(),
+  orderStage: "order",
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
@@ -16,7 +17,17 @@ vi.mock("@/lib/auth/require-role", () => ({
   requireRole: mocks.requireRole,
   requireSession: vi.fn(),
 }));
-vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction } }));
+// Phase 18 visibility: an ops session reads the job's stage before acting.
+vi.mock("@/lib/db/kysely", () => ({ db: {
+  transaction: mocks.transaction,
+  selectFrom: () => {
+    const chain: Record<string, unknown> = {};
+    chain.select = () => chain;
+    chain.where = () => chain;
+    chain.executeTakeFirst = async () => ({ stage: mocks.orderStage });
+    return chain;
+  },
+} }));
 vi.mock("@/lib/manufacture/load", () => ({
   loadManufactureLines: mocks.loadManufactureLines,
   loadAllowanceBook: mocks.loadAllowanceBook,
@@ -242,9 +253,23 @@ const measurementInserts = (writes: Write[]) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" } });
+  mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
   mocks.loadAllowanceBook.mockResolvedValue(allowanceBook);
   mocks.loadMeshDrawRules.mockResolvedValue({});
+  mocks.orderStage = "order";
+});
+
+// Phase 18 §C: a quote does not exist for ops — refused as not found before
+// the transaction opens.
+describe("ops visibility", () => {
+  it.each(["quote", "declined"])("refuses ops confirming measurements on a %s job", async (stage) => {
+    mocks.orderStage = stage;
+    const lines = [windowLine(windowId1, 0)];
+    mocks.loadManufactureLines.mockResolvedValue(lines);
+    setupOrder();
+    await expect(confirmManufactureMeasurements(payloadFor(lines))).rejects.toThrow("Order not found");
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
 });
 
 describe("confirmManufactureMeasurements re-confirmation upsert", () => {

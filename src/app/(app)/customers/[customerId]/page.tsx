@@ -5,10 +5,14 @@ import { CustomerContactForm } from "@/components/customers/customer-contact-for
 import { MergeCustomersDialog } from "@/components/customers/merge-customers-dialog";
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
-import { DEPOSITED_ORDER_STATUSES } from "@/lib/customers/past-customer";
+import { unmergedLeadSql } from "@/lib/leads/live-lead";
+import { loadPastCustomerIds } from "@/lib/customers/past-customer";
 import { formatSGD } from "@/lib/money";
-import { STATUS_LABELS } from "@/lib/status-flow";
+import { StatusBadge } from "@/components/orders/status-badge";
 import { PastCustomerBadge } from "@/components/customers/past-customer-badge";
+import { loadCustomerEnquiryGroups } from "@/lib/customers/enquiry-groups";
+import { enquiryDateRange } from "@/lib/leads/enquiries";
+import type { FulfilmentStatus } from "@/lib/db/schema";
 
 export const dynamic = "force-dynamic";
 
@@ -36,14 +40,23 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
 
   const [zohoLink, leads, jobs, profiles] = await Promise.all([
     db.selectFrom("customer_zoho_links").selectAll().where("customer_id", "=", customerId).executeTakeFirst(),
-    db.selectFrom("leads").select(["id", "lead_ref", "funnel_stage", "lead_status", "owner_id", "assigned_consultant_id", "created_at", "is_archived"])
-      .where("customer_id", "=", customerId).orderBy("created_at", "desc").execute(),
-    db.selectFrom("orders").select(["id", "display_id", "current_status", "price_quoted_cents", "created_at", "is_draft"])
+    db.selectFrom("leads").select(["id", "lead_ref", "funnel_stage", "lead_status", "owner_id", "assigned_consultant_id", "created_at", "is_archived", "cycle"])
+      // Merged-away leads are earlier cycles of the survivor, not leads.
+      .where("customer_id", "=", customerId).where(unmergedLeadSql()).orderBy("created_at", "desc").execute(),
+    db.selectFrom("orders").select(["id", "display_id", "current_status", "price_quoted_cents", "created_at", "is_draft", "stage", "lead_id"])
       .where("customer_id", "=", customerId).orderBy("created_at", "desc").execute(),
     db.selectFrom("profiles").select(["id", "full_name"]).execute(),
   ]);
   const ownerNames = new Map(profiles.map((profile) => [profile.id, profile.full_name ?? "Unnamed"]));
-  const pastCustomer = jobs.some((job) => DEPOSITED_ORDER_STATUSES.includes(job.current_status));
+  // PM 4: quotes and orders grouped by enquiry, with each enquiry's outcome.
+  const { groups: enquiryGroups, groupedJobIds: grouped } = await loadCustomerEnquiryGroups(
+    db,
+    leads.map((lead) => ({ id: lead.id, leadRef: lead.lead_ref, cycle: lead.cycle, funnelStage: lead.funnel_stage })),
+  );
+  const notSubmitted = jobs.filter((job) => job.is_draft);
+  const unlinked = jobs.filter((job) => !job.is_draft && !grouped.has(job.id));
+  // Phase 18 §F: an Order in an earlier enquiry of the customer's lead.
+  const pastCustomer = (await loadPastCustomerIds(db, [customerId])).has(customerId);
 
   return <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
     <Link href="/customers" className="mb-4 inline-flex text-sm font-medium text-slate-500 hover:text-slate-900">← Back to Customers</Link>
@@ -86,17 +99,49 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
           </table></div>}
         </section>
 
-        <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6">
-          <h2 className="mb-3 font-semibold text-slate-900">Jobs</h2>
-          {jobs.length === 0 ? <p className="text-sm text-slate-500">No jobs yet.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-sm">
-            <thead><tr className="border-b border-slate-200 text-left text-xs font-medium uppercase tracking-wide text-slate-500"><th className="py-2">Job</th><th>Status</th><th>Quoted</th><th>Created</th></tr></thead>
-            <tbody>{jobs.map((job) => <tr key={job.id} className="border-b border-slate-100 last:border-b-0">
-              <td className="py-2"><Link href={`/orders/${job.id}`} className="font-medium text-teal-700 hover:underline">{job.display_id}</Link>{job.is_draft ? <span className="ml-2 text-xs text-slate-400">draft</span> : null}</td>
-              <td>{STATUS_LABELS[job.current_status]}</td>
-              <td>{formatSGD(job.price_quoted_cents)}</td>
-              <td>{dateText(job.created_at)}</td>
-            </tr>)}</tbody>
-          </table></div>}
+        <section aria-label="Quotes and orders" className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6">
+          <h2 className="mb-3 font-semibold text-slate-900">Quotes and orders</h2>
+          {jobs.length === 0 && enquiryGroups.every((group) => group.jobs.length === 0) ? <p className="text-sm text-slate-500">No quotes or orders yet.</p> : (
+            <div className="space-y-4">
+              {enquiryGroups.filter((group) => group.current || group.jobs.length > 0).map((group) => (
+                <div key={`${group.leadId}-${group.cycle}`}>
+                  <h3 className="text-sm font-medium text-slate-700">
+                    {leads.length > 1 ? `Lead ${group.leadRef} · ` : ""}Enquiry {group.cycle}
+                    {group.current ? " (current)" : ` · ${enquiryDateRange(group.from, group.to)}`}
+                    {group.outcome ? <span className="text-slate-500"> · {group.current ? group.outcome : `ended ${group.outcome}`}</span> : null}
+                  </h3>
+                  {group.jobs.length === 0 ? <p className="mt-1 text-sm text-slate-500">No quotes in this enquiry.</p> : (
+                    <ul className="mt-1 divide-y divide-slate-100">
+                      {group.jobs.map((job) => (
+                        <li key={job.id} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                          <Link href={`/orders/${job.id}`} className="inline-flex min-h-11 items-center font-mono font-medium text-teal-700 hover:underline sm:min-h-0">{job.displayId}</Link>
+                          <StatusBadge status={job.currentStatus as FulfilmentStatus} declined={job.stage === "declined"}/>
+                          <span className="tabular-nums text-slate-700">{formatSGD(job.totalCents)}</span>
+                          {job.declinedReason ? <span className="text-xs text-slate-500">{job.declinedReason}</span> : null}
+                          <span className="text-xs text-slate-500">{dateText(job.createdAt)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ))}
+              {[["Not submitted", notSubmitted], ["Not linked to an enquiry", unlinked]].map(([title, rows]) => (rows as typeof jobs).length ? (
+                <div key={title as string}>
+                  <h3 className="text-sm font-medium text-slate-700">{title as string}</h3>
+                  <ul className="mt-1 divide-y divide-slate-100">
+                    {(rows as typeof jobs).map((job) => (
+                      <li key={job.id} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
+                        <Link href={`/orders/${job.id}`} className="inline-flex min-h-11 items-center font-mono font-medium text-teal-700 hover:underline sm:min-h-0">{job.display_id}</Link>
+                        <StatusBadge status={job.current_status} declined={job.stage === "declined"} notSubmitted={job.is_draft}/>
+                        <span className="tabular-nums text-slate-700">{formatSGD(job.price_quoted_cents)}</span>
+                        <span className="text-xs text-slate-500">{dateText(job.created_at)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null)}
+            </div>
+          )}
         </section>
       </div>
     </div>

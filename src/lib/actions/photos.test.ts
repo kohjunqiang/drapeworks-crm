@@ -10,7 +10,7 @@ const state = vi.hoisted(() => ({
   role: "consultant" as "consultant" | "ops" | "admin",
   // The room's order. Lock status is deliberately absent: room photos are
   // not lock-gated, so the actions never look at it.
-  room: null as null | { order_id: string; consultant_id: string },
+  room: null as null | { order_id: string; consultant_id: string; stage?: string },
   photos: new Map<string, { id: string }>(), // storage_path → row
   inserted: [] as { room_id: string; storage_path: string; uploaded_by: string }[],
   deleted: [] as string[],
@@ -135,7 +135,7 @@ function as(role: "consultant" | "ops" | "admin", userId: string) {
 
 beforeEach(() => {
   as("consultant", "owner");
-  state.room = { order_id: "order-1", consultant_id: "owner" };
+  state.room = { order_id: "order-1", consultant_id: "owner", stage: "order" };
   state.photos = new Map();
   state.inserted = [];
   state.deleted = [];
@@ -150,6 +150,21 @@ beforeEach(() => {
 });
 
 describe("adding room photos", () => {
+  // Phase 18 §C: a quote's rooms do not exist for ops.
+  it.each(["quote", "declined"])("refuses ops on a %s job as an unknown room", async (stage) => {
+    as("ops", "ops-1");
+    state.room = { order_id: "order-1", consultant_id: "owner", stage };
+    await expect(request()).rejects.toThrow("Room not found");
+    await expect(confirm()).rejects.toThrow("Room not found");
+    expect(state.storage.createSignedUploadUrl).not.toHaveBeenCalled();
+    expect(state.inserted).toHaveLength(0);
+  });
+
+  it("still lets the owning consultant add photos to a quote", async () => {
+    state.room = { order_id: "order-1", consultant_id: "owner", stage: "quote" };
+    await expect(request()).resolves.toMatchObject({ path: expect.stringContaining("orders/order-1/") });
+  });
+
   it.each([
     ["the order's consultant", "consultant", "owner"],
     ["an admin", "admin", "admin-1"],

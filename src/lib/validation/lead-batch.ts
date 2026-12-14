@@ -53,12 +53,10 @@ export const leadBatchPatchSchema = z.object({
   primary_product: nullableEnum(PRIMARY_PRODUCTS).optional(),
   keys_collected: nullableBool.optional(),
   interaction_summary: nullableText(2000).optional(),
-  quotation_breakdown: nullableText(20000).optional(),
   historical_summary: nullableText(20000).optional(),
-  latest_quote_note: nullableText(2000).optional(),
   renovation_buying_stage: nullableEnum(BUYING_STAGES).optional(),
   engagement_quality: nullableEnum(ENGAGEMENT_QUALITIES).optional(),
-  latest_quote_sgd: nullableQuote.optional(),
+  estimated_value_sgd: nullableQuote.optional(),
 }).strict();
 
 export const leadBatchSaveSchema = z.object({

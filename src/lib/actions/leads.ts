@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { sql, type Transaction } from "kysely";
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
+import { liveLeadSql } from "@/lib/leads/live-lead";
 import type { DB } from "@/lib/db/schema";
 import { deriveRecommendations, deriveBuyingReadiness, deriveDaysToMoveIn, deriveActionRequired, deriveDueStatus } from "@/lib/leads/funnel-engine";
 import { leadFollowUpLabel } from "@/lib/leads/follow-up";
@@ -16,15 +17,57 @@ import { findOrCreateCustomer, identityWriteError, lockLiveCustomer, mobileEditC
 import { abortWith, runAtomic, runAtomicAction } from "@/lib/customers/atomic";
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { isCalendarConfigured } from "@/lib/calendar/google";
-import { statusIndex, STATUS_LABELS } from "@/lib/status-flow";
-import { archiveLeadSchema, leadCreateSchema, leadDetailsSchema, leadQuickEditSchema, logUpdateSchema, markAsWonSchema, recommendationSchema, wonOrderSearchSchema } from "@/lib/validation/lead";
+import { archiveLeadSchema, leadCreateSchema, leadDetailsSchema, leadQuickEditSchema, logUpdateSchema, markAsWonSchema, recommendationSchema, reopenContextSchema, reopenLeadSchema } from "@/lib/validation/lead";
+import { declinedOldQuotes, liveOldQuotes, planReopen, reopenRefusal, REOPEN_CHOICE_STALE_MESSAGE, REOPEN_STALE_MESSAGE, REOPEN_UNAVAILABLE_MESSAGE, type ReopenJob } from "@/lib/leads/reopen";
+import { priorEnquiryFacts } from "@/lib/customers/lead-merge";
+import { declineLedgerRefusal, declineRoleRefusal } from "@/lib/orders/decline";
+import { writeQuoteDecline, writeQuoteUndecline } from "@/lib/orders/decline-write";
+import { loadInvoiceLedger } from "@/lib/invoices/service";
+import { engineQuoteInputs, leadCurrentQuotes, leadValueCents, loadQuoteValidDaysDefault, type CurrentQuote } from "@/lib/leads/current-quotes";
+import { withLeadValue } from "@/lib/leads/priority";
+import { UNDISMISSABLE_RECOMMENDATIONS } from "@/lib/leads/funnel-types";
+import { actionErrorMessage } from "@/lib/user-facing-error";
+import { ASK_ADMIN_FOR_DEPOSIT, bandRefusalFor, DELETE_LEAD_HAS_JOBS, DELETE_LEAD_HAS_MERGED, DELETE_LEAD_MERGED_AWAY, followedJobFor, guardErrorMessage, jobBand, liveJobs, loadCurrentCycleJobs, type FollowedJob } from "@/lib/leads/job-band";
 import { UserFacingError } from "@/lib/user-facing-error";
 import { loadPastCustomers } from "@/lib/customers/past-customer";
 import { mobileKey } from "@/lib/customers/identity-key";
 
 const nextLeadRef = () => `MN-${Date.now()}-${randomBytes(3).toString("hex")}`;
 type IdentityCollisionResult = CustomerCollisionInfo;
-type ActionResult = { ok: true; savedAs?: string } | { ok: false; error: string; conflict?: { leadId: string; leadRef: string }; collision?: IdentityCollisionResult };
+/** Live quotes a customer-declined Accept should open Decline quote for. */
+export type DeclineCandidate = { id: string; displayId: string };
+type ActionResult =
+  | { ok: true; savedAs?: string }
+  | { ok: false; error: string; conflict?: { leadId: string; leadRef: string }; collision?: IdentityCollisionResult; job?: FollowedJob; declineQuotes?: DeclineCandidate[]; reopen?: ReopenOffer };
+/** Lead create on a closed lead offers Reopen on that lead (Phase 18 PM S8). */
+export type ReopenOffer = { leadId: string; leadRef: string; leadName: string };
+type StageRefusal = { ok: false; error: string; job: FollowedJob };
+
+/**
+ * Phase 18 §D pre-check: while the current enquiry has a live job, a manual
+ * stage change must stay inside the job's band. Runs under the caller's lead
+ * row lock, before any write, so the readable copy works with or without the
+ * database guard; the guard's own error maps to the same copy.
+ */
+async function stageRefusal(trx: Transaction<DB>, leadId: string, from: string, to: string | undefined): Promise<StageRefusal | null> {
+  if (to === undefined || from === to) return null;
+  const band = jobBand(await loadCurrentCycleJobs(trx, leadId));
+  if (band.kind === "none") return null;
+  const error = bandRefusalFor(band, to);
+  if (!error) return null;
+  return { ok: false, error, job: followedJobFor(band)! };
+}
+
+/** Maps the database guard's refusal to the same readable result. */
+async function withStageGuard<T>(target: string | undefined, run: () => Promise<T>): Promise<T | { ok: false; error: string }> {
+  try {
+    return await run();
+  } catch (error) {
+    const message = guardErrorMessage(error, target ?? "");
+    if (message) return { ok: false, error: message };
+    throw error;
+  }
+}
 const revalidateLead = (id: string) => {
   revalidatePath("/queue"); revalidatePath("/leads");
   revalidatePath(`/leads/${id}`); revalidatePath(`/leads/${id}/edit`);
@@ -159,6 +202,10 @@ export async function getLeadModalData(id: string) {
       : Promise.resolve(undefined),
     loadPastCustomers(db, [id]),
   ]);
+  // Phase 18 §D: the job the lead's stage follows ("Follows quote DW-…").
+  const followedJob = followedJobFor(jobBand(await loadCurrentCycleJobs(db, id)));
+  // Phase 18 §E: the current enquiry's quotes; priority uses their value.
+  const currentQuotes = await leadCurrentQuotes(db, id);
   const date = (value: Date | string | null) => value ? toSgDate(new Date(value)) : null;
   const actionRequired = deriveActionRequired({ ...lead, next_action_date: lead.next_action_date_text }, todayInSingapore());
   const appointmentWithEstimate = appointment ? (() => {
@@ -177,7 +224,7 @@ export async function getLeadModalData(id: string) {
       } : null,
     };
   })() : null;
-  return { lead: { ...lead,
+  return { lead: { ...withLeadValue(lead, leadValueCents(currentQuotes, lead.estimated_value_cents), currentQuotes.some(quote => quote.status === "sent")),
     created_date_text: date(lead.created_at), initiated_date_text: date(lead.first_initiated_at),
     last_contact_date_text: date(lead.last_contact_at), last_response_date_text: date(lead.last_customer_response_at),
     buying_readiness: deriveBuyingReadiness(lead.funnel_stage),
@@ -187,10 +234,11 @@ export async function getLeadModalData(id: string) {
   }, interactions, appointment: appointmentWithEstimate, calendarConfigured: isCalendarConfigured(),
     customer: customer ?? null, pastCustomer: pastCustomers.has(id), ownerName: profiles.find(person => person.id === (lead.assigned_consultant_id ?? lead.owner_id))?.full_name ?? "Unassigned",
     consultants: profiles.filter(person => person.is_active && (person.role === "admin" || person.role === "consultant")),
+    followedJob, currentQuotes,
   };
 }
 
-export async function createLead(input: unknown): Promise<{ ok: true; id: string; savedAs?: string } | { ok: false; error: string; conflict?: { leadId: string; leadRef: string } }> {
+export async function createLead(input: unknown): Promise<{ ok: true; id: string; savedAs?: string } | { ok: false; error: string; conflict?: { leadId: string; leadRef: string }; reopen?: ReopenOffer }> {
   const session = await requireRole(["consultant", "admin"]);
   // A bad field (e.g. a non-numeric Telegram chat ID) is a readable refusal,
   // not a thrown validation error that production would redact.
@@ -210,7 +258,7 @@ export async function createLead(input: unknown): Promise<{ ok: true; id: string
     const existingLead = await trx.selectFrom("leads")
       .select(["id", "lead_ref", "lead_status"])
       .where("customer_id", "=", identity.customerId)
-      .where("is_archived", "=", false)
+      .where(liveLeadSql())
       .orderBy(sql`case when lead_status in ('Active', 'Unresponsive') then 0 else 1 end`)
       .orderBy("created_at", "desc")
       .limit(1)
@@ -219,11 +267,13 @@ export async function createLead(input: unknown): Promise<{ ok: true; id: string
       return abortWith({ ok: false as const, error: `${identity.savedName} already has an open lead ${existingLead.lead_ref}`, conflict: { leadId: existingLead.id, leadRef: existingLead.lead_ref } });
     }
     if (existingLead) {
-      return abortWith({ ok: false as const, error: `${identity.savedName} already has lead ${existingLead.lead_ref}. Open it and change its stage to continue.`, conflict: { leadId: existingLead.id, leadRef: existingLead.lead_ref } });
+      // Phase 18 (PM S8): a closed lead is reopened, never duplicated. The
+      // form opens the Reopen dialog on that lead; cancelling creates nothing.
+      return abortWith({ ok: false as const, error: `${identity.savedName} already has lead ${existingLead.lead_ref}. Reopen it to start a new enquiry.`, conflict: { leadId: existingLead.id, leadRef: existingLead.lead_ref }, reopen: { leadId: existingLead.id, leadRef: existingLead.lead_ref, leadName: identity.savedName } });
     }
     const row = await trx.insertInto("leads").values({
       renovation_buying_stage: p.renovation_buying_stage ?? null, engagement_quality: p.engagement_quality ?? null,
-      latest_quote_cents: p.latest_quote_sgd == null ? null : Math.round(p.latest_quote_sgd * 100),
+      estimated_value_cents: p.estimated_value_sgd == null ? null : Math.round(p.estimated_value_sgd * 100),
       lead_ref: nextLeadRef(), name: p.name, mobile: p.mobile ?? null,
       telegram_chat_id: p.telegram_chat_id ?? null,
       customer_id: identity.customerId,
@@ -257,15 +307,16 @@ export async function createLead(input: unknown): Promise<{ ok: true; id: string
 export async function logLeadUpdate(input: unknown): Promise<ActionResult> {
   const session = await requireRole(["consultant", "admin"]);
   const p = logUpdateSchema.parse(input);
-  await db.transaction().execute(async (trx) => {
+  const outcome: ActionResult = await withStageGuard(p.funnel_stage, () => runAtomic(() => db.transaction().execute(async (trx): Promise<ActionResult> => {
     const before = await trx.selectFrom("leads")
-      .select(["funnel_stage", "last_outcome", "quote_valid_days"])
+      .select(["funnel_stage", "last_outcome"])
       .where("id", "=", p.lead_id).forUpdate().executeTakeFirstOrThrow();
-    const quoteDate = p.quotation_sent_date
-      ? new Date(`${p.quotation_sent_date}T00:00:00+08:00`) : undefined;
+    const refused = await stageRefusal(trx, p.lead_id, before.funnel_stage, p.funnel_stage);
+    if (refused) return abortWith(refused);
+    // Phase 18 §E: quotes live in order_quotations only; a log update never
+    // writes the old lead quote fields.
     const recommendationChanged = before.funnel_stage !== p.funnel_stage ||
-      before.last_outcome !== p.last_outcome || quoteDate !== undefined ||
-      before.quote_valid_days !== p.quote_valid_days;
+      before.last_outcome !== p.last_outcome;
     const updated = await trx.updateTable("leads").set({
       funnel_stage: p.funnel_stage, last_outcome: p.last_outcome,
       next_action_date: p.next_action_date ?? null,
@@ -273,18 +324,12 @@ export async function logLeadUpdate(input: unknown): Promise<ActionResult> {
       interaction_summary: p.interaction_summary ?? null,
       ...(p.funnel_stage === "Lost" || p.funnel_stage === "Not Qualified"
         ? { closure_reason: p.closure_reason! } : {}),
-      ...(p.latest_quote_sgd !== undefined
-        ? { latest_quote_cents: Math.round(p.latest_quote_sgd * 100) } : {}),
-      ...(p.quotation_breakdown !== undefined
-        ? { quotation_breakdown: p.quotation_breakdown } : {}),
-      ...(quoteDate ? { quotation_sent_at: quoteDate } : {}),
-      quote_valid_days: p.quote_valid_days,
       ...(recommendationChanged ? { dismissed_recommendations: sql`'{}'::text[]` } : {}),
       updated_at: new Date(),
     }).where("id", "=", p.lead_id)
       .where(sql<boolean>`date_trunc('milliseconds', updated_at) = ${p.expected_updated_at}`)
       .returning("id").executeTakeFirst();
-    if (!updated) throw new Error("This lead changed since you opened it. Close and reopen it before saving.");
+    if (!updated) throw new Error("This lead changed since you opened it. Reload the page before saving.");
     const interaction = p.last_outcome === "Customer Replied"
       ? { direction: "Inbound" as const, interaction_type: "Customer Message" as const }
       : p.last_outcome === "No Response"
@@ -303,23 +348,26 @@ export async function logLeadUpdate(input: unknown): Promise<ActionResult> {
         changed_by: session.user.id, source: "user",
       }).execute();
     }
-  });
-  revalidateLead(p.lead_id);
-  return { ok: true };
+    return { ok: true };
+  })));
+  if (outcome.ok) revalidateLead(p.lead_id);
+  return outcome;
 }
 
 export async function editLeadDetails(input: unknown): Promise<ActionResult> {
   const session = await requireRole(["consultant", "admin"]);
   const p = leadDetailsSchema.parse(input);
-  const { id, expected_updated_at, owner_id, latest_quote_sgd, link_customer_id, ...fields } = p;
+  const { id, expected_updated_at, owner_id, estimated_value_sgd, link_customer_id, ...fields } = p;
   let zohoCustomerId: string | null = null;
   let appointmentIds: string[] = [];
-  const outcome: ActionResult = await runAtomicAction(() => db.transaction().execute(async (trx): Promise<ActionResult> => {
+  const outcome: ActionResult = await withStageGuard(fields.funnel_stage, () => runAtomicAction(() => db.transaction().execute(async (trx): Promise<ActionResult> => {
     const before = await trx.selectFrom("leads").select(["id", "updated_at", "move_in_date", "funnel_stage", "name", "mobile", "telegram_chat_id", "customer_id"])
       .where("id", "=", id).forUpdate().executeTakeFirstOrThrow();
     if (Math.floor(before.updated_at.getTime()) !== Math.floor(expected_updated_at.getTime())) {
       return { ok: false, error: "This lead changed since you opened it. Reload and try again." };
     }
+    const refused = await stageRefusal(trx, id, before.funnel_stage, fields.funnel_stage);
+    if (refused) return refused;
     const identity = await resolveLeadCustomerForEdit(trx, {
       lead: before,
       name: fields.name,
@@ -337,7 +385,7 @@ export async function editLeadDetails(input: unknown): Promise<ActionResult> {
     const row = await trx.updateTable("leads").set({
       ...fields, owner_id, assigned_consultant_id: owner_id,
       ...(identity.customerId !== before.customer_id ? { customer_id: identity.customerId } : {}),
-      ...(latest_quote_sgd !== undefined ? { latest_quote_cents: latest_quote_sgd === null ? null : Math.round(latest_quote_sgd * 100) } : {}),
+      ...(estimated_value_sgd !== undefined ? { estimated_value_cents: estimated_value_sgd === null ? null : Math.round(estimated_value_sgd * 100) } : {}),
       ...(moveInChanged ? { dismissed_recommendations: sql`'{}'::text[]` } : {}),
       updated_at: new Date(),
     }).where("id", "=", id)
@@ -353,7 +401,7 @@ export async function editLeadDetails(input: unknown): Promise<ActionResult> {
       }).execute();
     }
     return { ok: true };
-  }));
+  })));
   if (outcome.ok) {
     revalidateLead(id);
     if (zohoCustomerId) await syncZohoSalutation(zohoCustomerId);
@@ -367,15 +415,17 @@ export async function quickEditLead(input: unknown): Promise<ActionResult> {
   const p = leadQuickEditSchema.parse(input);
   let zohoCustomerId: string | null = null;
   let appointmentIds: string[] = [];
-  const outcome: ActionResult = await runAtomicAction(() => db.transaction().execute(async (trx): Promise<ActionResult> => {
+  const outcome: ActionResult = await withStageGuard(p.funnel_stage, () => runAtomicAction(() => db.transaction().execute(async (trx): Promise<ActionResult> => {
     const before = await trx.selectFrom("leads").select([
       "id", "updated_at", "funnel_stage", "last_outcome", "name", "mobile", "telegram_chat_id", "customer_id",
       sql<string | null>`move_in_date::text`.as("move_in_date"),
     ]).where("id", "=", p.id).forUpdate().executeTakeFirst();
     if (!before) return { ok: false, error: "Lead not found." };
     if (Math.floor(before.updated_at.getTime()) !== Math.floor(p.expected_updated_at.getTime())) {
-      return { ok: false, error: "This lead changed since you opened it. Close and reopen it before saving." };
+      return { ok: false, error: "This lead changed since you opened it. Reload the page before saving." };
     }
+    const refused = await stageRefusal(trx, p.id, before.funnel_stage, p.funnel_stage);
+    if (refused) return refused;
     const identity = await resolveLeadCustomerForEdit(trx, {
       lead: before,
       name: p.name,
@@ -399,18 +449,16 @@ export async function quickEditLead(input: unknown): Promise<ActionResult> {
       ...(p.last_outcome !== undefined ? { last_outcome: p.last_outcome } : {}),
       ...(p.keys_collected !== undefined ? { keys_collected: p.keys_collected } : {}),
       ...(p.interaction_summary !== undefined ? { interaction_summary: p.interaction_summary } : {}),
-      ...(p.latest_quote_note !== undefined ? { latest_quote_note: p.latest_quote_note } : {}),
-      ...(p.quotation_breakdown !== undefined ? { quotation_breakdown: p.quotation_breakdown } : {}),
       ...(p.historical_summary !== undefined ? { historical_summary: p.historical_summary } : {}),
       ...(p.funnel_stage === "Lost" || p.funnel_stage === "Not Qualified" ? { closure_reason: p.closure_reason } : {}),
       next_action_date: p.next_action_date ?? null, move_in_date: p.move_in_date ?? null,
-      latest_quote_cents: p.latest_quote_sgd === null ? null : Math.round(p.latest_quote_sgd * 100),
+      ...(p.estimated_value_sgd !== undefined ? { estimated_value_cents: p.estimated_value_sgd === null ? null : Math.round(p.estimated_value_sgd * 100) } : {}),
       action_detail: p.action_detail ?? null, mobile: p.mobile ?? null,
       development: p.development ?? null, contact_channel: p.contact_channel,
       source: p.source, primary_product: p.primary_product, updated_at: new Date(),
     }).where("id", "=", p.id)
       .returning("id").executeTakeFirst();
-    if (!row) return abortWith({ ok: false as const, error: "This lead changed since you opened it. Close and reopen it before saving." });
+    if (!row) return abortWith({ ok: false as const, error: "This lead changed since you opened it. Reload the page before saving." });
     await trx.insertInto("lead_interactions").values({
       lead_id: p.id, occurred_at: new Date(), direction: null,
       interaction_type: "Note", note: "Lead details saved", created_by: session.user.id,
@@ -422,7 +470,7 @@ export async function quickEditLead(input: unknown): Promise<ActionResult> {
       }).execute();
     }
     return { ok: true };
-  }));
+  })));
   if (outcome.ok) {
     revalidateLead(p.id);
     if (zohoCustomerId) await syncZohoSalutation(zohoCustomerId);
@@ -431,22 +479,50 @@ export async function quickEditLead(input: unknown): Promise<ActionResult> {
   return outcome;
 }
 
+
 export async function acceptRecommendation(input: unknown): Promise<ActionResult> {
   const session = await requireRole(["consultant", "admin"]);
   const p = recommendationSchema.parse(input);
-  await db.transaction().execute(async (trx) => {
+  const outcome: ActionResult = await withStageGuard(undefined, () => runAtomic(() => db.transaction().execute(async (trx): Promise<ActionResult> => {
     const lead = await trx.selectFrom("leads").selectAll()
-      .where("id", "=", p.lead_id).executeTakeFirstOrThrow();
+      .where("id", "=", p.lead_id).forUpdate().executeTakeFirstOrThrow();
+    const dates = await trx.selectFrom("leads").select([
+      sql<string | null>`next_action_date::text`.as("next_action_date_text"),
+      sql<string | null>`move_in_date::text`.as("move_in_date_text"),
+    ]).where("id", "=", p.lead_id).executeTakeFirstOrThrow();
+    const validDays = await loadQuoteValidDaysDefault(trx);
     const recommendations = deriveRecommendations({
       ...lead,
-      next_action_date: lead.next_action_date ? String(lead.next_action_date).slice(0, 10) as SgDate : null,
-      move_in_date: lead.move_in_date ? String(lead.move_in_date).slice(0, 10) as SgDate : null,
-      quotation_sent_at: lead.quotation_sent_at ? toSgDate(new Date(lead.quotation_sent_at)) : null,
+      next_action_date: dates.next_action_date_text as SgDate | null,
+      move_in_date: dates.move_in_date_text as SgDate | null,
+      ...engineQuoteInputs(await leadCurrentQuotes(trx, p.lead_id, validDays), validDays),
     }, todayInSingapore());
     const recommendation = recommendations.find((item) => item.code === p.code);
-    if (!recommendation?.suggestedStage) throw new Error("This recommendation cannot be accepted.");
+    if (!recommendation?.suggestedStage) return { ok: false, error: "This recommendation cannot be accepted." };
+    // Phase 18 §D: while the current enquiry has a live job, a customer who
+    // declined is recorded by declining the quote, and a customer who
+    // confirmed becomes Won when an admin records the deposit.
+    const jobs = await loadCurrentCycleJobs(trx, p.lead_id);
+    const live = liveJobs(jobs);
+    if (live.length && recommendation.suggestedStage !== lead.funnel_stage) {
+      const liveQuotes = live.filter((job) => job.stage === "quote");
+      if ((p.code === "customer-declined" || recommendation.suggestedStage === "Lost") && liveQuotes.length && liveQuotes.length === live.length) {
+        return {
+          ok: false,
+          error: liveQuotes.length === 1
+            ? `This lead follows quote ${liveQuotes[0].display_id}. Decline the quote to mark it lost.`
+            : "This lead follows several quotes. Choose which quote the customer declined.",
+          declineQuotes: liveQuotes.map((job) => ({ id: job.id, displayId: job.display_id })),
+        };
+      }
+      if ((p.code === "customer-confirmed" || recommendation.suggestedStage === "Won") && liveQuotes.length) {
+        return { ok: false, error: ASK_ADMIN_FOR_DEPOSIT };
+      }
+      const refused = await stageRefusal(trx, p.lead_id, lead.funnel_stage, recommendation.suggestedStage);
+      if (refused) return refused;
+    }
     if (recommendation.suggestedStage === "Lost" && !p.closure_reason) {
-      throw new Error("Select a closure reason before marking this lead Lost.");
+      return { ok: false, error: "Select a closure reason before marking this lead Lost." };
     }
     await trx.updateTable("leads").set({
       funnel_stage: recommendation.suggestedStage,
@@ -459,14 +535,17 @@ export async function acceptRecommendation(input: unknown): Promise<ActionResult
       to_stage: recommendation.suggestedStage, changed_at: new Date(),
       changed_by: session.user.id, source: "user",
     }).execute();
-  });
-  revalidateLead(p.lead_id);
-  return { ok: true };
+    return { ok: true };
+  })));
+  if (outcome.ok) revalidateLead(p.lead_id);
+  return outcome;
 }
 
 export async function dismissRecommendation(input: unknown): Promise<ActionResult> {
   await requireRole(["consultant", "admin"]);
   const p = recommendationSchema.parse(input);
+  // Phase 18 D5: an expired quote is extended or declined, never dismissed.
+  if (UNDISMISSABLE_RECOMMENDATIONS.includes(p.code)) return { ok: false, error: "Extend the quote or mark it declined." };
   await db.updateTable("leads").set({
     dismissed_recommendations: sql`array_append(dismissed_recommendations, ${p.code})`,
     updated_at: new Date(),
@@ -498,6 +577,17 @@ export async function archiveLead(input: unknown): Promise<void> {
 
 export type DeleteLeadResult = { ok: true } | { ok: false; error: string };
 
+
+async function deleteLeadBlocker(trx: Transaction<DB>, leadId: string): Promise<string | null> {
+  const self = await trx.selectFrom("leads").select("merged_into_lead_id").where("id", "=", leadId).executeTakeFirst();
+  if (self?.merged_into_lead_id) return DELETE_LEAD_MERGED_AWAY;
+  const job = await trx.selectFrom("orders").select("id").where("lead_id", "=", leadId).limit(1).executeTakeFirst();
+  if (job) return DELETE_LEAD_HAS_JOBS;
+  const merged = await trx.selectFrom("leads").select("id").where("merged_into_lead_id", "=", leadId).limit(1).executeTakeFirst();
+  if (merged) return DELETE_LEAD_HAS_MERGED;
+  return null;
+}
+
 // Refusals are returned, not thrown: production Next.js redacts thrown
 // Server Action errors, so a thrown refusal would reach the admin as a digest.
 export async function deleteLead(input: unknown): Promise<DeleteLeadResult> {
@@ -510,6 +600,10 @@ export async function deleteLead(input: unknown): Promise<DeleteLeadResult> {
     const lead = await trx.selectFrom("leads").select("id")
       .where("id", "=", p.lead_id).forUpdate().executeTakeFirst();
     if (!lead) return null;
+    // Phase 18 (E9): refuse before archiving anything. A lead with jobs is
+    // business evidence, and a survivor holds its merged leads' history.
+    const blocker = await deleteLeadBlocker(trx, p.lead_id);
+    if (blocker) return blocker;
     await trx.updateTable("leads").set({
       is_archived: true,
       updated_at: new Date(),
@@ -519,6 +613,7 @@ export async function deleteLead(input: unknown): Promise<DeleteLeadResult> {
   });
 
   if (!appointments) return { ok: false, error: "This lead no longer exists." };
+  if (typeof appointments === "string") return { ok: false, error: appointments };
 
   const cleanup = await Promise.all(
     appointments.map(appointment => unsyncAppointment(appointment.id)),
@@ -593,7 +688,7 @@ export async function searchCustomers(term: string) {
     left join lateral (
       select leads.id, leads.lead_ref
       from public.leads
-      where leads.customer_id = c.id and not leads.is_archived
+      where leads.customer_id = c.id and ${liveLeadSql("leads")}
       order by case when leads.lead_status in ('Active', 'Unresponsive') then 0 else 1 end, leads.created_at desc
       limit 1
     ) l on true
@@ -616,233 +711,44 @@ export async function searchCustomers(term: string) {
 export async function getMarkAsWonContext(id: string) {
   await requireRole(["consultant", "admin"]);
   archiveLeadSchema.parse({ lead_id: id });
-  const row = await db.selectFrom("leads")
-    .leftJoin("orders", "orders.lead_id", "leads.id")
-    .leftJoin("customers", "customers.id", "orders.customer_id")
-    .select([
-      "leads.id", "leads.name", "leads.lead_ref", "leads.funnel_stage",
-      "leads.customer_id", "leads.is_archived", "leads.updated_at",
-      "orders.id as order_id", "orders.display_id", "orders.order_reference",
-      "orders.current_status", "orders.is_draft", "orders.appointment_id",
-      "orders.customer_id as order_customer_id",
-      "customers.name as order_customer_name",
-      "customers.mobile as order_customer_mobile",
-    ])
-    .where("leads.id", "=", id).executeTakeFirst();
-  if (!row) return { ok: false as const, error: "This lead is no longer available." };
-  const linkedOrder = row.order_id ? {
-    id: row.order_id, display_id: row.display_id,
-    order_reference: row.order_reference, current_status: row.current_status!,
-    is_draft: row.is_draft, appointment_id: row.appointment_id,
-    lead_id: id, customer_id: row.order_customer_id!,
-    customer_name: row.order_customer_name,
-    customer_mobile: row.order_customer_mobile,
-  } : null;
+  const lead = await db.selectFrom("leads")
+    .select(["id", "name", "lead_ref", "funnel_stage", "customer_id", "is_archived", "merged_into_lead_id", "updated_at"])
+    .where("id", "=", id).executeTakeFirst();
+  if (!lead || lead.is_archived || lead.merged_into_lead_id) return { ok: false as const, error: "This lead is no longer available." };
+  const band = jobBand(await loadCurrentCycleJobs(db, id));
+  const refusal = bandRefusalFor(band, "Won");
   return { ok: true as const, lead: {
-    id: row.id, name: row.name, lead_ref: row.lead_ref,
-    funnel_stage: row.funnel_stage, customer_id: row.customer_id,
-    is_archived: row.is_archived, updated_at: row.updated_at,
-  }, linkedOrder };
+    id: lead.id, name: lead.name, lead_ref: lead.lead_ref,
+    funnel_stage: lead.funnel_stage, customer_id: lead.customer_id,
+    is_archived: lead.is_archived, updated_at: lead.updated_at,
+  }, refusal, followedJob: followedJobFor(band) };
 }
 
-export async function searchWonLinkOrders(input: unknown) {
-  await requireRole(["consultant", "admin"]);
-  const p = wonOrderSearchSchema.parse(
-    typeof input === "string" ? { term: input } : input,
-  );
-  const value = p.term.replace(/[%_]/g, "");
-  if (value.length < 2) return [];
-  return db.selectFrom("orders")
-    .innerJoin("customers", "customers.id", "orders.customer_id")
-    .select([
-      "orders.id", "orders.display_id", "orders.order_reference",
-      "orders.current_status", "orders.is_draft", "orders.lead_id",
-      "orders.appointment_id", "orders.customer_id",
-      "customers.name as customer_name", "customers.mobile as customer_mobile",
-    ])
-    .where(eb => eb.or([
-      eb("orders.display_id", "ilike", `%${value}%`),
-      eb("orders.order_reference", "ilike", `%${value}%`),
-      eb("customers.name", "ilike", `%${value}%`),
-      eb("customers.mobile", "ilike", `%${value}%`),
-    ]))
-    .orderBy("orders.created_at", "desc").limit(15).execute();
-}
-
-// Manual Won is only ever an association change: the order must already carry
-// a recorded deposit, and nothing about its pricing, manufacturing or status
-// is touched. The dialog submits a confirmed choice; this transaction is the
-// authority that re-checks every identity under locks.
+// Phase 18 (C2): manual Won survives only for a deal closed outside the CRM —
+// a lead with no live job in its current enquiry. It never links or touches an
+// order; a quote's lead becomes Won when an admin records the deposit.
 export async function markLeadAsWon(input: unknown): Promise<ActionResult> {
   const session = await requireRole(["consultant", "admin"]);
   const p = markAsWonSchema.parse(input);
-  const touched: string[] = [];
-  // Any refusal returned from inside the transaction aborts it, so a confirmed
-  // Link merge never commits without the Mark as Won it was confirmed for.
-  type WonFailure = string | { error: string; collision?: IdentityCollisionResult } | null;
-  const error = await runAtomic<WonFailure>(() => db.transaction().execute(async (trx): Promise<WonFailure> => {
-   const failure: WonFailure = await (async (): Promise<WonFailure> => {
-    // Orders first (deterministic id order), then the lead — the same lock
-    // order as the status actions so concurrent saves cannot deadlock.
-    const orders = await trx.selectFrom("orders")
-      .select(["id", "customer_id", "current_status", "is_draft", "lead_id",
-        "display_id", "appointment_id"])
-      .where(eb => eb.or([
-        eb("id", "=", p.order_id), eb("lead_id", "=", p.lead_id),
-      ]))
-      .orderBy("id").forUpdate().execute();
+  const outcome: ActionResult = await withStageGuard("Won", () => runAtomicAction(() => db.transaction().execute(async (trx): Promise<ActionResult> => {
     const lead = await trx.selectFrom("leads")
-      .select(["id", "lead_ref", "funnel_stage", "customer_id", "is_archived", "updated_at"])
+      .select(["id", "funnel_stage", "is_archived", "merged_into_lead_id", "updated_at"])
       .where("id", "=", p.lead_id).forUpdate().executeTakeFirst();
-    if (!lead || lead.is_archived) {
-      return "This lead is no longer available.";
-    }
-    const target = orders.find(order => order.id === p.order_id);
-    if (!target) return "This order is no longer available.";
-    // orders_lead_id_unique guarantees at most one linked order.
-    const linked = orders.find(order => order.lead_id === lead.id);
-
-    // A repeat submit after success finds the terminal state already reached;
-    // return without writing so no duplicate audit rows appear.
-    if (lead.funnel_stage === "Won") {
-      return linked?.id === target.id ? null
-        : "This lead is already marked Won.";
-    }
-
-    // Everything below is pre-write, so a stale view or a link that changed
-    // under the dialog comes back as a structured reopen message rather than
-    // an opaque failure — never a partial mutation.
+    if (!lead || lead.is_archived || lead.merged_into_lead_id) return { ok: false, error: "This lead is no longer available." };
+    // A repeat submit after success finds the terminal state already reached.
+    if (lead.funnel_stage === "Won") return { ok: true };
     if (lead.updated_at.getTime() !== p.expected_updated_at.getTime()) {
-      return "This lead changed since you opened it. Close and reopen it before saving.";
+      return { ok: false, error: "This lead changed since you opened it. Reload the page before saving." };
     }
-    if ((linked?.id ?? null) !== (p.expected_linked_order_id ?? null)) {
-      return "The order linked to this lead changed since you opened this. Close and reopen Mark as Won.";
-    }
-
-    if (target.is_draft) {
-      return "This order is still a draft consultation. Finish the consultation and record the deposit before marking the lead Won.";
-    }
-    if (statusIndex(target.current_status) < statusIndex("deposit_received")) {
-      return `Order ${target.display_id} is at ${STATUS_LABELS[target.current_status]}. Record the deposit on the order first, then mark the lead Won.`;
-    }
-    if (target.lead_id && target.lead_id !== lead.id) {
-      return "This order is already linked to a different lead.";
-    }
-    let effectiveCustomerId = target.customer_id;
-    if (lead.customer_id && lead.customer_id !== target.customer_id) {
-      if (!p.link_customer_id) {
-        const customer = await trx.selectFrom("customers").select(["id", "name"]).where("id", "=", target.customer_id).executeTakeFirst();
-        const customerLead = await trx.selectFrom("leads").select(["id", "lead_ref"])
-          .where("customer_id", "=", target.customer_id).where("is_archived", "=", false)
-          .orderBy(sql`case when lead_status in ('Active', 'Unresponsive') then 0 else 1 end`)
-          .orderBy("created_at", "desc").limit(1).executeTakeFirst();
-        if (!customer) return "The selected order belongs to another customer. Reload and try again.";
-        const described = await describeCollision(trx, lead.customer_id, {
-          customerId: customer.id,
-          name: customer.name,
-          leadId: customerLead?.id ?? null,
-          leadRef: customerLead?.lead_ref ?? null,
-        }, session.profile.role === "admin" ? "admin" : "consultant");
-        return {
-          error: `The selected order belongs to another customer. ${described.error}`,
-          collision: described.collision,
-        };
-      }
-      if (p.link_customer_id !== target.customer_id) {
-        return { error: "This customer match changed. Close and reopen Mark as Won." };
-      }
-      const linkedCustomers = await executeConfirmedCustomerLink(trx, {
-        currentCustomerId: lead.customer_id,
-        targetCustomerId: target.customer_id,
-        actorId: session.user.id,
-        actorRole: session.profile.role === "admin" ? "admin" : "consultant",
-      });
-      if (!linkedCustomers.ok) return { error: linkedCustomers.error };
-      effectiveCustomerId = linkedCustomers.survivorId;
-    }
-
-    const targetAppointment = target.appointment_id
-      ? await trx.selectFrom("appointments")
-          .select(["lead_id", "customer_id"])
-          .where("id", "=", target.appointment_id).executeTakeFirst()
-      : undefined;
-    if (target.appointment_id
-        && (!targetAppointment
-          || targetAppointment.lead_id !== lead.id
-          || targetAppointment.customer_id !== effectiveCustomerId
-          || (lead.customer_id !== null
-            && targetAppointment.customer_id !== effectiveCustomerId))) {
-      return "The selected order is tied to an appointment for a different lead or customer.";
-    }
-
-    if (linked && linked.id !== target.id) {
-      // Unknown statuses fail CLOSED the same way the manufacturing lock
-      // does: an unrecognised linked order is never treated as a replaceable
-      // pre-deposit order.
-      if (statusIndex(linked.current_status) < 0) {
-        return `This lead is already linked to ${linked.display_id}, which is in an unrecognised status. Review that order before replacing the link.`;
-      }
-      if (statusIndex(linked.current_status) >= statusIndex("deposit_received")) {
-        return `This lead is already linked to ${linked.display_id}, which has a recorded deposit. Confirm that order instead of replacing the link.`;
-      }
-      if (p.replace_linked_order !== true) {
-        return `This lead is already linked to ${linked.display_id}, which has not reached Deposit Received. Confirm replacing that link before continuing.`;
-      }
-    }
-
-    // The manufacturing lock ignores this update only for a transaction-local
-    // staff actor, and only when lead_id alone differs on a locked order.
-    await sql`select set_config('app.lead_link_actor', ${session.user.id}, true)`.execute(trx);
-
-    if (lead.customer_id === null) {
-      const conflicting = await trx.selectFrom("appointments")
-        .select("id").where("lead_id", "=", lead.id)
-        .where("customer_id", "!=", effectiveCustomerId).executeTakeFirst();
-      if (conflicting) {
-        return "This lead's appointment belongs to a different customer than the selected order.";
-      }
-    }
-
+    const refused = await stageRefusal(trx, lead.id, lead.funnel_stage, "Won");
+    if (refused) return refused;
     const now = new Date();
-    const updated = await trx.updateTable("leads").set({
+    await trx.updateTable("leads").set({
       funnel_stage: "Won", last_outcome: "Customer Confirmed",
       closure_reason: null, next_action_date: null, action_detail: null,
       dismissed_recommendations: sql`'{}'::text[]`,
-      ...(lead.customer_id !== effectiveCustomerId ? { customer_id: effectiveCustomerId } : {}),
       updated_at: now,
-    }).where("id", "=", lead.id)
-      // The token was checked under the row lock above; a confirmed Link
-      // merge bumps updated_at on moved leads, so this write keys on id.
-      .returning("id").executeTakeFirst();
-    if (!updated) {
-      // The locked-row check above normally catches this first; the predicate
-      // keeps the version guard exact even under microsecond rounding.
-      return "This lead changed since you opened it. Close and reopen it before saving.";
-    }
-    touched.push(target.id);
-
-    // The linked order must be detached before the new link is written:
-    // orders_lead_id_unique permits only one order per lead.
-    if (linked && linked.id !== target.id) {
-      await trx.updateTable("orders").set({ lead_id: null })
-        .where("id", "=", linked.id).execute();
-      await trx.insertInto("order_status_events").values({
-        order_id: linked.id, status: linked.current_status,
-        note: `[LEAD UNLINKED] Lead ${lead.lead_ref} was marked Won against order ${target.display_id}.`,
-        created_by: session.user.id,
-      }).execute();
-      touched.push(linked.id);
-    }
-    if (target.lead_id !== lead.id) {
-      await trx.updateTable("orders").set({ lead_id: lead.id })
-        .where("id", "=", target.id).execute();
-      await trx.insertInto("order_status_events").values({
-        order_id: target.id, status: target.current_status,
-        note: `[LEAD LINKED] Linked to lead ${lead.lead_ref}, which was marked Won.`,
-        created_by: session.user.id,
-      }).execute();
-    }
-
+    }).where("id", "=", lead.id).execute();
     await trx.insertInto("lead_stage_events").values({
       lead_id: lead.id, from_stage: lead.funnel_stage, to_stage: "Won",
       changed_at: now, changed_by: session.user.id, source: "user",
@@ -850,27 +756,192 @@ export async function markLeadAsWon(input: unknown): Promise<ActionResult> {
     await trx.insertInto("lead_interactions").values({
       lead_id: lead.id, occurred_at: now, direction: null,
       interaction_type: "Note",
-      note: `Marked Won — linked order ${target.display_id} (${STATUS_LABELS[target.current_status]}) to this lead.${
-        linked && linked.id !== target.id
-          ? ` Replaced the earlier link to ${linked.display_id}.` : ""}`,
+      note: "Marked Won by hand — deal closed outside the CRM. No order is linked.",
       created_by: session.user.id,
     }).execute();
-    return null;
-   })();
-   if (failure !== null) return abortWith(failure);
-   return null;
-  })).catch((thrown: unknown): WonFailure => {
-    // Deadlock / unique-key race / merged customer: readable, nothing written.
-    const readable = identityWriteError(thrown);
-    if (readable instanceof UserFacingError) return readable.message;
-    throw thrown;
-  });
-  if (error) {
-    if (typeof error === "string") return { ok: false, error };
-    return { ok: false, error: error.error, collision: error.collision };
+    return { ok: true };
+  })));
+  if (outcome.ok) revalidateLead(p.lead_id);
+  return outcome;
+}
+
+
+export type ReopenQuote = { id: string; displayId: string; status: string; totalCents: number; declineRefusal: string | null; declinedReason?: string | null };
+export type ReopenContext =
+  | {
+      ok: true;
+      lead: { id: string; name: string; leadRef: string; funnelStage: string; closureReason: string | null; source: string | null; ownerId: string | null; updatedAt: string; cycle: number };
+      liveQuotes: ReopenQuote[];
+      declinedQuotes: ReopenQuote[];
+      jobs: ReopenJob[];
+      consultants: { id: string; full_name: string | null }[];
+    }
+  | { ok: false; error: string };
+export type ReopenResult = { ok: true; consequence: string } | { ok: false; error: string; missing?: string[] };
+
+async function loadReopenJobs(executor: typeof db | Transaction<DB>, leadId: string, lock: boolean) {
+  const query = executor.selectFrom("orders")
+    .select(["id", "display_id", "stage", "current_status", "created_at", "lead_cycle", "is_draft", "consultant_id", "declined_at", "declined_reason", "price_quoted_cents"])
+    .where("lead_id", "=", leadId)
+    .where("is_draft", "=", false)
+    .orderBy("id");
+  return lock ? query.forUpdate().execute() : query.execute();
+}
+
+/** Phase 18 §B: what the Reopen dialog shows for a closed lead. */
+export async function getReopenContext(input: unknown): Promise<ReopenContext> {
+  const session = await requireRole(["consultant", "admin"]);
+  const parsed = reopenContextSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: REOPEN_UNAVAILABLE_MESSAGE };
+  try {
+    const lead = await db.selectFrom("leads")
+      .select(["id", "name", "lead_ref", "funnel_stage", "lead_status", "closure_reason", "source", "owner_id", "assigned_consultant_id", "updated_at", "cycle", "is_archived", "merged_into_lead_id"])
+      .where("id", "=", parsed.data.lead_id).executeTakeFirst();
+    const refusal = reopenRefusal(lead);
+    if (!lead || refusal) return { ok: false, error: refusal ?? REOPEN_UNAVAILABLE_MESSAGE };
+    const jobs = await loadReopenJobs(db, lead.id, false);
+    const ledgers = new Map(await Promise.all(liveOldQuotes(lead, jobs).map(async job => [job.id, await loadInvoiceLedger(job.id)] as const)));
+    const consultants = await db.selectFrom("profiles").select(["id", "full_name"])
+      .where("is_active", "=", true).where("role", "in", ["consultant", "admin"]).orderBy("full_name").execute();
+    return {
+      ok: true,
+      lead: {
+        id: lead.id, name: lead.name, leadRef: lead.lead_ref, funnelStage: lead.funnel_stage,
+        closureReason: lead.closure_reason, source: lead.source,
+        ownerId: lead.assigned_consultant_id ?? lead.owner_id,
+        updatedAt: new Date(lead.updated_at).toISOString(), cycle: lead.cycle,
+      },
+      liveQuotes: liveOldQuotes(lead, jobs).map(job => ({
+        id: job.id, displayId: job.display_id,
+        status: job.current_status === "quotation_sent" ? "Quote — sent" : "Quote — draft",
+        totalCents: (jobs.find(row => row.id === job.id)?.price_quoted_cents) ?? 0,
+        declineRefusal: declineRoleRefusal(session.profile.role, session.user.id, jobs.find(row => row.id === job.id)!)
+          ?? declineLedgerRefusal(ledgers.get(job.id), session.profile.role),
+      })),
+      declinedQuotes: declinedOldQuotes(lead, jobs).map(job => ({
+        id: job.id, displayId: job.display_id,
+        status: job.current_status === "quotation_sent" ? "Quote — sent" : "Quote — draft",
+        totalCents: (jobs.find(row => row.id === job.id)?.price_quoted_cents) ?? 0,
+        declineRefusal: null,
+        declinedReason: jobs.find(row => row.id === job.id)?.declined_reason ?? null,
+      })),
+      jobs: jobs.map(job => ({ id: job.id, display_id: job.display_id, stage: job.stage, current_status: job.current_status, created_at: new Date(job.created_at).toISOString(), lead_cycle: job.lead_cycle, is_draft: job.is_draft })),
+      consultants,
+    };
+  } catch (error) {
+    return { ok: false, error: actionErrorMessage(error, "Could not load this lead. Please try again.") };
   }
-  revalidateLead(p.lead_id);
-  for (const orderId of touched) revalidatePath(`/orders/${orderId}`);
-  revalidatePath("/orders");
-  return { ok: true };
+}
+
+/**
+ * Phase 18 §B Reopen (any consultant or admin) on a Won / Lost / Not
+ * Qualified lead. One transaction, in the spec's statement order: the lead
+ * first (cycle + 1, Qualify Lead, cleared closure/outcome/dismissals, due
+ * today SG, source, owner), then the `reopened` event, then the declines the
+ * user chose (in the closing enquiry), then one UPDATE per carried or
+ * brought-back job (lead_cycle and declined_* together). The cycle trigger
+ * refreshes the follow-up count, so the new enquiry starts with none.
+ */
+export async function reopenLead(input: unknown): Promise<ReopenResult> {
+  const session = await requireRole(["consultant", "admin"]);
+  const parsed = reopenLeadSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the reopen details." };
+  const p = parsed.data;
+  try {
+    const outcome = await runAtomic(() => db.transaction().execute(async (trx): Promise<ReopenResult> => {
+      // E-S5 lock order, as every other job writer: the jobs first, then the
+      // lead. A job that joined the lead in between is caught below.
+      const jobs = await loadReopenJobs(trx, p.lead_id, true);
+      const lead = await trx.selectFrom("leads")
+        .select(["id", "funnel_stage", "lead_status", "is_archived", "merged_into_lead_id", "cycle", "updated_at", "closure_reason", "source", "owner_id", "assigned_consultant_id"])
+        .where("id", "=", p.lead_id).forUpdate().executeTakeFirst();
+      if (!lead) return { ok: false, error: REOPEN_UNAVAILABLE_MESSAGE };
+      const settled = await loadReopenJobs(trx, lead.id, false);
+      if (settled.map(row => row.id).join() !== jobs.map(row => row.id).join()) return { ok: false, error: REOPEN_CHOICE_STALE_MESSAGE };
+      const refusal = reopenRefusal(lead);
+      if (refusal) return { ok: false, error: refusal };
+      if (Math.floor(lead.updated_at.getTime()) !== Math.floor(p.expected_updated_at.getTime())) {
+        return { ok: false, error: REOPEN_STALE_MESSAGE };
+      }
+      const owner = await trx.selectFrom("profiles").select("id")
+        .where("id", "=", p.owner_id).where("is_active", "=", true).where("role", "in", ["consultant", "admin"]).executeTakeFirst();
+      if (!owner) return { ok: false, error: "Select an active owner." };
+      const plan = planReopen(lead, jobs, p.live_quotes, p.bring_back);
+      if (!plan.ok) return plan;
+      // Every decline is checked (role, ownership, invoice ledger) before any write.
+      for (const choice of plan.decline) {
+        const job = jobs.find(row => row.id === choice.orderId)!;
+        const refused = declineRoleRefusal(session.profile.role, session.user.id, job)
+          ?? declineLedgerRefusal(await loadInvoiceLedger(job.id, trx, true), session.profile.role);
+        if (refused) return { ok: false, error: `${job.display_id}: ${refused}` };
+      }
+      // PM 3: the event keeps what Reopen overwrites (closure reason, source, owner).
+      const priorOwnerId = lead.assigned_consultant_id ?? lead.owner_id;
+      const priorOwner = priorOwnerId
+        ? await trx.selectFrom("profiles").select("full_name").where("id", "=", priorOwnerId).executeTakeFirst()
+        : undefined;
+      const now = new Date();
+      // 1. The lead first, so derive writes a new-enquiry event and the guard
+      //    never sees a stale cycle.
+      await trx.updateTable("leads").set({
+        cycle: plan.newCycle,
+        funnel_stage: "Qualify Lead",
+        closure_reason: null,
+        last_outcome: null,
+        dismissed_recommendations: sql`'{}'::text[]`,
+        next_action_date: todayInSingapore(),
+        source: p.source,
+        owner_id: p.owner_id,
+        assigned_consultant_id: p.owner_id,
+        updated_at: now,
+      }).where("id", "=", lead.id).execute();
+      // 2. The reopened marker carries the stage the enquiry ended in (E5).
+      await trx.insertInto("lead_stage_events").values({
+        lead_id: lead.id,
+        cycle: plan.newCycle,
+        kind: "reopened",
+        from_stage: lead.funnel_stage,
+        to_stage: lead.funnel_stage,
+        changed_at: now,
+        changed_by: session.user.id,
+        source: "user",
+        counts_as_appointment_conversion: false,
+        note: `Source: ${p.source}${p.note ? `. ${p.note.replace(/[.\s]+$/, "")}` : ""}. Previous enquiry: ${priorEnquiryFacts(lead, priorOwner?.full_name ?? null)}.`,
+      }).execute();
+      // 3. Declines stay in the enquiry that closed.
+      for (const choice of plan.decline) {
+        const job = jobs.find(row => row.id === choice.orderId)!;
+        await writeQuoteDecline(trx, { orderId: job.id, currentStatus: job.current_status, reason: choice.reason, note: "Declined when the lead was reopened", actorId: session.user.id, now });
+      }
+      // 4. One UPDATE per carried / brought-back job, each after its note.
+      for (const orderId of plan.carry) {
+        const job = jobs.find(row => row.id === orderId)!;
+        await trx.insertInto("order_status_events").values({
+          order_id: job.id, status: job.current_status,
+          note: "[QUOTE CARRIED] Carried into the new enquiry when the lead was reopened",
+          created_by: session.user.id,
+        }).execute();
+        await trx.updateTable("orders").set({ lead_cycle: plan.newCycle, updated_at: now }).where("id", "=", job.id).execute();
+      }
+      for (const orderId of plan.bringBack) {
+        const job = jobs.find(row => row.id === orderId)!;
+        await writeQuoteUndecline(trx, {
+          orderId: job.id, currentStatus: job.current_status,
+          note: "[QUOTE UN-DECLINED] Brought back when the lead was reopened",
+          actorId: session.user.id, carryToCycle: plan.newCycle, now,
+        });
+      }
+      return { ok: true, consequence: plan.consequence };
+    }));
+    if (outcome.ok) {
+      revalidateLead(p.lead_id);
+      revalidatePath("/orders");
+      revalidatePath("/customers");
+    }
+    return outcome;
+  } catch (error) {
+    const guard = guardErrorMessage(error, "Qualify Lead");
+    if (guard) return { ok: false, error: guard };
+    return { ok: false, error: actionErrorMessage(error, "Could not reopen this lead. Please try again.") };
+  }
 }

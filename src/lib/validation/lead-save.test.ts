@@ -4,7 +4,7 @@ import { leadCreateSchema, leadDetailsSchema, leadQuickEditSchema, logUpdateSche
 const edit = {
   id: crypto.randomUUID(), owner_id: crypto.randomUUID(), name: "Lead",
   expected_updated_at: "2026-08-31T12:00:00.123Z", funnel_stage: "Qualify Lead",
-  contact_channel: "Other", source: "", primary_product: "", latest_quote_sgd: "",
+  contact_channel: "Other", source: "", primary_product: "", estimated_value_sgd: "",
 };
 const interaction = {
   lead_id: edit.id, expected_updated_at: edit.expected_updated_at,
@@ -16,10 +16,20 @@ describe("lead save validation", () => {
     expect(leadQuickEditSchema.safeParse({ ...edit, expected_updated_at: version }).success).toBe(false);
     expect(logUpdateSchema.safeParse({ ...interaction, expected_updated_at: version }).success).toBe(false);
   });
-  it("preserves multiline action and quotation notes", () => {
-    const result = leadQuickEditSchema.parse({ ...edit, action_detail: "Call customer\nSend options", latest_quote_note: "Curtains\nBlinds" });
+  it("preserves multiline action notes and drops the retired lead quote fields", () => {
+    const result = leadQuickEditSchema.parse({ ...edit, action_detail: "Call customer\nSend options", latest_quote_note: "Curtains\nBlinds", quotation_breakdown: "Curtains" });
     expect(result.action_detail).toBe("Call customer\nSend options");
-    expect(result.latest_quote_note).toBe("Curtains\nBlinds");
+    // Phase 18 §E: quotes live in order_quotations; the lead keeps an estimate only.
+    expect(result).not.toHaveProperty("latest_quote_note");
+    expect(result).not.toHaveProperty("quotation_breakdown");
+  });
+  it("log update no longer accepts quotation details (UI C)", () => {
+    const result = logUpdateSchema.parse({ ...interaction, latest_quote_sgd: "1200", quotation_sent_date: "2026-08-01", quote_valid_days: "7", quotation_breakdown: "x" });
+    for (const key of ["latest_quote_sgd", "quotation_sent_date", "quote_valid_days", "quotation_breakdown"]) expect(result).not.toHaveProperty(key);
+  });
+  it("stores the estimated value on create and both edit paths", () => {
+    expect(leadCreateSchema.parse({ name: "Lead", contact_channel: "WhatsApp", first_initiated_date: "2026-09-16", estimated_value_sgd: "1234.5" }).estimated_value_sgd).toBe(1234.5);
+    expect(leadQuickEditSchema.parse({ ...edit, estimated_value_sgd: "" }).estimated_value_sgd).toBeNull();
   });
   it("preserves timestamp precision and accepts a complete interaction", () => {
     expect(logUpdateSchema.parse(interaction).expected_updated_at.toISOString()).toBe(edit.expected_updated_at);

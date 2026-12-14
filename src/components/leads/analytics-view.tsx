@@ -115,8 +115,8 @@ export function LeadAnalyticsView({ financialValues, metrics, activity, period, 
       <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">Lost value</dt>
         <dd className="mt-2 break-words text-2xl font-semibold tabular-nums text-slate-900">{new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", currencyDisplay: "code" }).format(financialValues.lostCents / 100)}</dd>
-        <dd className="mt-1 text-sm text-slate-500">Current Latest Quote Value for leads that became Lost {allTime ? "across all months" : `in ${periodLabel}`} · Singapore time.</dd>
-        {financialValues.missingQuoteLeadCount > 0 && <dd className="mt-2 text-sm text-slate-700">{financialValues.missingQuoteLeadCount} lost lead{financialValues.missingQuoteLeadCount === 1 ? " has" : "s have"} no Latest Quote Value and {financialValues.missingQuoteLeadCount === 1 ? "contributes" : "contribute"} zero.</dd>}
+        <dd className="mt-1 text-sm text-slate-500">Declined quotes (else the estimated value) of enquiries that became Lost {allTime ? "across all months" : `in ${periodLabel}`} · Singapore time.</dd>
+        {financialValues.missingQuoteLeadCount > 0 && <dd className="mt-2 text-sm text-slate-700">{financialValues.missingQuoteLeadCount} lost lead{financialValues.missingQuoteLeadCount === 1 ? " has" : "s have"} no quote or estimated value and {financialValues.missingQuoteLeadCount === 1 ? "contributes" : "contribute"} zero.</dd>}
       </div>
     </dl>
 

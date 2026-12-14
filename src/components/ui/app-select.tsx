@@ -52,7 +52,10 @@ export function AppSelect({
   ariaDescribedBy,
 }: AppSelectProps) {
   const items = noneLabel ? [{ value: NONE, label: noneLabel }, ...options] : options;
-  const current = value === "" ? (noneLabel ? NONE : undefined) : value;
+  // null, not undefined, for "nothing chosen": the Select stays controlled
+  // from its first render (undefined would start it uncontrolled and React
+  // warns the moment a value is picked).
+  const current = value === "" ? (noneLabel ? NONE : null) : value;
 
   return (
     <Select

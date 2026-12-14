@@ -7,7 +7,7 @@ type Row = Record<string, unknown>;
 // rather than merely asserted to exist.
 const mocks = vi.hoisted(() => {
   type R = Record<string, unknown>;
-  const state = { datasets: {} as Record<string, R[]> };
+  const state = { datasets: {} as Record<string, R[]>, rawWheres: [] as unknown[] };
 
   function cell(row: R, col: string): unknown {
     return row[col];
@@ -86,6 +86,9 @@ const mocks = vi.hoisted(() => {
       where: (col, op, val) => {
         if (typeof col === "string") {
           filters.push({ col, op: op as string, val });
+        } else {
+          // Raw SQL predicates are recorded so a test can assert the gate.
+          state.rawWheres.push(col);
         }
         return chain;
       },
@@ -175,6 +178,7 @@ function customerOrderRow(opts: {
 
 beforeEach(() => {
   mocks.state.datasets = {};
+  mocks.state.rawWheres = [];
 });
 
 describe("loadRepeatCustomerRows", () => {
@@ -432,12 +436,17 @@ describe("loadConsultationLeadRows", () => {
     expect(rows.map((r) => r.lead_id)).toEqual(["l-repeat"]);
   });
 
-  it("excludes a lead that already has an order", async () => {
+  // Phase 18 §C: a lead holds many jobs; the gate is "no job yet in the
+  // current enquiry" (the stage gate applies only to an enquiry's first job),
+  // enforced in SQL against leads.cycle.
+  it("gates on a job in the lead's current enquiry, not any order", async () => {
     mocks.state.datasets.leads = [
       leadRow({ leadId: "l-ordered", customerId: "c-x", withOrder: true }),
     ];
-    const rows = await loadConsultationLeadRows();
-    expect(rows).toEqual([]);
+    await loadConsultationLeadRows();
+    const raw = JSON.stringify(mocks.state.rawWheres.map((where) =>
+      (where as { toOperationNode?: () => unknown }).toOperationNode?.() ?? where));
+    expect(raw).toContain("o.lead_cycle = leads.cycle");
   });
 });
 

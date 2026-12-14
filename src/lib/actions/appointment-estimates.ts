@@ -8,6 +8,7 @@ import { sql } from "kysely";
 import { requireRole } from "@/lib/auth/require-role";
 import { loadQuickQuoteData } from "@/lib/db/quick-quote";
 import { db } from "@/lib/db/kysely";
+import { liveLeadSql } from "@/lib/leads/live-lead";
 import type { AppointmentStatus, Json } from "@/lib/db/schema";
 import { CANCELLED_UPDATE_MESSAGE } from "@/lib/pricing/estimate-worksheet";
 import { finalQuoteMetrics, quickQuote } from "@/lib/pricing/quick-quote";
@@ -105,7 +106,7 @@ export async function listAttachableAppointments(input: unknown = {}): Promise<L
       "estimate.revision as estimate_revision",
       "estimate_updater.full_name as estimate_updated_by_name",
     ])
-    .where("leads.is_archived", "=", false)
+    .where(liveLeadSql())
     .where((eb) => eb.or([
       eb("appointments.status", "=", "scheduled"),
       eb.and([

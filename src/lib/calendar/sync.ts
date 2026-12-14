@@ -1,6 +1,8 @@
 import "server-only";
 
 import { db } from "@/lib/db/kysely";
+import { currentQuoteLines, leadCurrentQuotes } from "@/lib/leads/current-quotes";
+import { formatSGD } from "@/lib/money";
 
 import { appointmentCalendarEventId } from "./appointment-event-id";
 import { buildConsultationEvent } from "./event";
@@ -56,7 +58,7 @@ export async function syncAppointment(
           "appointments.duration_mins", "appointments.development",
           "appointments.address", "appointments.notes", "appointments.status",
           "appointments.google_event_id", "appointments.updated_at",
-          "leads.id as lead_id", "leads.lead_ref", "leads.quotation_breakdown",
+          "leads.id as lead_id", "leads.lead_ref",
           "customers.name as customer_name", "customers.mobile as customer_mobile",
         ])
         .where("appointments.id", "=", appointmentId)
@@ -79,10 +81,12 @@ export async function syncAppointment(
       }
 
       if (!isCalendarConfigured()) throw new Error(CALENDAR_NOT_CONFIGURED);
+      // Phase 18 §E: the event lists the current enquiry's quotes.
+      const quotes = currentQuoteLines(await leadCurrentQuotes(db, row.lead_id), formatSGD);
       const event = buildConsultationEvent({
         customerName: row.customer_name, customerMobile: row.customer_mobile,
         development: row.development, address: row.address, notes: row.notes,
-        quotationBreakdown: row.quotation_breakdown, leadRef: row.lead_ref,
+        quotes, leadRef: row.lead_ref,
         leadId: row.lead_id, scheduledAt: new Date(row.scheduled_at),
         durationMins: row.duration_mins,
         appUrl: process.env.NEXT_PUBLIC_SITE_URL ?? "",

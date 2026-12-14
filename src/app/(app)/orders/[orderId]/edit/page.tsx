@@ -59,6 +59,7 @@ export default async function EditOrderPage({
       "orders.display_id as display_id",
       "orders.consultant_id as consultant_id",
       "orders.current_status as current_status",
+      "orders.declined_at as declined_at",
       "orders.product_line as product_line",
       "orders.property_type as property_type",
       "orders.development as development",
@@ -69,6 +70,7 @@ export default async function EditOrderPage({
       "orders.deposit_cents as deposit_cents",
       "orders.general_notes as general_notes",
       "orders.is_draft as is_draft",
+      "orders.stage as stage",
       "orders.freight_mode as freight_mode",
       "orders.channel as channel",
       "orders.extra_install_sgd_cents as extra_install_sgd_cents",
@@ -91,7 +93,8 @@ export default async function EditOrderPage({
   // the consultation behind them is frozen. The Server Action and RLS both
   // refuse the write; this exists so nobody spends ten minutes retyping a room
   // before finding that out.
-  if (isLocked(order.current_status)) {
+  // A declined quote refuses edits until an admin un-declines it (Phase 18).
+  if (isLocked(order.current_status) || order.declined_at) {
     redirect(`/orders/${orderId}`);
   }
 
@@ -347,6 +350,7 @@ export default async function EditOrderPage({
           <MeshConsultationForm
             mode="edit"
             orderId={order.id}
+            savedNoun={order.stage === "order" ? "Order" : "Quote"}
             meshConfig={meshConfig}
             systemBands={meshSystemBands}
             systemSpecs={meshSystemSpecs}
@@ -517,6 +521,7 @@ export default async function EditOrderPage({
       <ConsultationForm
         mode="edit"
         orderId={order.id}
+        savedNoun={order.stage === "order" ? "Order" : "Quote"}
         curtainTypes={curtainTypes}
         calcConfig={calcConfig}
         promotions={promotions}

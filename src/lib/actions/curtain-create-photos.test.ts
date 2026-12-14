@@ -8,6 +8,8 @@ vi.mock("@/lib/auth/require-role", () => ({ requireRole: async () => ({ user: { 
 vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction } }));
 vi.mock("@/lib/db/mesh-catalogue", () => ({ loadActiveMeshSystemBands: async () => [], loadMeshDrawRules: async () => ({}) }));
 vi.mock("@/lib/orders/mesh-system", () => ({ meshSystemProblems: () => [] }));
+// Phase 18 §C entry routing has its own tests; these cover photo-id returns.
+vi.mock("@/lib/orders/entry", () => ({ resolveJobLead: async () => "lead-1", findSubmittedJob: async () => null, isSubmissionKeyConflict: () => false, loadJobRoomIds: vi.fn() }));
 vi.mock("@/lib/actions/order-customer", () => ({ resolveOrderCustomer: async () => ({ customerId: "customer", appointmentId: null, leadId: null, resyncAppointmentIds: [] }), completeAppointmentForOrder: vi.fn(), updateOrderCustomerIdentity: vi.fn() }));
 vi.mock("@/lib/actions/order-shared", () => ({ SEQ_PLACEHOLDERS: {}, orderMetaColumns: () => ({}), stampQuoteBaseline: vi.fn(), cloneTemplateRoomPhotos: mocks.clone, cloneTemplateWindowPhotos: vi.fn(), sweepPhotoStorage: vi.fn(), sweepWindowPhotoStorage: vi.fn(), collectOrphanPhotoPaths: vi.fn(), collectDroppedWindowPhotoPaths: vi.fn(async () => []), collectOrphanWindowPhotoPaths: vi.fn(async () => []), deleteDroppedRooms: vi.fn() }));
 vi.mock("@/lib/zoho/salutation-sync", () => ({

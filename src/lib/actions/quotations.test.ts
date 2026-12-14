@@ -400,14 +400,10 @@ describe("importExistingZohoQuotation with an optional expiry", () => {
     expect(stored).toMatchObject({ status: "zoho_draft", issue_date: "2026-09-19", expiry_date: null, zoho_estimate_id: "est-1" });
     expect(String(stored?.customer_message)).toContain("QT-677815");
     expect(String(stored?.customer_message)).not.toContain("valid until");
-    // The import continues into confirm-sent, and the lead milestone update
-    // leaves quote_valid_days untouched while the expiry is null.
+    // The import continues into confirm-sent. Phase 18 §E: the lead follows
+    // the job through the database derive, so no lead field is written here.
     expect(setCalls.some((values) => values.status === "sent")).toBe(true);
-    const leadUpdate = setCalls.find((values) => "funnel_stage" in values);
-    expect(leadUpdate).toMatchObject({ funnel_stage: "Decision Pending", last_outcome: "Quotation Sent", latest_quote_cents: 201_000 });
-    expect(leadUpdate).toHaveProperty("quotation_sent_at");
-    expect(leadUpdate).toHaveProperty("quotation_breakdown");
-    expect(leadUpdate).not.toHaveProperty("quote_valid_days");
+    expect(setCalls.some((values) => "funnel_stage" in values || "latest_quote_cents" in values || "quotation_sent_at" in values || "quote_valid_days" in values)).toBe(false);
   });
 
   it("stores the remote expiry unchanged when Zoho provides one", async () => {
@@ -576,24 +572,25 @@ describe("createQuotationRevision", () => {
   });
 });
 
-describe("confirmQuotationSent quote_valid_days", () => {
-  it("computes quote_valid_days from the expiry when one is set", async () => {
+// Phase 18 §E: confirmQuotationSent no longer writes the lead's stage or
+// quote fields — the database derive moves the lead from the job.
+describe("confirmQuotationSent writes no lead fields", () => {
+  it("leaves the lead alone when the quotation has an expiry", async () => {
     setupQuoteFlow({ quotationReads: [quoteFlowZohoDraftRow("2026-09-26")], remote: makeRemote() });
 
     await confirmQuotationSent({ quotationId: QUOTE_ID, channel: "WhatsApp", note: "" });
 
-    const leadUpdate = setCalls.find((values) => "funnel_stage" in values);
-    expect(leadUpdate).toMatchObject({ funnel_stage: "Decision Pending", last_outcome: "Quotation Sent", quote_valid_days: 7 });
+    expect(setCalls.some((values) => values.status === "sent")).toBe(true);
+    expect(setCalls.some((values) => "funnel_stage" in values || "latest_quote_cents" in values || "quotation_sent_at" in values || "quote_valid_days" in values)).toBe(false);
   });
 
-  it("omits quote_valid_days from the lead update when the quotation has no expiry", async () => {
+  it("leaves the lead alone when the quotation has no expiry", async () => {
     setupQuoteFlow({ quotationReads: [quoteFlowZohoDraftRow(null)], remote: makeRemote() });
 
     await confirmQuotationSent({ quotationId: QUOTE_ID, channel: "WhatsApp", note: "" });
 
-    const leadUpdate = setCalls.find((values) => "funnel_stage" in values);
-    expect(leadUpdate).toBeTruthy();
-    expect(leadUpdate).not.toHaveProperty("quote_valid_days");
+    expect(setCalls.some((values) => values.status === "sent")).toBe(true);
+    expect(setCalls.some((values) => "funnel_stage" in values || "latest_quote_cents" in values || "quotation_sent_at" in values || "quote_valid_days" in values)).toBe(false);
   });
 });
 
@@ -765,7 +762,8 @@ describe("syncQuotation for a previously-sent quotation", () => {
     expect(version).toMatchObject({ quotation_id: QUOTE_ID, version: 2, quoted_total_cents: 50000 });
     expect(version?.lines).toBe(JSON.stringify(EDITED_LINES));
     expect(setCalls.find((values) => "price_quoted_cents" in values)).toMatchObject({ price_quoted_cents: 50000 });
-    expect(setCalls.find((values) => "latest_quote_cents" in values)).toMatchObject({ latest_quote_cents: 50000 });
+    // Phase 18 §E: the price reaches the job only, never the lead.
+    expect(setCalls.some((values) => "latest_quote_cents" in values)).toBe(false);
   });
 
   it("re-marks the estimate sent when Zoho reverted it to draft on edit", async () => {
@@ -918,12 +916,8 @@ describe("confirmQuotationSent revised send", () => {
       note: "Revised quotation QT-677815 sent via Telegram",
     });
     expect(insertCalls.find((values) => "version" in values)).toBeUndefined();
-    expect(setCalls.find((values) => "funnel_stage" in values)).toMatchObject({
-      funnel_stage: "Decision Pending",
-      last_outcome: "Quotation Sent",
-      quotation_sent_at: sentUpdate?.sent_at,
-      latest_quote_cents: row.quoted_total_cents,
-    });
+    // Phase 18 §E: the re-send writes no lead fields.
+    expect(setCalls.some((values) => "funnel_stage" in values || "latest_quote_cents" in values || "quotation_sent_at" in values || "quote_valid_days" in values)).toBe(false);
     expect(mocks.markZohoEstimateSent).not.toHaveBeenCalled();
   });
 
@@ -1225,7 +1219,8 @@ describe("adoptZohoQuotation", () => {
     const version = insertCalls.find((values) => "version" in values);
     expect(version).toMatchObject({ quotation_id: QUOTE_ID, version: 2, quoted_total_cents: 81_000 });
     expect(setCalls.find((values) => "price_quoted_cents" in values)).toMatchObject({ price_quoted_cents: 81_000 });
-    expect(setCalls.find((values) => "latest_quote_cents" in values)).toMatchObject({ latest_quote_cents: 81_000 });
+    // Phase 18 §E: the price reaches the job only, never the lead.
+    expect(setCalls.some((values) => "latest_quote_cents" in values)).toBe(false);
   });
 
   it("rejects when Zoho moved since the preview and restores the prior status", async () => {

@@ -70,6 +70,7 @@ import {
 } from "@/lib/manufacture/load";
 import type { FreightMode, FulfilmentStatus, ProductLine } from "@/lib/db/schema";
 import { isLocked, statusIndex } from "@/lib/status-flow";
+import { orderVisibleTo } from "@/lib/orders/visibility";
 
 export const dynamic = "force-dynamic";
 
@@ -165,10 +166,13 @@ export default async function ManufacturePage({
       "orders.delivery_vendor_id as delivery_vendor_id",
       "orders.product_line as product_line",
       "customers.name as customer_name",
+      "orders.stage as stage",
     ])
     .where("orders.id", "=", orderId)
     .executeTakeFirst();
   if (!order) notFound();
+  // Phase 18: ops see Orders only.
+  if (!orderVisibleTo(session, order)) notFound();
 
   // There is nothing to review until the deposit is in — the measurements are
   // derived between taking the money and placing the vendor order.

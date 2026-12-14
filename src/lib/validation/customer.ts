@@ -37,6 +37,8 @@ export const customerMergeSchema = z.object({
   aId: z.string().uuid(),
   bId: z.string().uuid(),
   fingerprint: z.string().max(20000).optional(),
+  /** Phase 18 G: the admin's pick of the surviving enquiry when both customers have a live lead. */
+  survivorLeadId: z.string().uuid().optional(),
 });
 
 export type CustomerContactInput = z.infer<typeof customerContactSchema>;

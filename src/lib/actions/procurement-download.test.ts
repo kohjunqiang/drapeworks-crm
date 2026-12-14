@@ -57,6 +57,7 @@ const poRow = (over: Record<string, unknown> = {}) => ({
   order_id: orderId,
   vendor_name: "Rising",
   customer_name: "Kenny",
+  stage: "order",
   ...over,
 });
 
@@ -70,7 +71,7 @@ const windowFlags = (over: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   state.queries = [];
-  mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" } });
+  mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
   mocks.createSignedUrl.mockResolvedValue({
     data: { signedUrl: "https://signed.test/url" },
     error: null,
@@ -164,5 +165,20 @@ describe("getPoDownloadUrl failure paths", () => {
     );
     expect(mocks.requireRole).toHaveBeenCalledWith(["ops", "admin"]);
     expect(mocks.createSignedUrl).not.toHaveBeenCalled();
+  });
+});
+
+// Phase 18 §C: ops never reach a quote's purchase orders.
+describe("getPoDownloadUrl ops visibility", () => {
+  it.each(["quote", "declined"])("refuses ops a PO on a %s job without signing a URL", async (stage) => {
+    state.rows.manufacture_pos = [poRow({ stage })];
+    await expect(getPoDownloadUrl(poId, "download")).rejects.toThrow("That purchase order no longer exists.");
+    expect(mocks.createSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it("lets an admin download a PO whatever the stage", async () => {
+    mocks.requireRole.mockResolvedValue({ user: { id: "admin-user" }, profile: { role: "admin" } });
+    state.rows.manufacture_pos = [poRow({ stage: "quote" })];
+    await expect(getPoDownloadUrl(poId, "download")).resolves.toBeDefined();
   });
 });

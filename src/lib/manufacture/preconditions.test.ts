@@ -73,7 +73,7 @@ describe("checkConfirmPreconditions", () => {
     );
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.reasons.join(" ")).toContain("Order Recorded");
+    expect(result.reasons.join(" ")).toContain("Quote — draft");
   });
 
   // Null is UNCONFIGURED, not zero. Confirming against it would silently

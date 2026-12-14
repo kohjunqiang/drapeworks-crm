@@ -5,8 +5,6 @@ import {
   STATUS_FLOW,
   STATUS_LABELS,
   isLocked,
-  leadMilestoneForOrderStatus,
-  leadStateForRevertedOrderStatus,
   nextStatus,
   statusIndex,
 } from "./status-flow";
@@ -46,25 +44,11 @@ describe("STATUS_FLOW", () => {
   });
 });
 
-describe("linked lead milestones", () => {
-  it("moves a quoted customer to decision pending", () => {
-    expect(leadMilestoneForOrderStatus("quotation_sent")).toEqual({ stage: "Decision Pending", outcome: "Quotation Sent" });
-  });
-  it("wins the lead when the deposit is received", () => {
-    expect(leadMilestoneForOrderStatus("deposit_received")).toEqual({ stage: "Won", outcome: "Customer Confirmed" });
-  });
-  it("does not change leads for fulfilment-only statuses", () => {
-    expect(leadMilestoneForOrderStatus("po_ready")).toBeNull();
-  });
-  it("restores Send Quotation when quotation status is reverted", () => {
-    expect(leadStateForRevertedOrderStatus("order_recorded")).toEqual({
-      stage: "Send Quotation", outcome: null,
-    });
-  });
-  it("restores Decision Pending when deposit status is reverted", () => {
-    expect(leadStateForRevertedOrderStatus("quotation_sent")).toEqual({
-      stage: "Decision Pending", outcome: "Quotation Sent",
-    });
+describe("Phase 18 quote labels", () => {
+  it("labels the two quote-stage statuses as quotes; enum values are unchanged", () => {
+    expect(STATUS_LABELS.order_recorded).toBe("Quote — draft");
+    expect(STATUS_LABELS.quotation_sent).toBe("Quote — sent");
+    expect(STATUS_LABELS.deposit_received).toBe("Deposit Received");
   });
 });
 

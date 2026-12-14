@@ -60,9 +60,9 @@ const EMPTY_SNAPSHOT = (id: string): LeadBatchSnapshot => ({
   closure_reason: null, last_outcome: null, next_action_date_text: null, move_in_date_text: null,
   action_detail: null, mobile: null, development: null, inbound_outbound: null,
   contact_channel: "Other", source: null, primary_product: null, keys_collected: null,
-  interaction_summary: null, quotation_breakdown: null, historical_summary: null,
-  latest_quote_note: null, renovation_buying_stage: null, engagement_quality: null,
-  latest_quote_cents: null, assigned_consultant_id: null, owner_id: null,
+  interaction_summary: null, historical_summary: null,
+  renovation_buying_stage: null, engagement_quality: null,
+  estimated_value_cents: null, assigned_consultant_id: null, owner_id: null,
 });
 
 /** Max leads selectable at once — mirrors the server-side batch cap. */

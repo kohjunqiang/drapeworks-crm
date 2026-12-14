@@ -7,16 +7,33 @@ const mocks = vi.hoisted(() => ({
   revalidatePath: vi.fn(),
   load: vi.fn(),
   ensureZohoInvoiceForOrder: vi.fn(),
+  requireSession: vi.fn(),
+  prepareInvoiceDepositReview: vi.fn(),
+  // The order row the Phase 18 deposit gate reads before any Zoho call.
+  depositOrder: undefined as Record<string, unknown> | undefined,
 }));
 vi.mock("@/lib/quotations/commercial-store", () => ({ loadCommercialSnapshot: mocks.loadCommercialSnapshot }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
-vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.requireRole, requireSession: vi.fn() }));
-vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction } }));
+vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.requireRole, requireSession: mocks.requireSession }));
+vi.mock("@/lib/db/kysely", () => ({ db: {
+  transaction: mocks.transaction,
+  selectFrom: () => {
+    const chain: Record<string, unknown> = {};
+    chain.select = () => chain;
+    chain.where = () => chain;
+    chain.executeTakeFirst = async () => mocks.depositOrder;
+    return chain;
+  },
+} }));
+vi.mock("@/lib/invoices/service", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/invoices/service")>()),
+  prepareInvoiceDepositReview: mocks.prepareInvoiceDepositReview,
+}));
 vi.mock("@/lib/actions/quotations", () => ({ ensureZohoInvoiceForOrder: mocks.ensureZohoInvoiceForOrder }));
 vi.mock("@/lib/logistics/load", () => ({ loadOrderShipmentState: mocks.load }));
 
-import { advanceOrderStatus, advanceOrderStatusUi } from "./status";
+import { addStatusNote, advanceOrderStatus, advanceOrderStatusUi, revertOrderStatus } from "./status";
 
 const orderId = "a31fd642-0fe2-4066-9762-880b0e023471";
 
@@ -28,7 +45,7 @@ type RawShipmentRow = {
 
 function setupOrder(
   currentStatus = "installation_completed",
-  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number; paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null } } = {},
+  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number; paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null }; declinedAt?: Date | null } = {},
 ) {
   const state = { status: currentStatus };
   const values = vi.fn();
@@ -54,6 +71,8 @@ function setupOrder(
           current_status: state.status,
           price_quoted_cents: opts.total ?? 473000, deposit_cents: opts.deposit ?? 236500,
           is_draft: false,
+          declined_at: opts.declinedAt ?? null,
+          stage: opts.declinedAt ? "declined" : ["order_recorded", "quotation_sent"].includes(state.status) ? "quote" : "order",
           appointment_id: null,
           lead_id: null,
         });
@@ -128,7 +147,7 @@ const arrivedShipmentState = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.loadCommercialSnapshot.mockResolvedValue({ state: "synced", synced_fingerprint: "commercial-fingerprint", invoice_id: "inv-1" });
-  mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" } });
+  mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
 });
 
 describe("order completion payment confirmation", () => {
@@ -428,5 +447,63 @@ describe("retired generic deposit transition", () => {
     expect(result).toEqual({ok:false,error:"Verify the current order invoice and deposit in the invoice workspace."});
     expect(mocks.ensureZohoInvoiceForOrder).not.toHaveBeenCalled();
     expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+});
+
+// Phase 18 §C / E1: ops never see a quote, and recording the deposit that
+// turns a quote into an order is admin-only — checked before the invoice
+// review reads Zoho.
+describe("quote visibility and the admin-only deposit", () => {
+  const depositInput = { orderId, expectedStatus: "quotation_sent", invoiceReviewedDeposit: true, invoiceFingerprint: "fp-1" };
+  const quoteRow = (declined_at: Date | null = null) => ({ current_status: "quotation_sent", declined_at, stage: declined_at ? "declined" : "quote" });
+
+  beforeEach(() => {
+    mocks.prepareInvoiceDepositReview.mockRejectedValue(new Error("stop after the gate"));
+  });
+
+  it("refuses an ops deposit on a quote as not found, before any Zoho read", async () => {
+    mocks.depositOrder = quoteRow();
+    await expect(advanceOrderStatusUi(depositInput)).resolves.toEqual({ ok: false, error: "Order not found" });
+    expect(mocks.prepareInvoiceDepositReview).not.toHaveBeenCalled();
+    expect(mocks.ensureZohoInvoiceForOrder).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it("refuses a deposit on a declined quote even for an admin", async () => {
+    mocks.requireRole.mockResolvedValue({ user: { id: "admin-user" }, profile: { role: "admin" } });
+    mocks.depositOrder = quoteRow(new Date("2026-12-10T00:00:00Z"));
+    await expect(advanceOrderStatusUi(depositInput)).resolves.toEqual({
+      ok: false, error: "This quote is declined. An admin can un-decline it before it changes again.",
+    });
+    expect(mocks.prepareInvoiceDepositReview).not.toHaveBeenCalled();
+  });
+
+  it("lets an admin through the gate to the invoice review", async () => {
+    mocks.requireRole.mockResolvedValue({ user: { id: "admin-user" }, profile: { role: "admin" } });
+    mocks.depositOrder = quoteRow();
+    await expect(advanceOrderStatus(depositInput)).rejects.toThrow("stop after the gate");
+    expect(mocks.prepareInvoiceDepositReview).toHaveBeenCalledOnce();
+  });
+
+  it("E-N3: refuses to revert a declined quote (Un-decline is the only way back)", async () => {
+    mocks.requireRole.mockResolvedValue({ user: { id: "admin-user" }, profile: { role: "admin" } });
+    const { values } = setupOrder("quotation_sent", { declinedAt: new Date("2026-12-10T00:00:00Z") });
+    await expect(revertOrderStatus({ orderId, expectedStatus: "quotation_sent", reason: "Sent by mistake" }))
+      .rejects.toThrow("This quote is declined. An admin can un-decline it before it changes again.");
+    expect(values).not.toHaveBeenCalled();
+  });
+
+  it("hides a quote from ops when adding a status note", async () => {
+    const { values } = setupOrder("quotation_sent");
+    mocks.requireSession.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
+    await expect(addStatusNote({ orderId, note: "Called the customer" })).rejects.toThrow("Order not found");
+    expect(values).not.toHaveBeenCalled();
+  });
+
+  it("still lets ops note an Order", async () => {
+    const { values } = setupOrder("deposit_received");
+    mocks.requireSession.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
+    await addStatusNote({ orderId, note: "Called the customer" });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ note: "Called the customer" }));
   });
 });

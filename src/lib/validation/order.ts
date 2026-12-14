@@ -1,3 +1,4 @@
+import { LEAD_SOURCES } from "@/lib/leads/funnel-types";
 import { z } from "zod";
 
 import { CURTAIN_HEIGHT_PREFERENCES } from "@/lib/curtain-height-preference";
@@ -397,6 +398,17 @@ export function requireSiteAddressWhenNotDraft(
   }
 }
 
+// Phase 18 §C: consultation entry fields shared by the four create actions.
+// submission_key = one client uuid per form mount (idempotency);
+// enquiry_choice "add" = Add to this (Won) enquiry; lead_source = walk-in
+// Lead source (UI 15); confirm_same_line = "Create second quote" (UI 14).
+export const consultationEntryFields = {
+  submission_key: z.string().uuid().optional(),
+  enquiry_choice: z.literal("add").optional(),
+  lead_source: z.enum(LEAD_SOURCES).optional(),
+  confirm_same_line: z.boolean().optional(),
+};
+
 export const orderCreateSchema = z.object({
   customer: customerSchema,
   order: orderMetaSchema.extend({
@@ -408,6 +420,7 @@ export const orderCreateSchema = z.object({
   customer_id: optionalCustomerId,
   link_customer_id: optionalCustomerId,
   lead_expected_updated_at: z.coerce.date().optional(),
+  ...consultationEntryFields,
 });
 
 // Draft variant: relaxed validation so consultants can persist a half-finished
@@ -472,6 +485,7 @@ export const orderDraftSchema = z.object({
   customer_id: optionalCustomerId,
   link_customer_id: optionalCustomerId,
   lead_expected_updated_at: z.coerce.date().optional(),
+  ...consultationEntryFields,
 });
 
 export type OrderDraftInput = z.infer<typeof orderDraftSchema>;
@@ -506,6 +520,13 @@ export const roomEditSchema = z.object({
   windows: z.array(windowEditSchema).min(1, "At least one window"),
 });
 
+// E-S2: submitting a draft runs the entry decision, so the edit actions take
+// the two answers the refusal offers (Add to this enquiry / second quote).
+export const draftSubmitEntryFields = {
+  enquiry_choice: consultationEntryFields.enquiry_choice,
+  confirm_same_line: consultationEntryFields.confirm_same_line,
+};
+
 export const orderEditSchema = z
   .object({
     customer: customerSchema,
@@ -513,6 +534,7 @@ export const orderEditSchema = z
     rooms: z.array(roomEditSchema).min(1, "Add at least one room"),
     link_customer_id: optionalCustomerId,
     lead_expected_updated_at: z.coerce.date().optional(),
+    ...draftSubmitEntryFields,
   })
   .superRefine(requireSiteAddressWhenNotDraft);
 

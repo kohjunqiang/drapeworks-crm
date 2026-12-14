@@ -8,6 +8,7 @@ import { z } from "zod";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
+import { assertOrderIdVisible } from "@/lib/orders/visibility";
 import { loadMeshDrawRules } from "@/lib/db/mesh-catalogue";
 import { userMessage } from "@/lib/errors";
 import {
@@ -148,6 +149,7 @@ export async function confirmManufactureMeasurements(
     input,
     "Those manufacturing measurements are not valid.",
   );
+  await assertOrderIdVisible(db, session, parsed.orderId);
 
   try {
     await db.transaction().execute(async (trx) => {
@@ -470,6 +472,7 @@ export async function markOrderSentToVendor(orderId: unknown): Promise<void> {
     orderId,
     "That is not a valid order.",
   );
+  await assertOrderIdVisible(db, session, parsedId);
 
   try {
     await db.transaction().execute(async (trx) => {

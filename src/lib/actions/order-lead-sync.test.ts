@@ -1,118 +1,41 @@
-import { describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
-vi.mock("server-only", () => ({}));
+import { describe, expect, it } from "vitest";
 
-import { resolveLeadForOrderSync } from "./order-customer";
+import * as statusFlow from "@/lib/status-flow";
 
-const LEAD_ID = "c31fd642-0fe2-4066-9762-880b0e023473";
-const APPT_ID = "d31fd642-0fe2-4066-9762-880b0e023474";
-const OTHER_ORDER_ID = "e31fd642-0fe2-4066-9762-880b0e023475";
+// Phase 18 §E: the app no longer syncs a job's status onto its lead. The
+// database derive trigger moves the lead from its current-cycle jobs, so the
+// six former sync sites must not write the lead's stage, stage events or
+// quote fields, and the mapping helpers and appointment fallback are gone.
+// (Behavioural "no lead write" checks live beside each action's own tests:
+// quotations.test.ts, order-customer.test.ts, leads-mark-won.test.ts.)
 
-const lead = { id: LEAD_ID, funnel_stage: "Won" as const };
+const FORMER_SYNC_SITES = [
+  "src/lib/actions/status.ts",
+  "src/lib/actions/quotations.ts",
+  "src/lib/actions/orders.ts",
+  "src/lib/actions/order-customer.ts",
+  "src/lib/invoices/service.ts",
+];
 
-function fakeTrx(rows: {
-  appointment?: { lead_id: string | null };
-  lead?: typeof lead;
-  canonicalOrder?: { id: string };
-} = {}) {
-  const selectCalls: string[] = [];
-  const forUpdateTables: string[] = [];
-  const trx = {
-    selectFrom: (table: string) => {
-      selectCalls.push(table);
-      const result =
-        table === "appointments" ? rows.appointment
-        : table === "leads" ? rows.lead
-        : table === "orders" ? rows.canonicalOrder
-        : undefined;
-      const chain: Record<string, unknown> = {
-        select: () => chain,
-        where: () => chain,
-        forUpdate: () => {
-          forUpdateTables.push(table);
-          return chain;
-        },
-        executeTakeFirst: async () => result,
-      };
-      return chain;
-    },
-  };
-  return { trx: trx as never, selectCalls, forUpdateTables };
-}
+const source = (file: string) => readFileSync(path.join(process.cwd(), file), "utf8");
 
-describe("resolveLeadForOrderSync", () => {
-  it("treats an explicit orders.lead_id as authoritative and skips fallback reads", async () => {
-    const { trx, selectCalls, forUpdateTables } = fakeTrx({ lead });
-    const resolved = await resolveLeadForOrderSync(trx, {
-      lead_id: LEAD_ID,
-      appointment_id: APPT_ID,
-    });
-    expect(resolved).toEqual(lead);
-    expect(selectCalls).toEqual(["leads"]);
-    expect(forUpdateTables).toEqual(["leads"]);
+describe("order → lead sync removal", () => {
+  it.each(FORMER_SYNC_SITES)("%s writes no lead stage, stage event or quote field", (file) => {
+    const text = source(file);
+    expect(text).not.toMatch(/insertInto\(\s*"lead_stage_events"\s*\)/);
+    expect(text).not.toMatch(/\bfunnel_stage\s*:/);
+    expect(text).not.toMatch(/\b(latest_quote_cents|quotation_sent_at|quote_valid_days|quotation_breakdown)\s*:/);
   });
 
-  it("resolves nothing for a detached order whose appointment lead now has a canonical order", async () => {
-    // The Mark as Won replacement path: the old order kept appointment_id but
-    // lost orders.lead_id, and the new deposited order owns the lead.
-    const { trx, selectCalls, forUpdateTables } = fakeTrx({
-      appointment: { lead_id: LEAD_ID },
-      lead,
-      canonicalOrder: { id: OTHER_ORDER_ID },
-    });
-    const resolved = await resolveLeadForOrderSync(trx, {
-      lead_id: null,
-      appointment_id: APPT_ID,
-    });
-    expect(resolved).toBeNull();
-    // The canonical check runs only after the lead row lock was taken.
-    expect(selectCalls).toEqual(["appointments", "leads", "orders"]);
-    expect(forUpdateTables).toEqual(["leads"]);
+  it("removes the order-status → lead-stage mapping helpers", () => {
+    expect("leadMilestoneForOrderStatus" in statusFlow).toBe(false);
+    expect("leadStateForRevertedOrderStatus" in statusFlow).toBe(false);
   });
 
-  it("keeps the legacy appointment fallback when no order owns the lead", async () => {
-    const { trx } = fakeTrx({
-      appointment: { lead_id: LEAD_ID },
-      lead,
-      canonicalOrder: undefined,
-    });
-    const resolved = await resolveLeadForOrderSync(trx, {
-      lead_id: null,
-      appointment_id: APPT_ID,
-    });
-    expect(resolved).toEqual(lead);
-  });
-
-  it("resolves nothing for an unlinked order with no appointment", async () => {
-    const { trx, selectCalls } = fakeTrx();
-    const resolved = await resolveLeadForOrderSync(trx, {
-      lead_id: null,
-      appointment_id: null,
-    });
-    expect(resolved).toBeNull();
-    expect(selectCalls).toEqual([]);
-  });
-
-  it("resolves nothing when the appointment is gone", async () => {
-    const { trx, selectCalls } = fakeTrx({ appointment: undefined });
-    const resolved = await resolveLeadForOrderSync(trx, {
-      lead_id: null,
-      appointment_id: APPT_ID,
-    });
-    expect(resolved).toBeNull();
-    expect(selectCalls).toEqual(["appointments"]);
-  });
-
-  it("resolves nothing when the fallback candidate lead no longer exists", async () => {
-    const { trx, selectCalls } = fakeTrx({
-      appointment: { lead_id: LEAD_ID },
-      lead: undefined,
-    });
-    const resolved = await resolveLeadForOrderSync(trx, {
-      lead_id: null,
-      appointment_id: APPT_ID,
-    });
-    expect(resolved).toBeNull();
-    expect(selectCalls).toEqual(["appointments", "leads"]);
+  it("removes the appointment fallback that resolved a lead for an order", () => {
+    expect(source("src/lib/actions/order-customer.ts")).not.toMatch(/resolveLeadForOrderSync/);
   });
 });

@@ -176,7 +176,10 @@ export async function mergeCustomers(input: unknown): Promise<CustomerActionResu
       if (parsed.fingerprint && parsed.fingerprint !== plan.fingerprint) {
         return { ok: false, error: "These customers changed since the preview. Preview the merge again." };
       }
-      const merged = await executeMerge(trx, plan, session.user.id, "admin");
+      if (parsed.survivorLeadId && !plan.enquiries.some((enquiry) => enquiry.leadId === parsed.survivorLeadId)) {
+        return { ok: false, error: "These customers changed since the preview. Preview the merge again." };
+      }
+      const merged = await executeMerge(trx, plan, session.user.id, "admin", { survivorLeadId: parsed.survivorLeadId ?? null });
       await resetCustomerRepairContext(trx);
       appointmentIds = merged.scheduledAppointmentIds;
       return { ok: true, customerId: merged.survivorId, merged: true };

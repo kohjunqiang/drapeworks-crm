@@ -5,7 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
-import { DEPOSITED_ORDER_STATUSES } from "@/lib/customers/past-customer";
+import { liveLeadSql } from "@/lib/leads/live-lead";
+import { pastCustomerCustomerSql } from "@/lib/customers/past-customer";
 import { PastCustomerBadge } from "@/components/customers/past-customer-badge";
 
 export const dynamic = "force-dynamic";
@@ -41,17 +42,13 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
       l.id as lead_id, l.lead_ref, l.funnel_stage::text as funnel_stage,
       (select count(*) from public.orders o where o.customer_id = c.id) as job_count,
       z.zoho_contact_id,
-      exists(
-        select 1 from public.orders po
-        where po.customer_id = c.id
-          and po.current_status::text = any(${[...DEPOSITED_ORDER_STATUSES]}::text[])
-      ) as past_customer,
+      ${pastCustomerCustomerSql(sql.ref("c.id"))} as past_customer,
       count(*) over () as total_count
     from public.customers c
     left join lateral (
       select leads.id, leads.lead_ref, leads.funnel_stage
       from public.leads
-      where leads.customer_id = c.id and not leads.is_archived
+      where leads.customer_id = c.id and ${liveLeadSql("leads")}
       order by case when leads.lead_status in ('Active', 'Unresponsive') then 0 else 1 end, leads.created_at desc
       limit 1
     ) l on true

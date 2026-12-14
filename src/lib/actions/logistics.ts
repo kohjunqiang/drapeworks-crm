@@ -6,6 +6,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { requireRole } from "@/lib/auth/require-role";
+import { assertOrderVisible, isOpsSession } from "@/lib/orders/visibility";
 import { db } from "@/lib/db/kysely";
 import type { FulfilmentStatus } from "@/lib/db/schema";
 import { canRecordShipmentArrival } from "@/lib/logistics/arrival-status";
@@ -43,16 +44,17 @@ const schema = z.object({
 });
 
 export async function saveDeliveryNumbers(input: unknown): Promise<void> {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const parsed = schema.parse(input);
 
   await db.transaction().execute(async (trx) => {
     const order = await trx.selectFrom("orders")
-      .select("current_status")
+      .select(["current_status", "stage"])
       .where("id", "=", parsed.orderId)
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw new Error("Order not found");
+    assertOrderVisible(session, order);
     if (statusIndex(order.current_status) < statusIndex("sent_logistic")) {
       throw new Error(
         "Local delivery numbers are recorded when the order is sent to the logistic partner.",
@@ -191,6 +193,7 @@ export async function assignFreightComponents(input: unknown): Promise<void> {
         "order_shipments.arrived_checked_at",
         "order_shipments.not_needed",
         "orders.current_status",
+        "orders.stage",
       ])
       .where((eb) => eb.or(parsed.components.map(({ orderId, category }) =>
         eb.and([
@@ -205,6 +208,7 @@ export async function assignFreightComponents(input: unknown): Promise<void> {
     if (selectedRows.length !== selectedKeys.size) {
       throw new Error("One or more shipment components changed. Refresh and try again.");
     }
+    for (const row of selectedRows) assertOrderVisible(session, row);
 
     const rows = new Map(selectedRows.map((row) => [
       freightComponentKey(row.order_id, row.category),
@@ -313,11 +317,12 @@ export async function saveShipmentArrivals(
 
   const reconciled = await db.transaction().execute(async (trx) => {
     const order = await trx.selectFrom("orders")
-      .select("current_status")
+      .select(["current_status", "stage"])
       .where("id", "=", parsed.orderId)
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw new Error("Order not found");
+    assertOrderVisible(session, order);
     if (!canRecordShipmentArrival(order.current_status)) {
       throw new Error(
         "Arrival progress can only be changed from Sent to Vendor through Shipping to SG.",
@@ -479,8 +484,9 @@ export async function setShipmentNotNeeded(input: unknown): Promise<void> {
   const session = await requireRole(["ops", "admin"]);
   const parsed = neededSchema.parse(input);
   await db.transaction().execute(async (trx) => {
-    const order = await trx.selectFrom("orders").select("current_status")
+    const order = await trx.selectFrom("orders").select(["current_status", "stage"])
       .where("id", "=", parsed.orderId).forUpdate().executeTakeFirstOrThrow();
+    assertOrderVisible(session, order);
     if (statusIndex(order.current_status) < statusIndex("sent_to_vendor") ||
         statusIndex(order.current_status) >= statusIndex("delivered_checked")) {
       throw new Error("Shipment requirements can only change before Delivered & Checked.");
@@ -526,11 +532,12 @@ const scopedFreightSchema = z.object({
 export async function getScopedFreightComponents(
   input: unknown,
 ): Promise<{ orders: ScopedFreightOrder[]; missingOrderIds: string[] }> {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const parsed = scopedFreightSchema.parse(input);
   const orderIds = [...new Set(parsed.orderIds)];
 
-  const rows = await db
+  // Ops never see quote or declined jobs: they come back as missing.
+  let scopedQuery = db
     .selectFrom("orders")
     .innerJoin("customers", "customers.id", "orders.customer_id")
     .leftJoin("order_shipments", "order_shipments.order_id", "orders.id")
@@ -548,8 +555,11 @@ export async function getScopedFreightComponents(
       "order_shipments.arrived_checked_at",
       "order_shipments.updated_at",
     ])
-    .where("orders.id", "in", orderIds)
-    .execute();
+    .where("orders.id", "in", orderIds);
+  if (isOpsSession(session)) {
+    scopedQuery = scopedQuery.where("orders.stage", "=", "order").where("orders.is_draft", "=", false);
+  }
+  const rows = await scopedQuery.execute();
 
   const categoryOrder = new Map(
     SHIPMENT_CATEGORIES.map((category, index) => [category, index]),

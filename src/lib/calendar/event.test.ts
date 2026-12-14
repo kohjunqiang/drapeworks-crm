@@ -11,7 +11,7 @@ const base = {
   development: "Test Residences",
   address: "1 Test Street #01-01",
   notes: "Day + night, 4 windows",
-  quotationBreakdown: "Curtains: $2,400\nTracks: $360",
+  quotes: ["DW-2026-0101 · Curtains · S$2,400.00 · sent, valid until 2026-12-20", "DW-2026-0102 · Mesh · S$360.00 · not sent yet"],
   leadRef: "WA-6580000000",
   leadId: "3f1c7e2a-0000-4000-8000-000000000001",
   scheduledAt: new Date("2026-08-25T02:30:00Z"), // 10:30 SGT
@@ -37,7 +37,8 @@ describe("buildConsultationEvent", () => {
     expect(description).toContain("Mobile: +6580000000");
     expect(description).toContain("Lead: WA-6580000000");
     expect(description).toContain("Day + night, 4 windows");
-    expect(description).toContain("Quotation Breakdown:\nCurtains: $2,400\nTracks: $360");
+    // Phase 18 §E: the event lists the current enquiry's quotes.
+    expect(description).toContain("Quotes:\nDW-2026-0101 · Curtains · S$2,400.00 · sent, valid until 2026-12-20\nDW-2026-0102 · Mesh · S$360.00 · not sent yet");
     expect(description).toContain(
       "https://crm.drapeworks.sg/leads/3f1c7e2a-0000-4000-8000-000000000001",
     );
@@ -65,7 +66,7 @@ describe("buildConsultationEvent", () => {
       customerMobile: null,
       address: null,
       notes: null,
-      quotationBreakdown: null,
+      quotes: [],
     });
     expect(event.location).toBeUndefined();
     expect(event.description).not.toContain("Mobile:");

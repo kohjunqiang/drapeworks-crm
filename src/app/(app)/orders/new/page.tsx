@@ -18,7 +18,12 @@ import {
 } from "@/lib/db/mesh-catalogue";
 import { loadActivePromotions } from "@/lib/db/promotions";
 import { loadCurtainPackages } from "@/lib/db/product-pricing-settings";
+import { sql } from "kysely";
 import { db } from "@/lib/db/kysely";
+import { liveLeadSql } from "@/lib/leads/live-lead";
+import { todayInSingapore, type SgDate } from "@/lib/leads/sg-date";
+import { loadEntryLeads, loadEntryLeadsByCustomer } from "@/lib/orders/entry";
+import type { EntryLead } from "@/lib/orders/entry-rules";
 import { loadCalcConfig, loadMeshCalcConfig } from "@/lib/pricing/order-quote";
 import { ATTEND_APPOINTMENT_STAGE } from "@/lib/leads/funnel-types";
 import {
@@ -83,12 +88,12 @@ async function loadAppointmentPrefill(
         "customers.email as customer_email",
       ])
       .innerJoin("leads", "leads.id", "appointments.lead_id")
-      .leftJoin("orders", "orders.lead_id", "appointments.lead_id")
       .where("appointments.id", "=", appointmentId)
       .where("appointments.status", "=", "scheduled")
-      .where("leads.is_archived", "=", false)
+      .where(liveLeadSql())
       .where("leads.funnel_stage", "=", ATTEND_APPOINTMENT_STAGE)
-      .where("orders.id", "is", null)
+      // Phase 18 §C: the stage gate is for the first job of an enquiry.
+      .where(sql<boolean>`not exists (select 1 from public.orders o where o.lead_id = leads.id and o.lead_cycle = leads.cycle)`)
       .executeTakeFirst();
 
     if (booked) {
@@ -110,7 +115,6 @@ async function loadAppointmentPrefill(
 
   if (leadId && UUID_RE.test(leadId)) {
     const lead = await db.selectFrom("leads")
-      .leftJoin("orders", "orders.lead_id", "leads.id")
       .innerJoin("appointments", (join) => join
         .onRef("appointments.lead_id", "=", "leads.id")
         .on("appointments.status", "=", "scheduled"))
@@ -133,9 +137,10 @@ async function loadAppointmentPrefill(
         "appointments.development as appointment_development",
       ])
       .where("leads.id", "=", leadId)
-      .where("leads.is_archived", "=", false)
+      .where(liveLeadSql())
       .where("leads.funnel_stage", "=", ATTEND_APPOINTMENT_STAGE)
-      .where("orders.id", "is", null)
+      // Phase 18 §C: the stage gate is for the first job of an enquiry.
+      .where(sql<boolean>`not exists (select 1 from public.orders o where o.lead_id = leads.id and o.lead_cycle = leads.cycle)`)
       .executeTakeFirst();
 
     if (lead) {
@@ -181,6 +186,13 @@ export default async function NewConsultationPage({
     appointmentId || leadId ? undefined : sessionCustomerId,
     sessionProduct,
   );
+  // Phase 18 §C (UI 13/14): the loaded lead's or customer's enquiry state.
+  const entryLead: EntryLead | null = appointment?.leadId
+    ? (await loadEntryLeads(db, [appointment.leadId])).get(appointment.leadId) ?? null
+    : appointment?.customerId
+      ? (await loadEntryLeadsByCustomer(db, [appointment.customerId])).get(appointment.customerId) ?? null
+      : null;
+  const sgToday = todayInSingapore();
   const consultationLeads = await loadConsultationLeadRows();
   const leadOptions: CustomerLeadOption[] = consultationLeads.map(item => ({
     leadId: item.lead_id,
@@ -290,6 +302,8 @@ export default async function NewConsultationPage({
           leadOptions={leadOptions}
           customerOptions={customerOptions}
           pastCustomerOptions={pastCustomerOptions}
+          entryLead={entryLead}
+          today={sgToday}
         />
       )}
       {chosen === "mesh" && (
@@ -299,6 +313,8 @@ export default async function NewConsultationPage({
           leadOptions={leadOptions}
           customerOptions={customerOptions}
           pastCustomerOptions={pastCustomerOptions}
+          entryLead={entryLead}
+          today={sgToday}
         />
       )}
     </main>
@@ -310,11 +326,15 @@ async function CurtainConsultation({
   leadOptions,
   customerOptions,
   pastCustomerOptions,
+  entryLead,
+  today,
 }: {
   appointment?: AppointmentPrefill;
   leadOptions: CustomerLeadOption[];
   customerOptions: ExistingCustomerOption[];
   pastCustomerOptions: ExistingCustomerOption[];
+  entryLead: EntryLead | null;
+  today: SgDate;
 }) {
   const [curtainTypes, calcConfig, promotions, combos, curtainPackages, template] =
     await Promise.all([
@@ -403,6 +423,8 @@ async function CurtainConsultation({
         leadOptions={leadOptions}
         customerOptions={customerOptions}
         pastCustomerOptions={pastCustomerOptions}
+        entryLead={entryLead}
+        today={today}
         defaultValues={mergedDefaults}
         roomPhotos={template?.roomPhotos}
         windowPhotos={template?.windowPhotos}
@@ -416,11 +438,15 @@ async function MeshConsultation({
   leadOptions,
   customerOptions,
   pastCustomerOptions,
+  entryLead,
+  today,
 }: {
   appointment?: AppointmentPrefill;
   leadOptions: CustomerLeadOption[];
   customerOptions: ExistingCustomerOption[];
   pastCustomerOptions: ExistingCustomerOption[];
+  entryLead: EntryLead | null;
+  today: SgDate;
 }) {
   const templatePromise = appointment?.customerId
     ? loadMeshOrderTemplate(appointment.customerId)
@@ -489,6 +515,8 @@ async function MeshConsultation({
         leadOptions={leadOptions}
         customerOptions={customerOptions}
         pastCustomerOptions={pastCustomerOptions}
+        entryLead={entryLead}
+        today={today}
         defaultValues={mergedDefaults}
         roomPhotos={template?.roomPhotos}
       />

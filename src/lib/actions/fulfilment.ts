@@ -6,6 +6,7 @@ import { sql } from "kysely";
 import { revalidatePath } from "next/cache";
 
 import { requireRole } from "@/lib/auth/require-role";
+import { assertOrderIdVisible, assertOrderVisible } from "@/lib/orders/visibility";
 import { syncFulfilmentArrangement } from "@/lib/calendar/fulfilment-sync";
 import { db } from "@/lib/db/kysely";
 import {
@@ -37,11 +38,12 @@ export async function saveFulfilmentArrangement(input: unknown): Promise<void> {
   const arrangementId = await db.transaction().execute(async (trx) => {
     const order = await trx
       .selectFrom("orders")
-      .select("current_status")
+      .select(["current_status", "stage"])
       .where("id", "=", parsed.order_id)
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw new Error("Order not found");
+    assertOrderVisible(session, order);
     if (!canScheduleInstallation(order.current_status)) {
       throw new Error(
         "Installation can be scheduled after the PO measurements are ready and before the order is completed",
@@ -125,11 +127,12 @@ export async function cancelFulfilmentArrangement(input: unknown): Promise<void>
   const arrangementId = await db.transaction().execute(async (trx) => {
     const order = await trx
       .selectFrom("orders")
-      .select("current_status")
+      .select(["current_status", "stage"])
       .where("id", "=", parsed.order_id)
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw new Error("Order not found");
+    assertOrderVisible(session, order);
     if (!canScheduleInstallation(order.current_status)) {
       throw new Error(
         "Installation can only be cancelled after the PO measurements are ready and before the order is completed",
@@ -207,8 +210,9 @@ export async function cancelFulfilmentArrangement(input: unknown): Promise<void>
  * working at once; the copied details pick up the new URL on the next render.
  */
 export async function resetInstallerLink(input: unknown): Promise<void> {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const parsed = fulfilmentArrangementRetrySchema.parse(input);
+  await assertOrderIdVisible(db, session, parsed.order_id);
   const updated = await db
     .updateTable("fulfilment_arrangements")
     .set({ installer_token: sql`gen_random_uuid()` })
@@ -248,11 +252,12 @@ export async function saveInstallationDetails(input: unknown): Promise<void> {
     // Lock the order, then the booking — same order as the booking actions.
     const order = await tx
       .selectFrom("orders")
-      .select(["id", "current_status", "product_line"])
+      .select(["id", "current_status", "product_line", "stage"])
       .where("id", "=", found.order_id)
       .forUpdate()
       .executeTakeFirst();
     if (!order) throw new Error("Order not found");
+    assertOrderVisible(session, order);
     if (!canScheduleInstallation(order.current_status)) {
       throw new Error(
         "Installation details can only be edited on an active booking before the order is completed",
@@ -384,8 +389,9 @@ export async function saveInstallationDetails(input: unknown): Promise<void> {
 }
 
 export async function retryFulfilmentSync(input: unknown): Promise<void> {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const parsed = fulfilmentArrangementRetrySchema.parse(input);
+  await assertOrderIdVisible(db, session, parsed.order_id);
   const arrangement = await db
     .selectFrom("fulfilment_arrangements")
     .select("id")

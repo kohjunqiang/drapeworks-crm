@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireRole } from "@/lib/auth/require-role";
 import { syncAppointment, unsyncAppointment } from "@/lib/calendar/sync";
 import { db } from "@/lib/db/kysely";
+import { liveLeadSql } from "@/lib/leads/live-lead";
 import { executeConfirmedCustomerLink } from "@/lib/customers/confirm-link";
 import { describeCollision } from "@/lib/customers/collision";
 import { findOrCreateCustomer, lockLiveCustomer, mobileEditCollision, setCustomerContact, type IdentityCollision } from "@/lib/customers/identity";
@@ -13,6 +14,7 @@ import type { DB } from "@/lib/db/schema";
 import { appointmentCreateSchema, appointmentRescheduleSchema, appointmentStatusSchema } from "@/lib/validation/appointment";
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { isClosedLeadStage } from "@/lib/leads/priority";
+import { hasLiveCurrentCycleJob } from "@/lib/leads/job-band";
 const sgInstant=(date:string,time:string)=>new Date(`${date}T${time}:00+08:00`);
 const refresh=(leadId:string)=>{revalidatePath("/queue");revalidatePath("/leads");revalidatePath(`/leads/${leadId}`)};
 
@@ -105,12 +107,16 @@ export async function bookAppointment(input:unknown):Promise<BookingResult>{
     await trx.insertInto("appointment_events").values({appointment_id:appointment.id,lead_id:p.lead_id,event_type:"booked",occurred_at:occurredAt,scheduled_at:scheduledAt,created_by:session.user.id}).execute();
     // customer_id is written only when the lead had none (or a confirmed Link
     // moved it); never an unconditional overwrite.
+    // Phase 18 §D: while the current enquiry has a live job the lead's stage
+    // follows the job, so a follow-up appointment writes no stage.
+    const followsJob=await hasLiveCurrentCycleJob(trx,p.lead_id);
     await trx.updateTable("leads").set({
       ...(before.customer_id===null?{customer_id:customerId}:{}),
-      funnel_stage:"Attend Appointment",last_outcome:"Appointment Booked",next_action_date:p.date,
+      ...(followsJob?{}:{funnel_stage:"Attend Appointment",last_outcome:"Appointment Booked"}),
+      next_action_date:p.date,
       assigned_consultant_id:p.consultant_id,updated_at:new Date(),
     }).where("id","=",p.lead_id).execute();
-    if(before.funnel_stage!=="Attend Appointment")await trx.insertInto("lead_stage_events").values({lead_id:p.lead_id,from_stage:before.funnel_stage,to_stage:"Attend Appointment",changed_at:occurredAt,changed_by:session.user.id,source:"system"}).execute();
+    if(!followsJob&&before.funnel_stage!=="Attend Appointment")await trx.insertInto("lead_stage_events").values({lead_id:p.lead_id,from_stage:before.funnel_stage,to_stage:"Attend Appointment",changed_at:occurredAt,changed_by:session.user.id,source:"system"}).execute();
     postCommitAppointmentIds.push(appointment.id);
     return {ok:true,appointmentId:appointment.id};
   }));
@@ -124,7 +130,7 @@ export async function bookAppointment(input:unknown):Promise<BookingResult>{
 
 async function describeCustomer(trx:Transaction<DB>,customerId:string,name:string):Promise<IdentityCollision>{
   const lead=await trx.selectFrom("leads").select(["id","lead_ref"])
-    .where("customer_id","=",customerId).where("is_archived","=",false)
+    .where("customer_id","=",customerId).where(liveLeadSql())
     .orderBy("created_at","desc").limit(1).executeTakeFirst();
   return {customerId,name,leadId:lead?.id??null,leadRef:lead?.lead_ref??null};
 }
@@ -171,7 +177,9 @@ export async function setAppointmentStatus(input:unknown):Promise<void>{
     const updated=await trx.updateTable("appointments").set({status:p.status,updated_at:occurredAt}).where("id","=",p.id).where("status","=","scheduled").returning(["lead_id","scheduled_at","lead_stage_before","lead_outcome_before","lead_action_date_before"]).executeTakeFirst();
     if(!updated)throw new Error("This appointment is no longer scheduled — reload to see its current status.");
     await trx.insertInto("appointment_events").values({appointment_id:p.id,lead_id:updated.lead_id,event_type:p.status,occurred_at:occurredAt,scheduled_at:updated.scheduled_at,created_by:session.user.id}).execute();
-    if(p.status==="cancelled"||p.status==="no_show"){
+    // Phase 18 §D: a live current-cycle job owns the stage — cancelling or a
+    // no-show restores nothing on the lead.
+    if((p.status==="cancelled"||p.status==="no_show")&&!(await hasLiveCurrentCycleJob(trx,updated.lead_id))){
       const target=updated.lead_stage_before??"Book Appointment";
       await trx.updateTable("leads").set({funnel_stage:target,last_outcome:updated.lead_outcome_before,next_action_date:updated.lead_action_date_before as Date|null,updated_at:occurredAt}).where("id","=",updated.lead_id).execute();
       await trx.insertInto("lead_stage_events").values({lead_id:updated.lead_id,from_stage:"Attend Appointment",to_stage:target,changed_at:occurredAt,changed_by:session.user.id,source:"system"}).execute();

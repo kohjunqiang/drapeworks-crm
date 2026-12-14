@@ -12,7 +12,7 @@ export function PriorityBreakdown({ lead }: { lead: PriorityInput & StoredPriori
     {lead.funnel_stage && ["Won", "Lost", "Not Qualified"].includes(lead.funnel_stage) && <p className="mt-2 text-xs text-slate-500">Closed lead: assessment retained for reference; excluded from the Active Queue.</p>}
     <dl className="mt-3 grid gap-3 sm:grid-cols-3">{[
       ["Buying Readiness", result.readiness_score, 8, 40, lead.renovation_buying_stage],
-      ["Commercial Value", result.commercial_value_score, 8, 40, lead.latest_quote_cents == null ? null : `S$${(lead.latest_quote_cents / 100).toFixed(2)}`],
+      ["Commercial Value", result.commercial_value_score, 8, 40, lead.priority_value_cents == null ? null : `S$${(lead.priority_value_cents / 100).toFixed(2)}${lead.priority_value_from_quotes ? " · current quotes" : " · estimated value"}`],
       ["Engagement Quality", result.engagement_quality_score, 4, 20, lead.engagement_quality],
     ].map(([label, score, multiplier, max, input]) => <div key={String(label)} className="rounded-lg bg-slate-50 p-3"><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1 text-sm">{score === null ? "Pending" : `${score} / 5 · ${Number(score) * Number(multiplier)} / ${max} points`}<span className="mt-1 block text-xs text-slate-500">{input ?? "Not entered"}</span></dd></div>)}</dl>
     <p className="mt-3 text-xs text-slate-500">Readiness × 8 + Commercial Value × 8 + Engagement Quality × 4. Priority determines sales attention; D does not mean Not Qualified.</p>

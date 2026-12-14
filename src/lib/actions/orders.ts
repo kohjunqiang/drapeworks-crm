@@ -13,6 +13,7 @@ import {
   completeAppointmentForOrder,
   resolveOrderCustomer,
 } from "@/lib/actions/order-customer";
+import { finaliseDraftJobLead, findSubmittedJob, isSubmissionKeyConflict, loadJobRoomIds, resolveJobLead } from "@/lib/orders/entry";
 import { identityRefusal, type CustomerCollisionRefusal } from "@/lib/customers/collision";
 import { db } from "@/lib/db/kysely";
 import type { DB } from "@/lib/db/schema";
@@ -49,6 +50,7 @@ import { makePackageContext, packagePricingSignature, readPackageContext, resolv
 import { toCalcAddons } from "@/lib/orders/window-addons";
 import { isLocked } from "@/lib/status-flow";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
+import { assertOrderIdVisible, DECLINED_QUOTE_MESSAGE } from "@/lib/orders/visibility";
 import { adminClient } from "@/lib/supabase/admin";
 import {
   cloneTemplateRoomPhotos,
@@ -351,6 +353,12 @@ async function writeWindowAddons(
 export async function createOrder(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[]; windowIds: string[][] } | CustomerCollisionRefusal> {
   const session = await requireRole(["consultant", "admin"]);
   const parsed: OrderCreateInput = orderCreateSchema.parse(input);
+  // Phase 18 §C: a repeated submit (same form mount) returns the first job.
+  const repeated = await findSubmittedJob(db, parsed.submission_key);
+  if (repeated) {
+    if (returnRoomIds) return { orderId: repeated, ...(await loadJobRoomIds(db, repeated, "curtain")) };
+    redirect(`/orders/${repeated}`);
+  }
   const packageSnapshot = await resolveCurtainPackage(parsed.order);
   await validateCurtainPackageRooms(packageSnapshot, parsed.rooms);
   // Read once, outside the transaction: every window resolves against the same
@@ -385,6 +393,20 @@ export async function createOrder(input: unknown, returnRoomIds = false): Promis
     );
     customerIdForSync = customer.customerId;
     resyncAppointmentIds.push(...customer.resyncAppointmentIds);
+    // Phase 18 §C: the job joins the customer's lead (its current enquiry),
+    // or the action refuses with an offer (Reopen, Add / New, same line).
+    const jobLeadId = await resolveJobLead(trx, {
+      customerId: customer.customerId,
+      leadId: customer.leadId,
+      userId: session.user.id,
+      customerName: parsed.customer.name,
+      mobile: parsed.customer.mobile?.trim() ? parsed.customer.mobile : null,
+      enquiryChoice: parsed.enquiry_choice ?? null,
+      leadSource: parsed.lead_source ?? null,
+      productLine: "curtain",
+      isDraft: parsed.order.is_draft,
+      confirmSameLine: parsed.confirm_same_line,
+    });
 
     const order = await trx
       .insertInto("orders")
@@ -392,7 +414,8 @@ export async function createOrder(input: unknown, returnRoomIds = false): Promis
         customer_id: customer.customerId,
         consultant_id: session.user.id,
         appointment_id: customer.appointmentId,
-        lead_id: customer.leadId,
+        lead_id: jobLeadId,
+        submission_key: parsed.submission_key ?? null,
         property_type: parsed.order.property_type ?? null,
         development: parsed.order.development ?? null,
         site_address: parsed.order.site_address?.trim() || null,
@@ -510,6 +533,13 @@ export async function createOrder(input: unknown, returnRoomIds = false): Promis
     await sweepWindowPhotoStorage(copiedWindowPhotoPaths, "createOrder template rollback");
     const refusal = identityRefusal(error);
     if (refusal) return refusal;
+    if (isSubmissionKeyConflict(error)) {
+      const first = await findSubmittedJob(db, parsed.submission_key);
+      if (first) {
+        if (returnRoomIds) return { orderId: first, ...(await loadJobRoomIds(db, first, "curtain")) };
+        redirect(`/orders/${first}`);
+      }
+    }
     throw error;
   }
 
@@ -585,7 +615,7 @@ export async function updateOrder(
       .selectFrom("orders")
       .select([
         "id", "customer_id", "consultant_id", "current_status", "is_draft",
-        "appointment_id", "lead_id",
+        "appointment_id", "lead_id", "declined_at",
       ])
       .where("id", "=", orderId)
       .forUpdate()
@@ -597,6 +627,7 @@ export async function updateOrder(
     if (!isOwner && !isAdmin) {
       throw new Error("Forbidden");
     }
+    if (order.declined_at) throw new Error(DECLINED_QUOTE_MESSAGE);
 
     if (isLocked(order.current_status)) {
       throw new Error(
@@ -657,6 +688,22 @@ export async function updateOrder(
     // then confirms or leaves this marker visible for retry.
     if (edited.nameOrSalutationChanged) {
       await queueZohoSalutationSync(trx, effectiveCustomerId, parsed.customer.salutation?.trim() || null);
+    }
+
+    // E-S2: submitting a draft joins the lead's current enquiry — or refuses
+    // with the Reopen / Add-or-New / second-quote offer (form keeps its input).
+    if (order.is_draft && !parsed.order.is_draft) {
+      const linked = await trx.selectFrom("orders").select("lead_id").where("id", "=", orderId).executeTakeFirstOrThrow();
+      await finaliseDraftJobLead(trx, orderId, {
+        customerId: effectiveCustomerId,
+        leadId: linked.lead_id,
+        userId: session.user.id,
+        customerName: parsed.customer.name,
+        mobile: parsed.customer.mobile?.trim() ? parsed.customer.mobile : null,
+        enquiryChoice: parsed.enquiry_choice ?? null,
+        productLine: "curtain",
+        confirmSameLine: parsed.confirm_same_line,
+      });
     }
 
     await trx
@@ -921,7 +968,7 @@ export async function requoteOrder(orderId: string): Promise<void> {
 
   const order = await db
     .selectFrom("orders")
-    .select(["id", "consultant_id", "current_status"])
+    .select(["id", "consultant_id", "current_status", "declined_at"])
     .where("id", "=", orderId)
     .executeTakeFirst();
   if (!order) throw new Error("Order not found");
@@ -929,6 +976,7 @@ export async function requoteOrder(orderId: string): Promise<void> {
   const isOwner = order.consultant_id === session.user.id;
   const isAdmin = session.profile.role === "admin";
   if (!isOwner && !isAdmin) throw new Error("Forbidden");
+  if (order.declined_at) throw new Error(DECLINED_QUOTE_MESSAGE);
 
   // Re-quoting rewrites price_quoted_cents on an order the customer has
   // already paid a deposit against and whose goods are in production.
@@ -1262,6 +1310,12 @@ export async function deleteOrder(input: {
 export async function createOrderDraft(input: unknown, returnRoomIds = false): Promise<{ orderId: string; roomIds: string[]; windowIds: string[][] } | CustomerCollisionRefusal> {
   const session = await requireRole(["consultant", "admin"]);
   const parsed: OrderDraftInput = orderDraftSchema.parse(input);
+  // Phase 18 §C: a repeated submit (same form mount) returns the first job.
+  const repeated = await findSubmittedJob(db, parsed.submission_key);
+  if (repeated) {
+    if (returnRoomIds) return { orderId: repeated, ...(await loadJobRoomIds(db, repeated, "curtain")) };
+    redirect(`/orders/${repeated}`);
+  }
   const packageSnapshot = await resolveCurtainPackage(parsed.order);
   const addonCatalogue = await loadAddonCatalogue();
 
@@ -1294,6 +1348,20 @@ export async function createOrderDraft(input: unknown, returnRoomIds = false): P
     );
     customerIdForSync = customer.customerId;
     resyncAppointmentIds.push(...customer.resyncAppointmentIds);
+    // Phase 18 §C: the job joins the customer's lead (its current enquiry),
+    // or the action refuses with an offer (Reopen, Add / New, same line).
+    const jobLeadId = await resolveJobLead(trx, {
+      customerId: customer.customerId,
+      leadId: customer.leadId,
+      userId: session.user.id,
+      customerName: parsed.customer.name,
+      mobile: parsed.customer.mobile?.trim() ? parsed.customer.mobile : null,
+      enquiryChoice: parsed.enquiry_choice ?? null,
+      leadSource: parsed.lead_source ?? null,
+      productLine: "curtain",
+      isDraft: true,
+      confirmSameLine: parsed.confirm_same_line,
+    });
 
     const order = await trx
       .insertInto("orders")
@@ -1301,7 +1369,8 @@ export async function createOrderDraft(input: unknown, returnRoomIds = false): P
         customer_id: customer.customerId,
         consultant_id: session.user.id,
         appointment_id: customer.appointmentId,
-        lead_id: customer.leadId,
+        lead_id: jobLeadId,
+        submission_key: parsed.submission_key ?? null,
         property_type: parsed.order.property_type ?? null,
         development: parsed.order.development ?? null,
         site_address: parsed.order.site_address?.trim() || null,
@@ -1414,6 +1483,13 @@ export async function createOrderDraft(input: unknown, returnRoomIds = false): P
     await sweepWindowPhotoStorage(copiedWindowPhotoPaths, "createOrderDraft template rollback");
     const refusal = identityRefusal(error);
     if (refusal) return refusal;
+    if (isSubmissionKeyConflict(error)) {
+      const first = await findSubmittedJob(db, parsed.submission_key);
+      if (first) {
+        if (returnRoomIds) return { orderId: first, ...(await loadJobRoomIds(db, first, "curtain")) };
+        redirect(`/orders/${first}`);
+      }
+    }
     throw error;
   }
 
@@ -1434,8 +1510,9 @@ export async function createOrderDraft(input: unknown, returnRoomIds = false): P
 // input, and a vendor may ask for a renumber mid-production even after the
 // order locks at sent_to_vendor.
 export async function setOrderReference(input: unknown): Promise<void> {
-  await requireRole(["ops", "admin"]);
+  const session = await requireRole(["ops", "admin"]);
   const parsed = orderReferenceSchema.parse(input);
+  await assertOrderIdVisible(db, session, parsed.orderId);
 
   try {
     await db

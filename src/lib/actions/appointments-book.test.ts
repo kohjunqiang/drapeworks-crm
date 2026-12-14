@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   findOrCreateCustomer: vi.fn(), setCustomerContact: vi.fn(), findCollision: vi.fn(), lockLiveCustomer: vi.fn(),
   appointmentsWhere: [] as unknown[][],
   inserts: [] as { table: string; values: Record<string, unknown> }[],
+  // Current-cycle non-draft jobs (Phase 18 §D live-job check).
+  jobs: [] as Record<string, unknown>[],
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
@@ -29,7 +31,7 @@ vi.mock("@/lib/customers/confirm-link", () => ({
 }));
 vi.mock("@/lib/zoho/salutation-sync", () => ({ queueZohoSalutationSync: vi.fn(), syncZohoSalutation: vi.fn() }));
 
-import { bookAppointment } from "./appointments";
+import { bookAppointment, setAppointmentStatus } from "./appointments";
 
 const LEAD = "00000000-0000-4000-8000-000000000001";
 const CONSULTANT = "00000000-0000-4000-8000-000000000002";
@@ -66,6 +68,7 @@ beforeEach(() => {
   mocks.consultant = { id: CONSULTANT };
   mocks.appointmentsWhere = [];
   mocks.inserts = [];
+  mocks.jobs = [];
   mocks.requireRole.mockResolvedValue({ user: { id: OWNER }, profile: { role: "consultant" } });
   mocks.syncAppointment.mockResolvedValue({ ok: true });
   mocks.selectFrom.mockImplementation((table: string) => {
@@ -73,6 +76,8 @@ beforeEach(() => {
     builder.select = vi.fn(() => builder);
     builder.where = vi.fn((...args: unknown[]) => { if (table === "appointments") mocks.appointmentsWhere.push(args); return builder; });
     builder.forUpdate = vi.fn(() => builder);
+    builder.innerJoin = vi.fn(() => builder);
+    builder.execute = vi.fn(async () => (table === "orders" ? mocks.jobs : []));
     builder.executeTakeFirst = vi.fn(async () => resultFor(table));
     builder.executeTakeFirstOrThrow = vi.fn(async () => resultFor(table));
     return builder;
@@ -171,5 +176,77 @@ describe("bookAppointment guards", () => {
   it("rejects malformed input before opening a transaction", async () => {
     await expect(bookAppointment({ lead_id: "not-a-uuid" })).rejects.toThrow();
     expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+});
+
+// Phase 18 §D: while the current enquiry has a live job the lead's stage
+// follows the job — a follow-up booking records the appointment only.
+describe("bookAppointment with a live current-cycle job", () => {
+  const job = (stage: string, current_status: string) => ({
+    id: "00000000-0000-4000-8000-000000000009", display_id: "DW-2026-0009",
+    stage, current_status, created_at: new Date("2026-12-02T00:00:00Z"),
+  });
+
+  it("skips the stage write and the stage event while a quote is live", async () => {
+    mocks.lead!.funnel_stage = "Decision Pending";
+    mocks.jobs = [job("quote", "quotation_sent")];
+    await bookAppointment(booking());
+    expect(mocks.inserts.some(entry => entry.table === "appointments")).toBe(true);
+    const leadWrite = mocks.set.mock.calls.map(([values]) => values as Record<string, unknown>)
+      .find(values => "assigned_consultant_id" in values);
+    expect(leadWrite).toBeDefined();
+    expect(leadWrite).not.toHaveProperty("funnel_stage");
+    expect(leadWrite).not.toHaveProperty("last_outcome");
+    expect(leadWrite).toMatchObject({ next_action_date: "2026-12-05", assigned_consultant_id: CONSULTANT });
+    expect(mocks.inserts.some(entry => entry.table === "lead_stage_events")).toBe(false);
+  });
+
+  it("still writes the stage when every current-cycle job is declined", async () => {
+    mocks.lead!.funnel_stage = "Book Appointment";
+    mocks.jobs = [job("declined", "quotation_sent")];
+    await bookAppointment(booking());
+    expect(mocks.set).toHaveBeenCalledWith(expect.objectContaining({
+      funnel_stage: "Attend Appointment", last_outcome: "Appointment Booked",
+    }));
+    expect(mocks.inserts.some(entry => entry.table === "lead_stage_events")).toBe(true);
+  });
+});
+
+// Phase 18 §D: cancelling or a no-show restores the pre-booking stage only
+// when no live job owns the lead's stage.
+describe("setAppointmentStatus with a live current-cycle job", () => {
+  const job = (stage: string) => ({
+    id: "00000000-0000-4000-8000-000000000009", display_id: "DW-2026-0009",
+    stage, current_status: "quotation_sent", created_at: new Date("2026-12-02T00:00:00Z"),
+  });
+
+  beforeEach(() => {
+    mocks.existingAppointment = { id: APPOINTMENT, lead_id: LEAD } as { id: string };
+    mocks.updateTable.mockImplementation(() => ({
+      set: mocks.set.mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      returning: vi.fn().mockReturnThis(),
+      execute: vi.fn().mockResolvedValue([]),
+      executeTakeFirst: vi.fn(async () => ({
+        lead_id: LEAD, scheduled_at: new Date("2026-12-05T06:00:00Z"),
+        lead_stage_before: "Book Appointment", lead_outcome_before: null, lead_action_date_before: null,
+      })),
+    }));
+  });
+
+  it.each(["cancelled", "no_show"] as const)("records a %s without restoring the lead's stage", async (status) => {
+    mocks.jobs = [job("quote")];
+    await setAppointmentStatus({ id: APPOINTMENT, status });
+    expect(mocks.updateTable.mock.calls.map(([table]) => table)).toEqual(["appointments"]);
+    expect(mocks.inserts.map((entry) => entry.table)).toEqual(["appointment_events"]);
+    expect(mocks.unsyncAppointment).toHaveBeenCalledWith(APPOINTMENT);
+  });
+
+  it("restores the stage when every current-cycle job is declined", async () => {
+    mocks.jobs = [job("declined")];
+    await setAppointmentStatus({ id: APPOINTMENT, status: "cancelled" });
+    expect(mocks.updateTable.mock.calls.map(([table]) => table)).toEqual(["appointments", "leads"]);
+    expect(mocks.set).toHaveBeenCalledWith(expect.objectContaining({ funnel_stage: "Book Appointment" }));
+    expect(mocks.inserts.some((entry) => entry.table === "lead_stage_events")).toBe(true);
   });
 });

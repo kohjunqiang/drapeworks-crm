@@ -20,7 +20,7 @@ describe("Lead product choices", () => {
     expect(leadCreateSchema.safeParse({ ...newLead, primary_product: "Vinyl" }).success).toBe(false);
   });
   it.each(["Both", "Curtains / Blinds"])("preserves the historical %s product when editing another field", primary_product => {
-    const result = leadQuickEditSchema.parse({ expected_updated_at:new Date().toISOString(), id: crypto.randomUUID(), owner_id: crypto.randomUUID(), name: "Legacy lead", funnel_stage: "Qualify Lead", contact_channel: "Other", source: "", primary_product, latest_quote_sgd: "" });
+    const result = leadQuickEditSchema.parse({ expected_updated_at:new Date().toISOString(), id: crypto.randomUUID(), owner_id: crypto.randomUUID(), name: "Legacy lead", funnel_stage: "Qualify Lead", contact_channel: "Other", source: "", primary_product, estimated_value_sgd: "" });
     expect(result.primary_product).toBe(primary_product);
   });
 });

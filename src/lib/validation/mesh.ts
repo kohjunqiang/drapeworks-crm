@@ -26,6 +26,8 @@ import {
   optionalLeadId,
   requireSiteAddressWhenNotDraft,
   requiredSiteAddress,
+  consultationEntryFields,
+  draftSubmitEntryFields,
 } from "./order";
 
 // Mesh travels by sea unless a consultant explicitly selects air. Keep this
@@ -129,6 +131,7 @@ export const meshOrderCreateSchema = z.object({
   customer_id: optionalCustomerId,
   link_customer_id: optionalCustomerId,
   lead_expected_updated_at: z.coerce.date().optional(),
+  ...consultationEntryFields,
 });
 
 // Draft variant — mirrors orderDraftSchema: only the customer name is
@@ -165,6 +168,7 @@ export const meshOrderDraftSchema = z.object({
   customer_id: optionalCustomerId,
   link_customer_id: optionalCustomerId,
   lead_expected_updated_at: z.coerce.date().optional(),
+  ...consultationEntryFields,
 });
 
 // Edit variants — rooms and panels carry an optional id so the action can
@@ -193,6 +197,7 @@ export const meshOrderEditSchema = z
     rooms: z.array(meshRoomEditSchema).min(1, "Add at least one room"),
     link_customer_id: optionalCustomerId,
     lead_expected_updated_at: z.coerce.date().optional(),
+    ...draftSubmitEntryFields,
   })
   .superRefine(requireSiteAddressWhenNotDraft);
 

@@ -58,6 +58,8 @@ type Props = {
   /** A customer title whose Zoho push is not yet confirmed, with the last failure. */
   pendingSalutation?: string | null; salutationSyncError?: string | null;
   quotationStageComplete: boolean; currentOrderStatus: string;
+  /** Phase 18 D5 / UI 12: Extend links here with ?focus=expiry — open the details and focus Valid until. */
+  focusExpiry?: boolean;
 };
 
 type Options = Extract<Awaited<ReturnType<typeof getZohoQuotationOptionsUi>>, { ok: true }>["data"];
@@ -83,6 +85,27 @@ function shiftRateDrafts(drafts: Record<number, string>, removedIndex: number): 
     if (i !== removedIndex) next[i > removedIndex ? i - 1 : i] = value;
   }
   return next;
+}
+
+/**
+ * X1 (Extend, ?focus=expiry): what the focus effect does with Valid until.
+ * The fieldset is disabled while options load (a transition) or Zoho is
+ * checked, and disabling it drops focus to <body> — so focus is re-applied
+ * each time the input is enabled again, until the user has left the input
+ * themselves (`done`) or put focus somewhere else first.
+ */
+export function expiryFocusAction(state: {
+  focusExpiry: boolean;
+  done: boolean;
+  inputEnabled: boolean;
+  /** document.activeElement is the Valid until input. */
+  activeIsInput: boolean;
+  /** document.activeElement is <body>/<html>/none — nobody holds focus. */
+  activeIsNeutral: boolean;
+}): "wait" | "focus" | "stop" {
+  if (!state.focusExpiry || state.done) return "stop";
+  if (!state.inputEnabled || state.activeIsInput) return "wait";
+  return state.activeIsNeutral ? "focus" : "stop";
 }
 
 export function QuotationWorkspace(props: Props) {
@@ -140,8 +163,11 @@ export function QuotationWorkspace(props: Props) {
   useEffect(() => { const timer = setTimeout(() => void refreshZohoCheck(), 0); return () => { clearTimeout(timer); checkSeq.current += 1; }; }, [refreshZohoCheck, props.quote?.updatedAt, props.currentOrderStatus]);
   const [reviewChoice, setReviewChoice] = useState<"adopt" | "overwrite" | null>(null);
   const [quotationDetailsOpen, setQuotationDetailsOpen] = useState(
-    !props.quotationStageComplete && props.quote?.status !== "sent" && !props.quote?.hasZohoInvoice,
+    Boolean(props.focusExpiry) || (!props.quotationStageComplete && props.quote?.status !== "sent" && !props.quote?.hasZohoInvoice),
   );
+  const expiryInputRef = useRef<HTMLInputElement | null>(null);
+  const expiryFocusDone = useRef(false);
+  const expiryScrolled = useRef(false);
   const [importNumber, setImportNumber] = useState("");
   const [importChannel, setImportChannel] = useState("WhatsApp");
   const [matchingOpen, setMatchingOpen] = useState(!props.linkedContactId);
@@ -273,6 +299,25 @@ export function QuotationWorkspace(props: Props) {
   const synced = (props.quote?.status === "zoho_draft" || sent) && !dirty;
   const processing = props.quote?.status === "syncing" || props.quote?.status === "sending";
   const invoiced = Boolean(props.quote?.hasZohoInvoice || quoteCheck?.invoiced);
+  // Extend (?focus=expiry): whenever the fieldset is editable, bring Valid
+  // until into view (once) and focus it — whatever the Zoho state. The
+  // options load disables the fieldset right after mount and that drops
+  // focus, so it is re-applied on each re-enable until the user moves on.
+  useEffect(() => {
+    const input = expiryInputRef.current;
+    const active = typeof document === "undefined" ? null : document.activeElement;
+    const action = expiryFocusAction({
+      focusExpiry: Boolean(props.focusExpiry),
+      done: expiryFocusDone.current,
+      inputEnabled: Boolean(input && !input.matches(":disabled")),
+      activeIsInput: Boolean(input && active === input),
+      activeIsNeutral: !active || active === document.body || active === document.documentElement,
+    });
+    if (action === "stop") { expiryFocusDone.current = true; return; }
+    if (action !== "focus" || !input) return;
+    if (!expiryScrolled.current) { expiryScrolled.current = true; input.scrollIntoView({ block: "center" }); }
+    input.focus({ preventScroll: true });
+  }, [props.focusExpiry, checkingZoho, invoiced, processing, pending]);
   const unsynced = dirty || (previouslySent && props.quote?.status === "local_draft") || props.quote?.status === "sync_failed";
   const restorableZohoStatus = ["local_draft", "conflict", "sync_failed"].includes(props.quote?.status ?? "");
   const matchesZohoInRestorableStatus = Boolean(
@@ -368,7 +413,7 @@ export function QuotationWorkspace(props: Props) {
       {invoiced && props.quote?.hasPdf && <div className="mb-3 flex gap-2"><Button className="h-11" variant="outline" onClick={() => openPdf(false)}>Preview historical quotation</Button><Button className="h-11" variant="outline" onClick={() => openPdf(true)}>Download</Button></div>}
       <fieldset disabled={!props.canManage || pending || processing || invoiced || checkingZoho} className="space-y-4 border-t pt-5 disabled:opacity-70">
         <legend className="sr-only">Quotation details</legend>
-        <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium">Issue date<Input className="mt-1 h-11" type="date" value={issueDate} onChange={(e) => { setIssueDate(e.target.value); setDirty(true); }} /></label><label className="text-sm font-medium">Valid until{!props.canManage || invoiced ? <div className="mt-1 flex h-11 items-center rounded-md border border-slate-200 px-3 text-sm text-slate-600">{expiryDate || "No expiry"}</div> : <Input className="mt-1 h-11" type="date" value={expiryDate} onChange={(e) => { setExpiryDate(e.target.value); setDirty(true); }} />}</label></div>
+        <div className="grid gap-3 sm:grid-cols-2"><label className="text-sm font-medium">Issue date<Input className="mt-1 h-11" type="date" value={issueDate} onChange={(e) => { setIssueDate(e.target.value); setDirty(true); }} /></label><label className="text-sm font-medium">Valid until{!props.canManage || invoiced ? <div className="mt-1 flex h-11 items-center rounded-md border border-slate-200 px-3 text-sm text-slate-600">{expiryDate || "No expiry"}</div> : <Input ref={expiryInputRef} className="mt-1 h-11" type="date" value={expiryDate} onChange={(e) => { setExpiryDate(e.target.value); setDirty(true); }} onBlur={(e) => { if (!e.currentTarget.matches(":disabled")) expiryFocusDone.current = true; }} />}</label></div>
         <div className="space-y-3">
           {lines.map((line, index) => <div key={index} className="rounded-lg border border-slate-200 p-3">
             <div className="flex items-start gap-2"><label className="flex-1 text-xs font-medium text-slate-600">Catalogue item<select className="mt-1 h-11 w-full rounded-md border border-slate-300 bg-white px-3 text-sm" value={line.zohoItemId ?? ""} onChange={(e) => { const item = options?.items.find((row) => row.id === e.target.value); mutateLine(index, item ? { zohoItemId: item.id, name: item.name, description: catalogueItemDescription(props.productLine, line.description, item.description), rateCents: item.rateCents } : { zohoItemId: null }); clearRateDraft(index); }}><option value="">Custom line</option>{options?.items.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>{lines.length > 1 && <Button aria-label="Remove line" className="mt-6 h-11 w-11" variant="ghost" onClick={() => { setLines((v) => v.filter((_, i) => i !== index)); setRateDrafts((d) => shiftRateDrafts(d, index)); setDirty(true); }}><Trash2 /></Button>}</div>

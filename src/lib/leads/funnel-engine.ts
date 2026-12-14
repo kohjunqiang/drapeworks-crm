@@ -1,5 +1,5 @@
 import { addDays, type SgDate } from "./sg-date";
-import type { ActionRequired, BuyingReadiness, DueStatus, FunnelEngineInput, FunnelStage, LeadStatus, Recommendation } from "./funnel-types";
+import { UNDISMISSABLE_RECOMMENDATIONS, type ActionRequired, type BuyingReadiness, type DueStatus, type FunnelEngineInput, type FunnelStage, type LeadStatus, type Recommendation } from "./funnel-types";
 
 export const FUNNEL_POSITION: Record<FunnelStage, number> = { "Qualify Lead": 0, "Nurture Lead – Long Term": 1, "Activate Lead – Short Term": 2, "Book Appointment": 3, "Attend Appointment": 4, "Send Quotation": 5, "Collect Deposit": 6, "Decision Pending": 7, Won: 8, Lost: 8, "Not Qualified": 0 };
 export const STAGE_RANK: Record<FunnelStage, number> = { "Collect Deposit": 8, "Decision Pending": 7, "Send Quotation": 6, "Attend Appointment": 5, "Book Appointment": 4, "Activate Lead – Short Term": 3, "Qualify Lead": 2, "Nurture Lead – Long Term": 1, Won: 0, Lost: 0, "Not Qualified": 0 };
@@ -41,9 +41,17 @@ export function deriveRecommendations(lead: FunnelEngineInput, today: SgDate): R
   if (lead.last_outcome === "Appointment Booked" && FUNNEL_POSITION[lead.funnel_stage] < 4) out.push({ code: "appointment-booked", message: "Move this lead to Attend Appointment", suggestedStage: "Attend Appointment", clearsOutcome: false });
   if (lead.last_outcome === "Quotation Sent" && lead.funnel_stage === "Send Quotation") out.push({ code: "quotation-sent", message: "Move this lead to Collect Deposit", suggestedStage: "Collect Deposit", clearsOutcome: false });
   const valid = deriveQuoteValidUntil(lead.quotation_sent_at, lead.quote_valid_days);
-  if (lead.funnel_stage === "Collect Deposit" && valid && valid < today) out.push({ code: "quote-aged", message: "The initial quote window has passed", suggestedStage: "Decision Pending", clearsOutcome: true });
+  // Phase 18 D5: an expired sent quote raises "Quote expired — extend or mark
+  // declined" for the earliest expiry. It replaces quote-aged for the same
+  // quote, so the two never show together.
+  const expiring = lead.quote_expiring_job ?? null;
+  const expired = Boolean(lead.quote_expires_on && lead.quote_expires_on < today);
+  const sameQuote = expired && (!expiring || !lead.quotation_display_id || expiring.display_id === lead.quotation_display_id);
+  if (lead.funnel_stage === "Collect Deposit" && valid && valid < today && !sameQuote) out.push({ code: "quote-aged", message: "The initial quote window has passed", suggestedStage: "Decision Pending", clearsOutcome: true });
+  if (expired) out.push({ code: "quote-expired", message: expiring ? `Quote ${expiring.display_id} expired — extend or mark declined` : "Quote expired — extend or mark declined", suggestedStage: null, clearsOutcome: false, ...(expiring ? { job: { id: expiring.id, displayId: expiring.display_id } } : {}) });
   const days = deriveDaysToMoveIn(lead.move_in_date, today);
   if ((lead.funnel_stage === "Nurture Lead – Long Term" || lead.funnel_stage === "Activate Lead – Short Term") && days !== null && days <= 60) out.push({ code: "move-in-near", message: "Review readiness: move-in is within 60 days", suggestedStage: null, clearsOutcome: false });
-  return out.filter((r) => !((lead as FunnelEngineInput & { dismissed_recommendations?: string[] }).dismissed_recommendations ?? []).includes(r.code));
+  const dismissed = (lead as FunnelEngineInput & { dismissed_recommendations?: string[] }).dismissed_recommendations ?? [];
+  return out.filter((r) => UNDISMISSABLE_RECOMMENDATIONS.includes(r.code) || !dismissed.includes(r.code));
 }
 export function deriveLead(lead: FunnelEngineInput, today: SgDate, presales: string | null) { const actionRequired = deriveActionRequired(lead, today); return { leadStatus: deriveLeadStatus(lead.funnel_stage, lead.unanswered_followups), actionRequired, dueStatus: deriveDueStatus(actionRequired, lead.next_action_date, today), buyingReadiness: deriveBuyingReadiness(lead.funnel_stage), daysToMoveIn: deriveDaysToMoveIn(lead.move_in_date, today), quoteValidUntil: deriveQuoteValidUntil(lead.quotation_sent_at, lead.quote_valid_days), currentOwnerId: deriveCurrentOwner(lead, presales), recommendations: deriveRecommendations(lead, today) }; }

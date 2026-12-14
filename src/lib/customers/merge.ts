@@ -57,10 +57,6 @@ type CustomerForMerge = {
 
 type LockedCustomer = CustomerForMerge & { identity_suppressed: boolean };
 
-function zohoLabel(contact: string | null): string {
-  return contact ?? "(none)";
-}
-
 async function zohoContacts(
   trx: Trx,
   customerIds: string[],
@@ -187,7 +183,10 @@ export async function planMerge(trx: Trx, aId: string, bId: string): Promise<Mer
     const referenced = await financialContacts(trx, ids);
     const invalid = referenced.filter((contact) => contact !== survivorZoho);
     if (invalid.length > 0) {
-      refusal = `Cannot merge: ${survivor.name} is linked to Zoho contact ${zohoLabel(survivorZoho)}, but jobs reference Zoho contact ${invalid.join(", ")}. Every job must use the surviving customer's Zoho contact.`;
+      const survivorLink = survivorZoho
+        ? `is linked to Zoho contact ${survivorZoho}`
+        : "has no Zoho contact";
+      refusal = `Cannot merge: ${survivor.name} ${survivorLink}, but jobs reference Zoho contact ${invalid.join(", ")}. Every job must use the surviving customer's Zoho contact.`;
     }
   }
 

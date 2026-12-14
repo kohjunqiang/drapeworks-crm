@@ -63,7 +63,7 @@ export function CustomerMatchPanel({
           variant="outline"
           disabled={pending}
           onClick={(event) => onLink(match.customerId, event.currentTarget.form)}
-          className="mt-2 border-teal-300 bg-white text-teal-700 hover:bg-teal-100"
+          className="mt-2 min-h-11 border-teal-300 bg-white text-teal-700 hover:bg-teal-100"
         >
           {linkLabel}
         </Button>

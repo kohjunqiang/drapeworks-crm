@@ -6,13 +6,13 @@ import {
 } from "./event";
 
 const base = {
-  customerName: "Mindy",
-  customerMobile: "+6596253507",
-  development: "Tembusu Grand",
-  address: "12 Tanjong Katong Rd #08-11",
+  customerName: "Test Customer",
+  customerMobile: "+6580000000",
+  development: "Test Residences",
+  address: "1 Test Street #01-01",
   notes: "Day + night, 4 windows",
   quotationBreakdown: "Curtains: $2,400\nTracks: $360",
-  leadRef: "WA-6596253507",
+  leadRef: "WA-6580000000",
   leadId: "3f1c7e2a-0000-4000-8000-000000000001",
   scheduledAt: new Date("2026-08-25T02:30:00Z"), // 10:30 SGT
   durationMins: 90,
@@ -22,20 +22,20 @@ const base = {
 describe("buildConsultationEvent", () => {
   it("titles the event with customer and development", () => {
     expect(buildConsultationEvent(base).summary).toBe(
-      "[Appointment] Mindy (Tembusu Grand)",
+      "[Appointment] Test Customer (Test Residences)",
     );
   });
 
   it("omits the parenthetical when there is no development", () => {
     expect(
       buildConsultationEvent({ ...base, development: null }).summary,
-    ).toBe("[Appointment] Mindy");
+    ).toBe("[Appointment] Test Customer");
   });
 
   it("puts the mobile, lead ref, notes and a deep link in the description", () => {
     const description = buildConsultationEvent(base).description;
-    expect(description).toContain("Mobile: +6596253507");
-    expect(description).toContain("Lead: WA-6596253507");
+    expect(description).toContain("Mobile: +6580000000");
+    expect(description).toContain("Lead: WA-6580000000");
     expect(description).toContain("Day + night, 4 windows");
     expect(description).toContain("Quotation Breakdown:\nCurtains: $2,400\nTracks: $360");
     expect(description).toContain(
@@ -69,14 +69,14 @@ describe("buildConsultationEvent", () => {
     });
     expect(event.location).toBeUndefined();
     expect(event.description).not.toContain("Mobile:");
-    expect(event.description).toContain("Lead: WA-6596253507");
+    expect(event.description).toContain("Lead: WA-6580000000");
   });
 });
 
 describe("buildInstallationEventSummary", () => {
   it("uses the primary PO reference and the installation prefix", () => {
-    expect(buildInstallationEventSummary("10044", "Yeong Tay")).toBe(
-      "[Installation] 10044 — Yeong Tay",
+    expect(buildInstallationEventSummary("10044", "Test Customer")).toBe(
+      "[Installation] 10044 — Test Customer",
     );
   });
 });

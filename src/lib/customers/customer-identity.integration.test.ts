@@ -501,9 +501,31 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       const result = await mergeCustomers({ aId: zora.id, bId: bram.id });
       expect(result.ok).toBe(false);
       if (result.ok) throw new Error("expected refusal");
-      expect(result.error).toContain(`zc-alpha-${RUN}`);
-      expect(result.error).toContain(`zc-beta-${RUN}`);
+      expect(result.error).toBe(
+        `Cannot merge: Hesper Quill ${RUN} is linked to Zoho contact zc-alpha-${RUN}, but jobs reference Zoho contact zc-beta-${RUN}. Every job must use the surviving customer's Zoho contact.`,
+      );
       const merges = await db.selectFrom("customer_merges").select("id").where("merged_id", "in", [zora.id, bram.id]).execute();
+      expect(merges).toHaveLength(0);
+    });
+
+    it("refuses rule A-Z readably when the survivor has no Zoho contact", async () => {
+      const unlinked = await customer(`Merge Unlinked ${RUN}`);
+      const quoted = await customer(`Merge Quoted ${RUN}`);
+      // Neither side is Zoho-linked, so the side with the job survives.
+      const quotedOrder = await order(quoted.id, null, "deposit_received");
+      await sql`
+        insert into public.order_quotations(id,order_id,crm_quote_key,issue_date,quoted_total_cents,revision,created_by,updated_by,zoho_contact_id)
+        values (gen_random_uuid(),${quotedOrder}::uuid,${`IDT-QN-${RUN}`},now(),240000,1,${admin}::uuid,${admin}::uuid,${`zc-gamma-${RUN}`})
+      `.execute(db);
+      as(admin, "admin");
+      const result = await mergeCustomers({ aId: unlinked.id, bId: quoted.id });
+      expect(result.ok).toBe(false);
+      if (result.ok) throw new Error("expected refusal");
+      expect(result.error).toBe(
+        `Cannot merge: Merge Quoted ${RUN} has no Zoho contact, but jobs reference Zoho contact zc-gamma-${RUN}. Every job must use the surviving customer's Zoho contact.`,
+      );
+      expect(result.error).not.toContain("(none)");
+      const merges = await db.selectFrom("customer_merges").select("id").where("merged_id", "in", [unlinked.id, quoted.id]).execute();
       expect(merges).toHaveLength(0);
     });
   });

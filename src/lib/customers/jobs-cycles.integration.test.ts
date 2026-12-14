@@ -17,7 +17,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { sql } from "kysely";
+import { sql, type Kysely } from "kysely";
 import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -45,7 +45,7 @@ import { EntryRefusalError } from "@/lib/orders/entry-error";
 import { loadJobQuoteFacts, quoteDateFacts } from "@/lib/orders/quote-facts";
 import { mergeLeadsIntoCycles } from "./lead-merge";
 import { executeMerge, linkAllowed, planMerge } from "./merge";
-import { phase18bGuardStatements } from "../../../scripts/verify-phase18b-migrations";
+import { down as enforceDown, phase18bGuardStatements, up as enforceUp } from "../../../data/migrations/20261214111300_jobs_cycles_enforce";
 
 const url = process.env.JOBS_CYCLES_TEST_DATABASE_URL;
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -88,12 +88,14 @@ async function lead(customerId: string, label: string, values: {
   cycle?: number;
   outcome?: string | null;
   owner?: string;
+  /** Insert archived: with the enforce migration a customer has one live lead. */
+  archived?: boolean;
 } = {}) {
   const id = randomUUID();
   const stage = values.stage ?? "Qualify Lead";
   await sql`
-    insert into public.leads(id,lead_ref,contact_channel,name,mobile,lead_status,funnel_stage,closure_reason,customer_id,owner_id,assigned_consultant_id,first_initiated_at)
-    values (${id}::uuid,${`JCT-${RUN}-${seq++}`},'Other',${`Fixture ${label} ${RUN}`},null,'Active',${stage},${values.closure ?? null},${customerId}::uuid,${values.owner ?? consultant}::uuid,${values.owner ?? consultant}::uuid,now() - interval '30 days')
+    insert into public.leads(id,lead_ref,contact_channel,name,mobile,lead_status,funnel_stage,closure_reason,customer_id,owner_id,assigned_consultant_id,first_initiated_at,is_archived)
+    values (${id}::uuid,${`JCT-${RUN}-${seq++}`},'Other',${`Fixture ${label} ${RUN}`},null,'Active',${stage},${values.closure ?? null},${customerId}::uuid,${values.owner ?? consultant}::uuid,${values.owner ?? consultant}::uuid,now() - interval '30 days',${values.archived ?? false})
   `.execute(db);
   if ((values.cycle ?? 1) !== 1) {
     await sql`update public.leads set cycle=${values.cycle} where id=${id}::uuid`.execute(db);
@@ -206,6 +208,28 @@ async function dbNow(): Promise<Date> {
 
 const mergeInto = (survivorId: string, loserId: string) => db.transaction().execute((trx) =>
   mergeLeadsIntoCycles(trx, { survivorId, loserIds: [loserId], actorId: admin, source: "user" }));
+
+// The 18B enforce migration (20261214111300) forbids the states the repair
+// window had: two live leads per customer, lead-less jobs awaiting step 4.
+// Describes that model that window call this first: when the migration is
+// applied they run under its down(), and its up() is re-applied afterwards —
+// whose preflight then also proves they left no blocking rows behind.
+function preEnforceWindow() {
+  const migrationDb = () => db as unknown as Kysely<unknown>;
+  let lifted = false;
+  beforeAll(async () => {
+    const applied = await sql<{ applied: boolean }>`
+      select exists(select 1 from public.kysely_migration where name = '20261214111300_jobs_cycles_enforce') as applied
+    `.execute(db);
+    if (applied.rows[0]?.applied) {
+      await enforceDown(migrationDb());
+      lifted = true;
+    }
+  }, 60_000);
+  afterAll(async () => {
+    if (lifted) await enforceUp(migrationDb());
+  }, 60_000);
+}
 
 function repair(args: string[], reportDir: string): string {
   return execFileSync("npx", ["tsx", "scripts/phase18-repair.ts", ...args, "--db-url", url!, "--report-dir", reportDir], {
@@ -332,8 +356,9 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     it("restamps a normal lead move and accepts a same-cycle-number move", async () => {
       const c = await customer("Move Stamping");
       const first = await lead(c, "Move First");
-      const second = await lead(c, "Move Second", { cycle: 2 });
-      const alsoSecondCycle = await lead(c, "Move Same Number", { cycle: 2 });
+      // One live lead per customer: the move targets are archived leads.
+      const second = await lead(c, "Move Second", { cycle: 2, archived: true });
+      const alsoSecondCycle = await lead(c, "Move Same Number", { cycle: 2, archived: true });
       const job = await order(c, first);
       await sql`update public.orders set lead_id=${second}::uuid where id=${job.id}::uuid`.execute(db);
       let row = await sql<{ lead_cycle: number | null }>`select lead_cycle from public.orders where id=${job.id}::uuid`.execute(db);
@@ -342,10 +367,6 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
       await sql`update public.orders set lead_id=${alsoSecondCycle}::uuid where id=${job.id}::uuid`.execute(db);
       row = await sql<{ lead_cycle: number | null }>`select lead_cycle from public.orders where id=${job.id}::uuid`.execute(db);
       expect(row.rows[0]?.lead_cycle).toBe(2);
-
-      // Leave one live lead on the customer so step 3 does not treat this
-      // stamping fixture as a duplicate-lead repair case.
-      await sql`update public.leads set is_archived=true where id in (${first}::uuid,${second}::uuid)`.execute(db);
     });
   });
 
@@ -512,6 +533,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
   });
 
   describe("E-B1: merging enquiries never derives from a stale cycle (derive enabled)", () => {
+    preEnforceWindow();
     beforeEach(async () => expect(await deriveEnabled()).toBe(true));
 
     async function wonLoser(c: string, label: string) {
@@ -742,6 +764,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
   });
 
   describe("repair steps 3/4/5/7", () => {
+    preEnforceWindow();
     const reportDir = path.join(os.tmpdir(), `phase18b-repair-test-${RUN}`);
     const fixture: Record<string, string> = {};
 
@@ -1273,13 +1296,15 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     it("lead page earlier quote notes read lead_legacy_quotes for the lead and a lead merged into it", async () => {
       const c = await customer("Legacy Notes");
       const survivor = await lead(c, "Legacy Survivor");
-      const loser = await lead(c, "Legacy Loser", { stage: "Lost", closure: "Competitor" });
+      // A lead already merged into the survivor (archived, merged_into_lead_id
+      // set) — one live lead per customer under the enforce migration.
+      const loser = await lead(c, "Legacy Loser", { stage: "Lost", closure: "Competitor", archived: true });
       await sql`
         insert into public.lead_legacy_quotes(lead_id,latest_quote_cents,quotation_sent_at,quote_valid_days,latest_quote_note,quotation_breakdown)
         values (${survivor}::uuid,180000,now() - interval '40 days',14,'Synthetic own note','Synthetic breakdown'),
                (${loser}::uuid,90000,null,null,'Synthetic merged note',null)
       `.execute(db);
-      await mergeInto(survivor, loser);
+      await sql`update public.leads set merged_into_lead_id=${survivor}::uuid where id=${loser}::uuid`.execute(db);
       const loserRef = (await sql<{ lead_ref: string }>`select lead_ref from public.leads where id=${loser}::uuid`.execute(db)).rows[0].lead_ref;
 
       const notes = await loadEarlierQuoteNotes(db, survivor);

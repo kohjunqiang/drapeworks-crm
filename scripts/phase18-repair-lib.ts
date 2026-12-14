@@ -5,7 +5,7 @@
 import os from "node:os";
 import path from "node:path";
 
-export type RepairStep = 1 | 2 | 3 | 4 | 5 | 7;
+export type RepairStep = 1 | 2 | 3 | 4 | 5 | 6 | 7;
 export type RepairMode = "dry" | "rehearse" | "execute";
 
 const VALUE_FLAGS = ["--step", "--db-url", "--report-dir"] as const;
@@ -39,7 +39,7 @@ export function parseRepairArgs(argv: readonly string[], env: { DATABASE_URL?: s
     }
   }
   const stepRaw = values.get("--step");
-  if (!["1", "2", "3", "4", "5", "7"].includes(stepRaw ?? "")) throw new Error("Pass --step 1, 2, 3, 4, 5 or 7");
+  if (!["1", "2", "3", "4", "5", "6", "7"].includes(stepRaw ?? "")) throw new Error("Pass --step 1, 2, 3, 4, 5, 6 or 7");
   const execute = switches.has("--execute");
   const rehearse = switches.has("--rehearse");
   if (execute && rehearse) throw new Error("Choose either --execute or --rehearse, not both");

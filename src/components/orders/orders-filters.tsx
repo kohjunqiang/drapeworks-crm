@@ -18,7 +18,9 @@ type Props = {
     sort?: string;
     dir?: string;
     zohoAttention?: boolean;
+    outstanding?: boolean;
   };
+  outstandingCount?: number;
   consultants: Consultant[];
   /** Phase 18 /orders tab: kept in every filter link. */
   tab?: string;
@@ -41,6 +43,7 @@ function buildHref(
     sort?: string;
     dir?: string;
     zohoAttention?: boolean;
+    outstanding?: boolean;
     tab?: string;
   },
 ): string {
@@ -53,11 +56,12 @@ function buildHref(
   if (next.sort) params.set("sort", next.sort);
   if (next.dir) params.set("dir", next.dir);
   if (next.zohoAttention) params.set("zohoAttention", "1");
+  if (next.outstanding) params.set("outstanding", "1");
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;
 }
 
-export function OrdersFilters({ defaults, consultants, tab, statusOptions = STATUS_FLOW, defaultStatusLabel = "Current orders" }: Props) {
+export function OrdersFilters({ defaults, outstandingCount, consultants, tab, statusOptions = STATUS_FLOW, defaultStatusLabel = "Current orders" }: Props) {
   const router = useRouter();
   const pathname = usePathname();
   const [pending, startTransition] = useTransition();
@@ -128,11 +132,33 @@ export function OrdersFilters({ defaults, consultants, tab, statusOptions = STAT
           sort: defaults.sort,
           dir: defaults.dir,
           zohoAttention: defaults.zohoAttention,
+          outstanding: defaults.outstanding,
           tab,
         }), { scroll: false });
       });
     }, 300);
   }
+
+  function toggleOutstanding() {
+    if (debounce.current) clearTimeout(debounce.current);
+    setDebouncing(false);
+    startTransition(() => {
+      router.push(buildHref(pathname, {
+        q,
+        status,
+        consultant,
+        product,
+        sort: defaults.sort,
+        dir: defaults.dir,
+        zohoAttention: defaults.zohoAttention,
+        outstanding: !defaults.outstanding,
+        tab,
+      }), { scroll: false });
+    });
+  }
+
+  const outstandingActive = Boolean(defaults.outstanding);
+  const showOutstandingToggle = tab === "orders" && typeof outstandingCount === "number";
 
   return (
     <>
@@ -149,7 +175,17 @@ export function OrdersFilters({ defaults, consultants, tab, statusOptions = STAT
         className={`flex-1 ${INPUT_CLS}`}
       />
       <div className="grid grid-cols-1 sm:flex gap-2 sm:gap-3">
-        {statusOptions.length > 0 && (
+        {showOutstandingToggle && (
+          <button
+            type="button"
+            aria-pressed={outstandingActive}
+            onClick={toggleOutstanding}
+            className={`inline-flex min-h-11 items-center justify-center rounded border px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${outstandingActive ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}
+          >
+            Outstanding ({outstandingCount})
+          </button>
+        )}
+        {!outstandingActive && statusOptions.length > 0 && (
           <AppSelect
             value={status}
             onChange={(value) => {

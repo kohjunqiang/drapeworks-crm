@@ -153,3 +153,20 @@ export function guardErrorMessage(error: unknown, target: string): string | null
   if (target === "Won") return `This lead follows quote ${id}. It becomes Won when an admin records the deposit.`;
   return `This lead follows quote or order ${id}, so its stage can't move there by hand.`;
 }
+
+const LIVE_LEAD_WRITE_ERROR = "This customer already has an open lead. Reload the page and open it instead.";
+
+function isLiveLeadUniqueViolation(error: unknown): boolean {
+  const candidate = error as { code?: unknown; constraint?: unknown; message?: unknown } | null;
+  const message = typeof candidate?.message === "string" ? candidate.message : "";
+  return candidate?.code === "23505" && (
+    candidate.constraint === "leads_one_live_per_customer_idx"
+    || message.includes("leads_one_live_per_customer_idx")
+  );
+}
+
+export function liveLeadWriteError(error: unknown, target = ""): string | null {
+  const guardMessage = guardErrorMessage(error, target);
+  if (guardMessage) return guardMessage;
+  return isLiveLeadUniqueViolation(error) ? LIVE_LEAD_WRITE_ERROR : null;
+}

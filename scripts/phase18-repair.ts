@@ -1,4 +1,4 @@
-// Phase 18 data repair (18A steps 1-2, 18B steps 3/4/5/7). Operator tool, never imported by the app.
+// Phase 18 data repair (18A steps 1-2, 18B steps 3/4/5/7, 18C step 6). Operator tool, never imported by the app.
 //
 //   npm run phase18:repair -- --step 1                 # dry run: read-only, writes the report
 //   npm run phase18:repair -- --step 1 --rehearse      # applies the report in ONE transaction, always rolls back
@@ -30,6 +30,12 @@
 // Telegram not tried), else by Telegram chat, else a new customer from the
 // lead (which then holds the identity). Only non-trivial rows are listed.
 //
+// Step 6 (18C payments; no Zoho calls): copy each deposited order's deposit
+// into order_payments (Zoho ledger payment -> zoho, else crm_recorded), the old
+// completion checkbox's balance as legacy_checkbox, and list completed orders
+// with no balance confirmation as leave-outstanding / settle decisions. See
+// scripts/phase18-repair-step6.ts.
+//
 // Every run is idempotent: after execute, the dry run reports 0 changes.
 // Execute reads the decision cells back: a listed row that is missing from the
 // report, whose fingerprint changed since the dry run, or whose cell is not a
@@ -55,6 +61,7 @@ import { toSgDate } from "../src/lib/leads/sg-date";
 import { loadJobQuoteFacts } from "../src/lib/orders/quote-facts";
 import { UserFacingError } from "../src/lib/user-facing-error";
 import { parseRepairArgs, step4Default, type RepairStep as Step, type Step4Choice } from "./phase18-repair-lib";
+import { planStep6, postChecks18C, runStep6 } from "./phase18-repair-step6";
 
 type Trx = Transaction<DB>;
 
@@ -2000,6 +2007,12 @@ async function confirm(summary: string) {
 
 async function lockTables(trx: Trx, step: Step) {
   await sql`set local lock_timeout = '15s'`.execute(trx);
+  if (step === 6) {
+    // 18C: payments before orders, in one statement; the ledger is read only.
+    await sql`lock table public.order_payments, public.orders, public.order_status_events in share row exclusive mode`.execute(trx);
+    await sql`lock table public.order_invoice_ledger in share mode`.execute(trx);
+    return;
+  }
   // Orders before leads, as the app does; writers wait for the repair.
   await sql`lock table public.orders, public.appointments, public.leads, public.customers in share row exclusive mode`.execute(trx);
   await sql`lock table public.customer_zoho_links, public.order_quotations, public.order_invoice_ledger in share mode`.execute(trx);
@@ -2115,6 +2128,19 @@ async function run(db: Kysely<DB>, args: ReturnType<typeof parseArgs>) {
         const note = await writeGoLiveNote(args.reportDir, 5, plan.golive);
         for (const line of plan.outOfBand) console.log(`Outside its band (not a closed lead with a live quote): ${line}`);
         console.log(`Dry run: ${plan.rows.length} rows (${plan.rows.filter((row) => row.kind === "closed-live-quote").length} closed leads with a live quote, ${plan.outOfBand.length} other leads outside their band). Report: ${file}. Go-live note: ${note}`);
+      } else if (args.step === 6) {
+        const plan = await planStep6(trx);
+        const file = await writeReport(args.reportDir, 6, [
+          ...plan.header,
+          `Generated ${new Date().toISOString()} against ${args.local ? "the LOCAL cluster" : "PRODUCTION"}`,
+        ], plan.rows.map((row) => ({
+          rowId: row.rowId,
+          decision: `auto:${row.recommendation}`,
+          fingerprint: row.fingerprint,
+          description: row.description,
+        })), plan.info, "leave-outstanding / settle");
+        for (const line of plan.header) console.log(line);
+        console.log(`Dry run: ${plan.changes} planned changes (${plan.inserts.length} payment rows by rule), ${plan.rows.length} decision rows, ${plan.info.length} information rows. Report: ${file}`);
       } else {
         const plan = await planStep7(trx);
         const file = await writeReport(args.reportDir, 7, [
@@ -2170,18 +2196,24 @@ async function run(db: Kysely<DB>, args: ReturnType<typeof parseArgs>) {
       outcome = await runStep4(trx, actor.id, report);
     } else if (args.step === 5) {
       outcome = await runStep5(trx, actor.id, report);
+    } else if (args.step === 6) {
+      outcome = await runStep6(trx, actor.id, (id, fingerprint, defaultChoice, allowed) =>
+        readDecision(report, id, fingerprint, defaultChoice, allowed));
     } else {
       outcome = await runStep7(trx);
     }
     await clearRepairContext(trx);
     await sql`set constraints all immediate`.execute(trx);
-    const checks = args.step >= 3 ? await postChecks18B(trx) : await postChecks(trx);
+    const checks = args.step === 6 ? await postChecks18C(trx) : args.step >= 3 ? await postChecks18B(trx) : await postChecks(trx);
     console.log(`${args.mode === "rehearse" ? "Rehearsal" : "Execute"} outcome:`, JSON.stringify(outcome, null, 2));
     const clean = printPostChecks(checks, args.step);
     // Step 2 must leave every invariant clean (the enforce step relies on
     // it): otherwise roll back and fail, never commit a half-repaired state.
     if (args.step === 2 && !clean) {
       throw new Error("Step 2 post-checks are not clean; rolled back (nothing was written). Fix the listed rows and re-run.");
+    }
+    if (args.step === 6 && !clean) {
+      throw new Error("Step 6 post-checks are not clean; rolled back (nothing was written). Fix the listed orders and re-run.");
     }
     if (args.mode === "execute") {
       await sql`commit`.execute(db);

@@ -1,7 +1,7 @@
 import Link from "next/link";
 
 import type { FulfilmentStatus, LeadContactChannel } from "@/lib/db/schema";
-import { formatSGD } from "@/lib/money";
+import { formatSGD, formatSgd } from "@/lib/money";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
 import {
   type ShipmentCategory,
@@ -17,6 +17,10 @@ import {
   SelectPageCheckbox,
 } from "./order-select-controls";
 
+export function orderHref(order: Pick<OrderRow, "id" | "outstandingCents">): string {
+  return `/orders/${order.id}${order.outstandingCents !== undefined ? "#order-money" : ""}`;
+}
+
 export type OrderRow = {
   id: string;
   display_id: string;
@@ -28,6 +32,8 @@ export type OrderRow = {
   installation_date: Date | string | null;
   current_status: FulfilmentStatus;
   price_quoted_cents: number;
+  outstandingCents?: number;
+  paymentUnconfirmed?: boolean;
   consultant_name: string | null;
   product_line: "curtain" | "mesh";
   shipments: Array<{
@@ -70,6 +76,7 @@ type Props = {
   sort?: "identifier" | "status";
   direction?: "asc" | "desc";
   sortHrefs?: { identifier: string; status: string };
+  emptyMessage?: string;
 };
 
 export function formatValidUntil(o: Pick<OrderRow, "validUntil">): string {
@@ -151,6 +158,7 @@ export function OrdersTable({
   sort,
   direction = "asc",
   sortHrefs = { identifier: "/orders?sort=identifier&dir=asc", status: "/orders?sort=status&dir=asc" },
+  emptyMessage,
 }: Props) {
   const fulfilment = variant === "orders";
   const quotes = variant === "quotes";
@@ -208,14 +216,14 @@ export function OrdersTable({
               )}
               <td className="px-4 py-3 font-mono text-xs text-slate-500">
                 <Link
-                  href={`/orders/${o.id}`}
+                  href={orderHref(o)}
                   className="block hover:text-teal-700"
                 >
                   {primaryOrderIdentifier(o.order_reference, o.display_id)}
                 </Link>
               </td>
               <td className="px-4 py-3 font-medium text-slate-900">
-                <Link href={`/orders/${o.id}`} className="flex items-center gap-1.5">
+                <Link href={orderHref(o)} className="flex items-center gap-1.5">
                   <span>{o.customer_name}</span>
                   <ContactChannelIcon channel={o.contact_channel} />
                 </Link>
@@ -266,7 +274,7 @@ export function OrdersTable({
                 </td>
               )}
               <td className="px-4 py-3 text-right font-medium">
-                <span className="inline-flex items-center gap-1.5">
+                <div className="flex items-center justify-end gap-1.5">
                   {o.isStale && (
                     <span
                       title="Pricing changed since quoted — open to re-quote"
@@ -276,7 +284,17 @@ export function OrdersTable({
                     </span>
                   )}
                   {formatSGD(o.price_quoted_cents)}
-                </span>
+                </div>
+                {!o.paymentUnconfirmed && o.outstandingCents !== undefined && o.outstandingCents > 0 && (
+                  <div className="mt-0.5 text-xs font-normal text-red-700">
+                    {formatSgd(o.outstandingCents)} outstanding
+                  </div>
+                )}
+                {o.paymentUnconfirmed && (
+                  <div className="mt-0.5 text-xs font-normal text-amber-700">
+                    Payment unconfirmed
+                  </div>
+                )}
               </td>
               <td className="px-4 py-3 text-slate-600">
                 {o.consultant_name ?? "—"}
@@ -308,7 +326,7 @@ export function OrdersTable({
       </table>
       {orders.length === 0 && (
         <div className="text-center py-12 text-sm text-slate-500">
-          No {variant === "quotes" ? "quotes" : variant === "declined" ? "declined quotes" : "orders"} match your filters.
+          {emptyMessage ?? `No ${variant === "quotes" ? "quotes" : variant === "declined" ? "declined quotes" : "orders"} match your filters.`}
         </div>
       )}
     </div>

@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 
 import { revalidatePath } from "next/cache";
 import { sql, type Kysely, type Transaction } from "kysely";
+import { z } from "zod";
 
 import { requireRole } from "@/lib/auth/require-role";
 import {
@@ -51,6 +52,8 @@ import { toCalcAddons } from "@/lib/orders/window-addons";
 import { isLocked } from "@/lib/status-flow";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
 import { assertOrderIdVisible, DECLINED_QUOTE_MESSAGE } from "@/lib/orders/visibility";
+import { amendOrderPaymentRefusal } from "@/lib/payments/amend-error";
+import { liveLeadWriteError } from "@/lib/leads/job-band";
 import { adminClient } from "@/lib/supabase/admin";
 import {
   cloneTemplateRoomPhotos,
@@ -533,6 +536,8 @@ export async function createOrder(input: unknown, returnRoomIds = false): Promis
     await sweepWindowPhotoStorage(copiedWindowPhotoPaths, "createOrder template rollback");
     const refusal = identityRefusal(error);
     if (refusal) return refusal;
+    const liveLead = liveLeadWriteError(error);
+    if (liveLead) return { refused: true, error: liveLead, collision: null };
     if (isSubmissionKeyConflict(error)) {
       const first = await findSubmittedJob(db, parsed.submission_key);
       if (first) {
@@ -1038,43 +1043,59 @@ export async function acknowledgeQuoteDrift(orderId: string): Promise<void> {
   revalidatePath("/orders");
 }
 
-export async function amendOrderPayment(input: {
-  orderId: string;
-  quotedCents: number;
-  depositCents: number;
-}): Promise<void> {
+const amendOrderPaymentSchema = z.object({
+  orderId: z.string().uuid(),
+  quotedCents: z.number().int().min(0).max(100_000_000),
+  depositCents: z.number().int().min(0).max(100_000_000),
+}).refine((value) => value.depositCents <= value.quotedCents, {
+  message: "Deposit paid cannot be more than the quoted amount",
+  path: ["depositCents"],
+});
+
+type AmendOrderPaymentResult = { ok: true } | { ok: false; error: string };
+
+export async function amendOrderPayment(input: unknown): Promise<AmendOrderPaymentResult> {
   const session = await requireRole(["admin"]);
-  const orderId = typeof input?.orderId === "string" ? input.orderId : "";
-  const quotedCents = Number(input?.quotedCents);
-  const depositCents = Number(input?.depositCents);
-
-  if (!orderId) throw new Error("Invalid order id");
-  for (const [label, cents] of [
-    ["Quoted amount", quotedCents],
-    ["Deposit paid", depositCents],
-  ] as const) {
-    if (!Number.isInteger(cents) || cents < 0 || cents > 100_000_000) {
-      throw new Error(`${label} must be a valid amount`);
+  const parsed = amendOrderPaymentSchema.safeParse(input);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    if (issue?.message === "Deposit paid cannot be more than the quoted amount") {
+      return { ok: false, error: issue.message };
     }
+    const field = issue?.path[0];
+    return {
+      ok: false,
+      error: field === "orderId"
+        ? "Invalid order id"
+        : field === "quotedCents"
+          ? "Quoted amount must be a valid amount"
+          : "Deposit paid must be a valid amount",
+    };
   }
-  if (depositCents > quotedCents) {
-    throw new Error("Deposit paid cannot be more than the quoted amount");
-  }
+  const { orderId, quotedCents, depositCents } = parsed.data;
 
-  // The app deliberately supports a local-auth bypass, so there may be no
-  // browser JWT. Invoke through the trusted server database connection; the
-  // function independently verifies the supplied actor is an active admin.
-  await sql`
-    select public.amend_order_payment(
-      ${orderId}::uuid,
-      ${quotedCents}::integer,
-      ${depositCents}::integer,
-      ${session.user.id}::uuid
-    )
-  `.execute(db);
+  try {
+    // The app deliberately supports a local-auth bypass, so there may be no
+    // browser JWT. Invoke through the trusted server database connection; the
+    // function independently verifies the supplied actor is an active admin.
+    await sql`
+      select public.amend_order_payment(
+        ${orderId}::uuid,
+        ${quotedCents}::integer,
+        ${depositCents}::integer,
+        ${session.user.id}::uuid
+      )
+    `.execute(db);
+  } catch (error) {
+    const refusal = amendOrderPaymentRefusal(error);
+    if (refusal) return { ok: false, error: refusal };
+    console.error(error);
+    return { ok: false, error: "Could not update payment. Refresh and try again." };
+  }
 
   revalidatePath(`/orders/${orderId}`);
   revalidatePath("/orders");
+  return { ok: true };
 }
 
 // Checks every authoritative financial surface for an order: quotation rows
@@ -1483,6 +1504,8 @@ export async function createOrderDraft(input: unknown, returnRoomIds = false): P
     await sweepWindowPhotoStorage(copiedWindowPhotoPaths, "createOrderDraft template rollback");
     const refusal = identityRefusal(error);
     if (refusal) return refusal;
+    const liveLead = liveLeadWriteError(error);
+    if (liveLead) return { refused: true, error: liveLead, collision: null };
     if (isSubmissionKeyConflict(error)) {
       const first = await findSubmittedJob(db, parsed.submission_key);
       if (first) {

@@ -17,6 +17,7 @@ import { QuotationWorkspace } from "@/components/orders/quotation-workspace";
 import { RoomOrderControls } from "@/components/orders/room-order-controls";
 import { RoomSummaryCard } from "@/components/orders/room-summary-card";
 import { MeshRoomSummaryCard } from "@/components/orders/mesh-room-summary-card";
+import { MoneyBlock } from "@/components/orders/money-block";
 import { StatusBadge } from "@/components/orders/status-badge";
 import { StatusTimeline } from "@/components/orders/status-timeline";
 import { DeclineQuoteDialog } from "@/components/orders/decline-quote-dialog";
@@ -50,6 +51,8 @@ import { primaryOrderIdentifier } from "@/lib/orders/reference";
 import { buildMeshAreaBreakdown } from "@/lib/orders/mesh-area-breakdown";
 import { buildMeshQuotationDescription } from "@/lib/orders/mesh-quotation-description";
 import { computeOrderQuote } from "@/lib/pricing/order-quote";
+import { loadIsLegacyOrder } from "@/lib/payments/legacy";
+import { liveDepositRow, loadOrderMoney } from "@/lib/payments/money";
 import { isZohoBooksConfigured } from "@/lib/zoho/books";
 import type { QuotationLineInput } from "@/lib/validation/quotation";
 import { buildFabricSelectionNotes } from "@/lib/quotations/fabric-notes";
@@ -128,6 +131,9 @@ export default async function OrderDetailPage({
   if (!orderVisibleTo(session, order)) notFound();
   const declined = order.declined_at !== null;
   const isAdmin = session.profile.role === "admin";
+  const legacyOrder = await loadIsLegacyOrder(db, order.id);
+  const orderMoney = !legacyOrder || isAdmin ? await loadOrderMoney(db, order.id) : null;
+  const depositIsZohoLinked = liveDepositRow(orderMoney?.payments ?? [])?.source === "zoho";
   const ownsJob = session.profile.role === "consultant" && order.consultant_id === session.user.id;
   const canDecline = !order.is_draft && order.stage === "quote" && (isAdmin || ownsJob);
   const declinedDetails = declined
@@ -366,6 +372,14 @@ export default async function OrderDetailPage({
               ? `PO ${order.order_reference}`
               : `Order ${order.display_id}`}
           </div>
+          {!legacyOrder && orderMoney ? (
+            <a
+              href="#order-money"
+              className="mt-2 inline-flex min-h-11 items-center text-sm font-medium text-teal-700 hover:text-teal-800 lg:hidden"
+            >
+              Price &amp; payments
+            </a>
+          ) : null}
           {locked && (
             <div
               title={order.current_status === "po_ready"
@@ -487,6 +501,18 @@ export default async function OrderDetailPage({
                   manifestRecoveryHref={`/orders/${order.id}/manufacture`}
                   invoiceTotalCents={order.price_quoted_cents}
                   depositCents={order.deposit_cents}
+                  legacy={legacyOrder}
+                  completionMoney={!legacyOrder && orderMoney ? {
+                    totalLabel: orderMoney.invoicedCents === null ? "Order price" : "Invoice total",
+                    totalCents: orderMoney.invoicedCents ?? orderMoney.quotedCents,
+                    paidCents: orderMoney.paidCents,
+                    outstandingCents: orderMoney.outstandingCents,
+                    inFlight: orderMoney.inFlight,
+                    settled: orderMoney.payments.some(
+                      (payment) => payment.source === "admin_settlement" && payment.voided_at === null && payment.state === "linked",
+                    ),
+                    isAdmin,
+                  } : undefined}
                 />
               )}
               {canDecline && (
@@ -759,41 +785,64 @@ export default async function OrderDetailPage({
             </dl>
           </section>
 
-          <section className="bg-white rounded-lg border border-slate-200 p-5">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">
-                Customer price &amp; payment
-              </h3>
-              {session.profile.role === "admin" && (
+          {legacyOrder || !orderMoney ? (
+            <section className="bg-white rounded-lg border border-slate-200 p-5">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Customer price &amp; payment
+                </h3>
+                {session.profile.role === "admin" && (
+                  <EditPaymentDialog
+                    orderId={order.id}
+                    defaultQuotedCents={
+                      quote?.groupbuySgdCents ?? order.price_quoted_cents
+                    }
+                    defaultDepositCents={order.deposit_cents}
+                    depositIsZohoLinked={depositIsZohoLinked}
+                  />
+                )}
+              </div>
+              <dl className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <dt className="text-slate-500">Agreed customer price</dt>
+                  <dd className="font-medium text-slate-900">
+                    {formatSGD(order.price_quoted_cents)}
+                  </dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-slate-500">Deposit paid</dt>
+                  <dd className="font-medium text-emerald-700">
+                    {formatSGD(order.deposit_cents)}
+                  </dd>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-slate-100">
+                  <dt className="text-slate-500">Balance due</dt>
+                  <dd className="font-semibold text-teal-700">
+                    {formatSGD(order.balance_cents)}
+                  </dd>
+                </div>
+              </dl>
+            </section>
+          ) : (
+            <MoneyBlock
+              money={orderMoney}
+              status={order.current_status}
+              stage={order.stage}
+              depositCents={order.deposit_cents}
+              isAdmin={isAdmin}
+              headerAction={isAdmin ? (
                 <EditPaymentDialog
                   orderId={order.id}
                   defaultQuotedCents={
                     quote?.groupbuySgdCents ?? order.price_quoted_cents
                   }
+                  defaultDepositCents={order.deposit_cents}
+                  depositIsZohoLinked={depositIsZohoLinked}
+                  triggerClassName="inline-flex min-h-11 min-w-11 items-center justify-end sm:min-h-0 sm:min-w-0"
                 />
-              )}
-            </div>
-            <dl className="space-y-2 text-sm">
-              <div className="flex justify-between">
-                <dt className="text-slate-500">Agreed customer price</dt>
-                <dd className="font-medium text-slate-900">
-                  {formatSGD(order.price_quoted_cents)}
-                </dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-500">Deposit paid</dt>
-                <dd className="font-medium text-emerald-700">
-                  {formatSGD(order.deposit_cents)}
-                </dd>
-              </div>
-              <div className="flex justify-between pt-2 border-t border-slate-100">
-                <dt className="text-slate-500">Balance due</dt>
-                <dd className="font-semibold text-teal-700">
-                  {formatSGD(order.balance_cents)}
-                </dd>
-              </div>
-            </dl>
-          </section>
+              ) : undefined}
+            />
+          )}
 
           {!invoiceStage && quote && (<>
             <div className="mb-2 text-sm font-medium text-slate-600">Manufacturing / historical quotation calculation{!order.is_draft && currentQuotation?.zoho_estimate_id ? " — current invoice status is checked in the quotation workspace" : ""}</div>

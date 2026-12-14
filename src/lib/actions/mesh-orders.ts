@@ -48,6 +48,7 @@ import {
 } from "@/lib/validation/mesh";
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { syncAppointment } from "@/lib/calendar/sync";
+import { liveLeadWriteError } from "@/lib/leads/job-band";
 
 // Mesh consultations. Parallel to actions/orders.ts rather than branching
 // inside it: the line-item half shares nothing with curtains, while the order
@@ -295,6 +296,8 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
     await sweepPhotoStorage(copiedPhotoPaths, "createMeshOrder template rollback");
     const refusal = identityRefusal(error);
     if (refusal) return refusal;
+    const liveLead = liveLeadWriteError(error);
+    if (liveLead) return { refused: true, error: liveLead, collision: null };
     if (isSubmissionKeyConflict(error)) {
       const first = await findSubmittedJob(db, parsed.submission_key);
       if (first) {
@@ -718,6 +721,8 @@ export async function createMeshOrderDraft(input: unknown, returnRoomIds = false
     await sweepPhotoStorage(copiedPhotoPaths, "createMeshOrderDraft template rollback");
     const refusal = identityRefusal(error);
     if (refusal) return refusal;
+    const liveLead = liveLeadWriteError(error);
+    if (liveLead) return { refused: true, error: liveLead, collision: null };
     if (isSubmissionKeyConflict(error)) {
       const first = await findSubmittedJob(db, parsed.submission_key);
       if (first) {

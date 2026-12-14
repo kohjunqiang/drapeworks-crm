@@ -142,6 +142,10 @@ async function claim(c:Context,kind:"invoice"|"payment"|"update",invoiceNumber:s
     // claim (re-read under the order row lock assertCurrent already holds).
     if(await jobDeclinedUnderLock(trx,c.order.id)) throw new UserFacingError(DECLINED_QUOTE_MESSAGE);
     await ensureLedger(trx,c);
+    if(kind==="payment") {
+      const inFlight=await sql<{exists:boolean}>`select exists(select 1 from public.order_payments where order_id=${c.order.id}::uuid and state in ('pending','uncertain') and voided_at is null) as exists`.execute(trx);
+      if(inFlight.rows[0]?.exists) throw new UserFacingError("A balance payment for this order is still being recorded. Finish it before recording the deposit.");
+    }
     if(c.ledger?.claim_token || (kind==="invoice"&&c.ledger?.invoice_state!==undefined&&c.ledger.invoice_state!=="idle") || (kind==="payment"&&c.ledger?.payment_state!==undefined&&c.ledger.payment_state!=="idle")) throw new UserFacingError("An earlier operation must be reconciled first. No new financial record was created.");
     if(kind==="invoice") await sql`update public.order_invoice_ledger set invoice_number=${invoiceNumber} where order_id=${c.order.id}::uuid`.execute(trx);
     await sql`update public.order_invoice_ledger set claim_token=${token}::uuid,claim_kind=${kind==='invoice'?'create':kind},${kind==="payment"?sql`payment_state='pending'`:sql`invoice_state='pending'`},revision=revision+1,updated_at=now() where order_id=${c.order.id}::uuid`.execute(trx);
@@ -160,6 +164,16 @@ async function releaseUnsentClaim(c:Context,token:string,kind:"invoice"|"payment
   await sql`update public.order_invoice_ledger set claim_token=null,claim_kind=null,${kind==="payment"?sql`payment_state=${c.ledger?.payment_state??"idle"}`:sql`invoice_state=${c.ledger?.invoice_state??"idle"}`},revision=revision+1,updated_at=now() where order_id=${c.order.id}::uuid and claim_token=${token}::uuid`.execute(db);
 }
 const paymentInput=(c:Context)=>({customerId:c.customerId!,invoiceId:c.invoice!.invoice_id,invoiceNumber:c.invoice!.invoice_number??null,amountCents:c.order.deposit_cents,referenceNumber:`CRM-${c.order.display_id}-DEPOSIT`,accountId:getZohoDepositPaymentConfig().accountId,storedPaymentId:c.ledger?.payment_id});
+async function paymentInputWithKnown(c:Context) {
+  const rows=await sql<{kind:string;zoho_payment_id:string|null;reference:string|null}>`select kind,zoho_payment_id,reference from public.order_payments where order_id=${c.order.id}::uuid`.execute(db);
+  return {
+    ...paymentInput(c),
+    known:{
+      ids:rows.rows.filter(row=>row.kind!=="deposit"&&row.zoho_payment_id).map(row=>row.zoho_payment_id!),
+      references:rows.rows.map(row=>row.reference).filter((reference):reference is string=>Boolean(reference&&reference.includes("-BAL-"))),
+    },
+  };
+}
 function itemEditorIssue(document:CommercialInvoice|null) {
   return document&&(commercialWriteIssues(document).length||document.lines.some(line=>!line.discountInput.endsWith("%")&&Number(line.discountInput)!==0))?"This invoice includes tax, shipping, adjustments or flat discounts. These amounts are preserved; use the reviewed Zoho source rather than the simple item editor.":null;
 }
@@ -286,7 +300,7 @@ export async function confirmOrderInvoiceDeposit(input:{orderId:string;fingerpri
   const session=await requireRole(["admin","ops"]);await assertDepositAllowed(db,session,input.orderId);
   const c=await invoiceContext(input.orderId);editable(c);
   if(c.mutationFingerprint!==input.fingerprint||!c.invoice||!c.customerId||!c.equal||!c.crm||c.order.deposit_cents<=0||c.order.deposit_cents>c.order.price_quoted_cents) throw new UserFacingError("Refresh and resolve current invoice details before confirming the deposit.");
-  let payment=await verifyExistingDepositPayment(paymentInput(c));
+  let payment=await verifyExistingDepositPayment(await paymentInputWithKnown(c));
   let token:string|null=null;
   if(input.paymentId && payment?.payment_id!==input.paymentId) throw new UserFacingError("The previously verified deposit is no longer available. No new payment was created.");
   if(!payment) {
@@ -294,21 +308,21 @@ export async function confirmOrderInvoiceDeposit(input:{orderId:string;fingerpri
     if(c.ledger?.legacy_unresolved||["pending","uncertain"].includes(c.ledger?.invoice_state??"")||["pending","uncertain"].includes(c.ledger?.payment_state??"")) throw new UserFacingError("An uncertain financial operation must be reconciled. No new payment will be created.");
     token=await claim(c,"payment");let attempted=false;
     try {
-      payment=await verifyExistingDepositPayment(paymentInput(c));
+      payment=await verifyExistingDepositPayment(await paymentInputWithKnown(c));
       if(!payment) {
         const fresh=await getZohoInvoice(c.invoice.invoice_id);validInvoice(fresh,c.invoice.invoice_id,c.customerId);
         if(invoiceUpdateIssues(fresh).length||!commercialEqual(c.crm,normalizeCommercialInvoice(fresh))) throw new UserFacingError("Invoice items or payment activity changed. No new payment was sent.");
         await verifyClaim(c,token);
         await assertReceipt?.();
         attempted=true;const created=await createZohoCustomerPayment({customerId:c.customerId,invoiceId:c.invoice.invoice_id,amountCents:c.order.deposit_cents,date:todayInSingapore(),referenceNumber:paymentInput(c).referenceNumber,...getZohoDepositPaymentConfig()});
-        payment=await verifyExistingDepositPayment({...paymentInput(c),storedPaymentId:created.payment_id});
+        payment=await verifyExistingDepositPayment({...await paymentInputWithKnown(c),storedPaymentId:created.payment_id});
       }
       if(!payment) throw new UserFacingError("Payment acknowledgement could not be verified.");
     } catch(error) {if(!attempted||error instanceof ZohoRequestRejectedError){await releaseUnsentClaim(c,token,"payment");throw error instanceof UserFacingError?error:new UserFacingError("Deposit verification failed before recording. No payment was sent. Retry the check.");}await uncertain(c,token,"payment");throw new UserFacingError("Deposit recording is unconfirmed. Retry verification; no duplicate payment will be created.");}
   }
   const final=await getZohoInvoice(c.invoice.invoice_id);validInvoice(final,c.invoice.invoice_id,c.customerId);
   if(!commercialEqual(c.crm,normalizeCommercialInvoice(final))) throw new UserFacingError("Invoice items changed after payment verification. Refresh the comparison.");
-  const verifiedPayment=await verifyExistingDepositPayment({...paymentInput(c),storedPaymentId:payment.payment_id});
+  const verifiedPayment=await verifyExistingDepositPayment({...await paymentInputWithKnown(c),storedPaymentId:payment.payment_id});
   if(verifiedPayment?.payment_id!==payment.payment_id) throw new UserFacingError("Deposit payment changed during final verification.");
   await db.transaction().execute(async trx=>{
     if(token) await verifyClaim(c,token,trx);else await assertCurrent(c,trx);
@@ -320,10 +334,24 @@ export async function confirmOrderInvoiceDeposit(input:{orderId:string;fingerpri
 // deposit payment that was verified against Zoho. Shared by the confirm path
 // and the read-only reconcile path, which finishes the same record once a
 // unique matching remote payment is proven.
-async function finalizeVerifiedDeposit(c:Context,trx:Transaction<DB>,invoice:ZohoInvoice,paymentId:string,paymentNumber:string|null,action:string) {
+export async function finalizeVerifiedDeposit(c:Context,trx:Transaction<DB>,invoice:ZohoInvoice,paymentId:string,paymentNumber:string|null,action:string) {
   await setLink(trx,c,invoice);
   const fingerprint=commercialFingerprint(c.crm!);
   await sql`update public.order_invoice_ledger set payment_id=${paymentId},payment_number=${paymentNumber},payment_state='linked',claim_token=null,claim_kind=null,verified_fingerprint=${fingerprint},updated_at=now() where order_id=${c.order.id}::uuid`.execute(trx);
+  const existingZoho=await sql<{id:string}>`select id from public.order_payments where order_id=${c.order.id}::uuid and kind='deposit' and zoho_payment_id=${paymentId} limit 1`.execute(trx);
+  if(!existingZoho.rows.length) {
+    const desiredReference=`CRM-${c.order.display_id}-DEPOSIT`;
+    const liveCrm=await sql<{id:string}>`select id from public.order_payments where order_id=${c.order.id}::uuid and kind='deposit' and source='crm_recorded' and voided_at is null and state<>'released' order by created_at desc limit 1`.execute(trx);
+    const crmRow=liveCrm.rows[0];
+    if(crmRow) {
+      const referenceTaken=await sql<{id:string}>`select id from public.order_payments where reference=${desiredReference} and id<>${crmRow.id}::uuid limit 1`.execute(trx);
+      await sql`update public.order_payments set source='zoho',state='linked',zoho_payment_id=${paymentId},zoho_payment_number=${paymentNumber},reference=${referenceTaken.rows.length?null:desiredReference},amount_cents=${c.order.deposit_cents},updated_at=now() where id=${crmRow.id}::uuid`.execute(trx);
+    } else {
+      const referenceTaken=await sql<{id:string}>`select id from public.order_payments where reference=${desiredReference} limit 1`.execute(trx);
+      const inserted = await sql<{ id: string }>`insert into public.order_payments(order_id,kind,amount_cents,received_on,source,state,reference,zoho_payment_id,zoho_payment_number,recorded_by) values(${c.order.id}::uuid,'deposit',${c.order.deposit_cents},${todayInSingapore()}::date,'zoho','linked',${referenceTaken.rows.length?null:desiredReference},${paymentId},${paymentNumber},${c.session.user.id}::uuid) on conflict do nothing returning id`.execute(trx);
+      if (!inserted.rows.length) console.warn(`finalizeVerifiedDeposit inserted no deposit row for order ${c.order.id} and Zoho payment ${paymentId}`);
+    }
+  }
   await sql`select public.confirm_order_invoice_deposit(${c.order.id}::uuid,${invoice.invoice_id},${paymentId},${c.order.price_quoted_cents},${c.order.deposit_cents},${fingerprint},${c.session.user.id}::uuid)`.execute(trx);
   // The lead becomes Won through the database derive trigger on this status
   // change; the app no longer writes the lead.
@@ -385,11 +413,11 @@ export async function reconcileOrderInvoice(orderId:string,fingerprint:string) {
 async function reconcileOrderPaymentClaim(c:Context) {
   if(!c.invoice||!c.crm||!c.zoho||!c.customerId||!c.equal) throw new UserFacingError("Resolve the current invoice comparison before checking the deposit operation.");
   if(c.ledger!.payment_state==="pending"&&Date.now()-new Date(c.ledger.updated_at).getTime()<120000) throw new UserFacingError("The payment operation is still in progress. Wait before reconciling it.");
-  const payment=await verifyExistingDepositPayment({...paymentInput(c),storedPaymentId:c.ledger!.payment_id});
+  const payment=await verifyExistingDepositPayment({...await paymentInputWithKnown(c),storedPaymentId:c.ledger!.payment_id});
   if(!payment) throw new UserFacingError("No Zoho payment matches this order's deposit yet. Check Zoho Books before recording another payment; this unresolved operation is not cleared automatically.");
   const final=await getZohoInvoice(c.invoice.invoice_id);validInvoice(final,c.invoice.invoice_id,c.customerId);
   if(!commercialEqual(c.crm,normalizeCommercialInvoice(final))) throw new UserFacingError("Invoice items changed while checking the payment. Refresh the comparison.");
-  const verifiedPayment=await verifyExistingDepositPayment({...paymentInput(c),storedPaymentId:payment.payment_id});
+  const verifiedPayment=await verifyExistingDepositPayment({...await paymentInputWithKnown(c),storedPaymentId:payment.payment_id});
   if(verifiedPayment?.payment_id!==payment.payment_id) throw new UserFacingError("Deposit payment changed during verification. Reconcile it in Zoho first.");
   await db.transaction().execute(async trx=>{
     await assertCurrent(c,trx);

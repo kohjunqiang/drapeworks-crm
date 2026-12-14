@@ -44,8 +44,14 @@ describe("parseRepairArgs (E-S6)", () => {
     expect(parsed).toMatchObject({ mode: "execute", yes: true, local: true });
   });
 
+  it("accepts step 6 (18C payments) with the same local-target rules", () => {
+    const parsed = parseRepairArgs(argv("--step", "6", "--rehearse", "--db-url", LOCAL, "--report-dir", "/private/r"), {}, CWD);
+    expect(parsed).toMatchObject({ step: 6, mode: "rehearse", local: true });
+  });
+
   it("still refuses an unknown step, both modes at once, and a report inside the repository", () => {
-    expect(() => parseRepairArgs(argv("--step", "6", "--db-url", LOCAL), {}, CWD)).toThrow(/--step/);
+    expect(() => parseRepairArgs(argv("--step", "8", "--db-url", LOCAL), {}, CWD)).toThrow("Pass --step 1, 2, 3, 4, 5, 6 or 7");
+    expect(() => parseRepairArgs(argv("--step", "0", "--db-url", LOCAL), {}, CWD)).toThrow(/--step/);
     expect(() => parseRepairArgs(argv("--step", "3", "--execute", "--rehearse", "--db-url", LOCAL), {}, CWD)).toThrow(/either/);
     expect(() => parseRepairArgs(argv("--step", "3", "--db-url", LOCAL, "--report-dir", `${CWD}/reports`), {}, CWD)).toThrow(/outside the repository/);
   });

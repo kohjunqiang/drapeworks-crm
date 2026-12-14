@@ -28,3 +28,9 @@ export function formatSGD(cents: number | null | undefined): string {
   const value = cents ?? 0;
   return (value % 100 === 0 ? SGD_WHOLE : SGD_CENTS).format(value / 100);
 }
+
+export function formatSgd(cents: number | null | undefined): string {
+  const formatted = formatSGD(cents);
+  if (formatted.startsWith("S$") || formatted.startsWith("-S$")) return formatted;
+  return formatted.replace(/^(-?)(?:SGD\s*|\$)/, "$1S$");
+}

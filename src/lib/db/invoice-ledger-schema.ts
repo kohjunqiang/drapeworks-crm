@@ -88,10 +88,46 @@ export interface OrderInvoiceRecoveryPermits {
   transaction_id: Int8;
 }
 
+export interface OrderMoney {
+  readonly basis_cents: number;
+  readonly in_flight: boolean;
+  readonly invoice_mismatch: boolean;
+  readonly invoice_number: string | null;
+  readonly invoiced_cents: number | null;
+  readonly order_id: string;
+  readonly outstanding_cents: number;
+  readonly paid_cents: number;
+  readonly quoted_cents: number;
+  readonly zoho_invoice_ready: boolean;
+}
+
+export interface OrderPayments {
+  amount_cents: number;
+  claim_token: string | null;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  kind: string;
+  note: string | null;
+  order_id: string;
+  received_on: ColumnType<string, string, string>;
+  recorded_by: string;
+  reference: string | null;
+  source: string;
+  state: Generated<string>;
+  updated_at: Generated<Timestamp>;
+  void_reason: string | null;
+  voided_at: Timestamp | null;
+  voided_by: string | null;
+  zoho_payment_id: string | null;
+  zoho_payment_number: string | null;
+}
+
 export interface DB {
   order_invoice_audit: OrderInvoiceAudit;
   order_invoice_commercial: OrderInvoiceCommercial;
   order_invoice_commercial_events: OrderInvoiceCommercialEvents;
   order_invoice_ledger: OrderInvoiceLedger;
   order_invoice_recovery_permits: OrderInvoiceRecoveryPermits;
+  order_money: OrderMoney;
+  order_payments: OrderPayments;
 }

@@ -49,6 +49,22 @@ const admin = randomUUID();
 const consultant = randomUUID();
 let seq = Math.floor(Math.random() * 400_000) + 100_000;
 
+const fixtureIds = {
+  profiles: new Set<string>([admin, consultant]),
+  customers: new Set<string>(),
+  leads: new Set<string>(),
+  orders: new Set<string>(),
+  appointments: new Set<string>(),
+};
+const trackCustomer = <T extends { id: string }>(row: T): T => {
+  fixtureIds.customers.add(row.id);
+  return row;
+};
+const trackLead = <T extends { id: string }>(row: T): T => {
+  fixtureIds.leads.add(row.id);
+  return row;
+};
+
 // Unique, synthetic 8-digit mobiles per run (8xxxxxxx), never placeholders.
 const mobile = () => `8${String(Math.floor(Math.random() * 9_000_000) + 1_000_000)}`;
 const as = (id: string, role: "admin" | "consultant") => {
@@ -69,19 +85,19 @@ async function customer(name: string, values: { mobile?: string | null; telegram
   const row = await db.insertInto("customers").values({
     name, mobile: mobileValue, mobile_key: key, telegram_chat_id: values.telegram ?? null, created_by: admin,
   }).returning(["id", "mobile"]).executeTakeFirstOrThrow();
-  return row;
+  return trackCustomer(row);
 }
 
-async function lead(name: string, customerId: string | null, values: { mobile?: string | null; telegram?: string | null; status?: string; stage?: string } = {}) {
+async function lead(name: string, customerId: string | null, values: { mobile?: string | null; telegram?: string | null; status?: string; stage?: string; archived?: boolean } = {}) {
   const status = values.status ?? "Active";
   const stage = values.stage ?? (status === "Closed – Lost" ? "Lost" : "Qualify Lead");
   const row = await db.insertInto("leads").values({
     lead_ref: `IDT-${RUN}-${seq++}`, name, mobile: values.mobile ?? null, telegram_chat_id: values.telegram ?? null,
     contact_channel: values.telegram ? "Telegram" : "Other", owner_id: consultant,
     lead_status: status as never, funnel_stage: stage as never, closure_reason: stage === "Lost" ? "Other" as never : null,
-    customer_id: customerId, first_initiated_at: new Date(),
+    customer_id: customerId, first_initiated_at: new Date(), is_archived: values.archived ?? false,
   } as never).returning(["id", "lead_ref", "updated_at"]).executeTakeFirstOrThrow();
-  return row as { id: string; lead_ref: string; updated_at: Date };
+  return trackLead(row as { id: string; lead_ref: string; updated_at: Date });
 }
 
 async function order(customerId: string, leadId: string | null, status = "order_recorded") {
@@ -91,6 +107,7 @@ async function order(customerId: string, leadId: string | null, status = "order_
     insert into public.orders(id,display_id,seq_year,seq_num,customer_id,consultant_id,lead_id,current_status,price_quoted_cents,deposit_cents,development,site_address)
     values (${id}::uuid,${`IDT-${n}`},2097,${n},${customerId}::uuid,${consultant}::uuid,${leadId}::uuid,${status},240000,${status === "order_recorded" ? 0 : 50000},'Identity Estate','1 Identity Way')
   `.execute(db);
+  fixtureIds.orders.add(id);
   return id;
 }
 
@@ -99,11 +116,242 @@ async function appointment(leadId: string, customerId: string) {
     lead_id: leadId, customer_id: customerId, scheduled_at: new Date(Date.now() + 7 * 86_400_000), duration_mins: 90,
     address: "1 Identity Way", status: "scheduled", created_by: consultant,
   } as never).returning("id").executeTakeFirstOrThrow();
+  fixtureIds.appointments.add(row.id as string);
   return row.id as string;
 }
 
 const customerOf = async (leadId: string) =>
   (await db.selectFrom("leads").select("customer_id").where("id", "=", leadId).executeTakeFirstOrThrow()).customer_id;
+
+const trackCreatedLead = async (id: string) => {
+  fixtureIds.leads.add(id);
+  const customerId = await customerOf(id);
+  if (customerId) fixtureIds.customers.add(customerId);
+};
+
+const seedIds = (ids: Set<string>) => ["00000000-0000-0000-0000-000000000000", ...ids];
+
+// Every row goes in one transaction, children before parents. The temp-table
+// closure also picks up rows created indirectly by the actions and by the
+// external repair script (they are owned by this suite's synthetic profiles).
+async function deleteIdentityFixtures() {
+  const profileSeeds = seedIds(fixtureIds.profiles);
+  const customerSeeds = seedIds(fixtureIds.customers);
+  const leadSeeds = seedIds(fixtureIds.leads);
+  const orderSeeds = seedIds(fixtureIds.orders);
+  const appointmentSeeds = seedIds(fixtureIds.appointments);
+  await db.transaction().execute(async (trx) => {
+    await sql`select set_config('app.allow_locked_order_delete','on',true)`.execute(trx);
+    await sql`create temporary table identity_cleanup_profiles(id uuid primary key) on commit drop`.execute(trx);
+    await sql`create temporary table identity_cleanup_customers(id uuid primary key) on commit drop`.execute(trx);
+    await sql`create temporary table identity_cleanup_leads(id uuid primary key) on commit drop`.execute(trx);
+    await sql`create temporary table identity_cleanup_orders(id uuid primary key) on commit drop`.execute(trx);
+    await sql`create temporary table identity_cleanup_appointments(id uuid primary key) on commit drop`.execute(trx);
+
+    await sql`
+      insert into identity_cleanup_profiles(id)
+      select id from public.profiles
+       where email like 'identity-%@example.test'
+          or full_name ~ '^Identity (admin|consultant) [0-9a-f]{6}$'
+          or id = any(${profileSeeds}::uuid[])
+      on conflict do nothing
+    `.execute(trx);
+    await sql`
+      insert into identity_cleanup_customers(id)
+      select c.id from public.customers c
+       where c.created_by in (select id from identity_cleanup_profiles)
+          or c.id = any(${customerSeeds}::uuid[])
+          or (
+            c.name ~ ' [0-9a-f]{6}$'
+            and (
+              exists (
+                select 1 from public.leads l
+                 where l.customer_id = c.id
+                   and (l.lead_ref like 'IDT-%' or l.owner_id in (select id from identity_cleanup_profiles))
+              )
+              or exists (
+                select 1 from public.orders o
+                 where o.customer_id = c.id
+                   and (o.development = 'Identity Estate' or o.consultant_id in (select id from identity_cleanup_profiles))
+              )
+              or exists (
+                select 1 from public.appointments a
+                 where a.customer_id = c.id
+                   and (a.address = '1 Identity Way' or a.created_by in (select id from identity_cleanup_profiles))
+              )
+            )
+          )
+      on conflict do nothing
+    `.execute(trx);
+    await sql`
+      insert into identity_cleanup_leads(id)
+      select l.id from public.leads l
+       where l.lead_ref like 'IDT-%'
+          or l.owner_id in (select id from identity_cleanup_profiles)
+          or l.assigned_consultant_id in (select id from identity_cleanup_profiles)
+          or l.id = any(${leadSeeds}::uuid[])
+      on conflict do nothing
+    `.execute(trx);
+    await sql`
+      insert into identity_cleanup_orders(id)
+      select o.id from public.orders o
+       where o.development = 'Identity Estate'
+          or o.consultant_id in (select id from identity_cleanup_profiles)
+          or o.id = any(${orderSeeds}::uuid[])
+      on conflict do nothing
+    `.execute(trx);
+    await sql`
+      insert into identity_cleanup_appointments(id)
+      select a.id from public.appointments a
+       where a.address = '1 Identity Way'
+          or a.created_by in (select id from identity_cleanup_profiles)
+          or a.id = any(${appointmentSeeds}::uuid[])
+      on conflict do nothing
+    `.execute(trx);
+
+    // Close the fixture graph: a customer merged into a fixture, a lead/order/
+    // appointment attached to one, or a job belonging to one is part of the
+    // same synthetic object graph and blocks the parent delete if left behind.
+    await sql`
+      do $$
+      declare
+        v_before bigint;
+        v_after bigint;
+      begin
+        loop
+          select (select count(*) from identity_cleanup_customers)
+               + (select count(*) from identity_cleanup_leads)
+               + (select count(*) from identity_cleanup_orders)
+               + (select count(*) from identity_cleanup_appointments)
+            into v_before;
+
+          insert into identity_cleanup_customers(id)
+          select s.id from (
+            select l.customer_id as id from public.leads l join identity_cleanup_leads f on f.id = l.id where l.customer_id is not null
+            union
+            select o.customer_id as id from public.orders o join identity_cleanup_orders f on f.id = o.id
+            union
+            select a.customer_id as id from public.appointments a join identity_cleanup_appointments f on f.id = a.id
+            union
+            select c.merged_into_id as id from public.customers c join identity_cleanup_customers f on f.id = c.id where c.merged_into_id is not null
+            union
+            select c.id from public.customers c join identity_cleanup_customers f on f.id = c.merged_into_id
+          ) s
+          on conflict do nothing;
+
+          insert into identity_cleanup_leads(id)
+          select s.id from (
+            select o.lead_id as id from public.orders o join identity_cleanup_orders f on f.id = o.id where o.lead_id is not null
+            union
+            select a.lead_id as id from public.appointments a join identity_cleanup_appointments f on f.id = a.id
+            union
+            select l.id from public.leads l join identity_cleanup_customers f on f.id = l.customer_id
+            union
+            select l.merged_into_lead_id as id from public.leads l join identity_cleanup_leads f on f.id = l.id where l.merged_into_lead_id is not null
+            union
+            select l.id from public.leads l join identity_cleanup_leads f on f.id = l.merged_into_lead_id
+          ) s
+          on conflict do nothing;
+
+          insert into identity_cleanup_orders(id)
+          select s.id from (
+            select o.id from public.orders o join identity_cleanup_customers f on f.id = o.customer_id
+            union
+            select o.id from public.orders o join identity_cleanup_leads f on f.id = o.lead_id
+          ) s
+          on conflict do nothing;
+
+          insert into identity_cleanup_appointments(id)
+          select s.id from (
+            select a.id from public.appointments a join identity_cleanup_customers f on f.id = a.customer_id
+            union
+            select a.id from public.appointments a join identity_cleanup_leads f on f.id = a.lead_id
+          ) s
+          on conflict do nothing;
+
+          select (select count(*) from identity_cleanup_customers)
+               + (select count(*) from identity_cleanup_leads)
+               + (select count(*) from identity_cleanup_orders)
+               + (select count(*) from identity_cleanup_appointments)
+            into v_after;
+          exit when v_after = v_before;
+        end loop;
+      end $$;
+    `.execute(trx);
+
+    // Restrict/no-action invoice, payment, quotation and fulfilment children
+    // first; then the orders themselves (the locked-order trigger is opted in
+    // transaction-locally above). Rooms, windows, photos and shipment events
+    // cascade with the order.
+    await sql`delete from public.order_invoice_commercial_events where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`delete from public.order_invoice_commercial where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`delete from public.order_invoice_audit where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`delete from public.order_invoice_recovery_permits where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`delete from public.order_invoice_ledger where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`delete from public.order_payments where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`
+      delete from public.order_quotation_versions
+       where quotation_id in (select id from public.order_quotations where order_id in (select id from identity_cleanup_orders))
+    `.execute(trx);
+    await sql`delete from public.order_quotations where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`delete from public.order_shipment_events where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`delete from public.order_shipments where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`
+      delete from public.fulfilment_arrangement_events
+       where arrangement_id in (select id from public.fulfilment_arrangements where order_id in (select id from identity_cleanup_orders))
+    `.execute(trx);
+    await sql`delete from public.fulfilment_arrangements where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`delete from public.order_status_events where order_id in (select id from identity_cleanup_orders)`.execute(trx);
+    await sql`delete from public.orders where id in (select id from identity_cleanup_orders)`.execute(trx);
+
+    await sql`delete from public.appointment_estimates where appointment_id in (select id from identity_cleanup_appointments)`.execute(trx);
+    await sql`
+      delete from public.appointment_events
+       where appointment_id in (select id from identity_cleanup_appointments)
+          or lead_id in (select id from identity_cleanup_leads)
+    `.execute(trx);
+    await sql`delete from public.appointments where id in (select id from identity_cleanup_appointments)`.execute(trx);
+
+    await sql`delete from public.lead_import_baselines where lead_id in (select id from identity_cleanup_leads)`.execute(trx);
+    await sql`delete from public.lead_legacy_import where lead_id in (select id from identity_cleanup_leads)`.execute(trx);
+    await sql`delete from public.lead_legacy_quotes where lead_id in (select id from identity_cleanup_leads)`.execute(trx);
+    await sql`delete from public.lead_interactions where lead_id in (select id from identity_cleanup_leads)`.execute(trx);
+    await sql`delete from public.lead_stage_events where lead_id in (select id from identity_cleanup_leads)`.execute(trx);
+    // Merged leads are excluded from the one-live-lead index only while their
+    // merge pointer is set; archive them in the same update so clearing that
+    // pointer cannot trip the 18B constraint before the delete below.
+    await sql`
+      update public.leads
+         set merged_into_lead_id = null, merged_at = null, is_archived = true
+       where id in (select id from identity_cleanup_leads)
+    `.execute(trx);
+    await sql`delete from public.leads where id in (select id from identity_cleanup_leads)`.execute(trx);
+
+    await sql`
+      delete from public.customer_merges
+       where survivor_id in (select id from identity_cleanup_customers)
+          or merged_id in (select id from identity_cleanup_customers)
+          or actor_id in (select id from identity_cleanup_profiles)
+    `.execute(trx);
+    await sql`
+      delete from public.customer_zoho_links
+       where customer_id in (select id from identity_cleanup_customers)
+          or confirmed_by in (select id from identity_cleanup_profiles)
+    `.execute(trx);
+    // Clearing merge pointers makes a loser live again. Mark the rows
+    // suppressed in the same update so the 18A partial unique indexes never
+    // see duplicate live keys inside this transaction.
+    await sql`
+      update public.customers
+         set merged_into_id = null, merged_at = null, merged_by = null, identity_suppressed = true
+       where id in (select id from identity_cleanup_customers)
+    `.execute(trx);
+    await sql`delete from public.customers where id in (select id from identity_cleanup_customers)`.execute(trx);
+
+    await sql`delete from public.profiles where id in (select id from identity_cleanup_profiles)`.execute(trx);
+    await sql`delete from auth.users where id in (select id from identity_cleanup_profiles)`.execute(trx);
+  });
+}
 
 describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () => {
   beforeAll(async () => {
@@ -112,6 +360,11 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       throw new Error("Refusing non-disposable database");
     }
     process.env.DATABASE_URL = url;
+    // A crashed earlier invocation can otherwise leave duplicate identity keys,
+    // customer-less repair leads, or out-of-cycle quotes that poison this run
+    // (and the 18B suite's enforce preflight). Sweep only this suite's synthetic
+    // object graph before creating this run's actors.
+    await deleteIdentityFixtures();
     await profile(admin, "admin");
     await profile(consultant, "consultant");
     if (enforce) {
@@ -123,9 +376,20 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
   }, 120_000);
 
   afterAll(async () => {
-    if (enforce) await enforceDown(migrationDb());
-    await db.destroy();
-  });
+    try {
+      // Rows first, then the enforce schema rollback. enforceDown only drops
+      // the partial indexes and the leads.customer_id NOT NULL constraint — it
+      // never reads fixture rows — so it does not need the rows to remain, and
+      // cleaning first proves the deletes work under the stricter schema.
+      await deleteIdentityFixtures();
+    } finally {
+      try {
+        if (enforce) await enforceDown(migrationDb());
+      } finally {
+        await db.destroy();
+      }
+    }
+  }, 60_000);
 
   it.runIf(enforce)("runs with the enforce migration applied", async () => {
     const applied = await sql<{ mobileIdx: string | null; telegramIdx: string | null; nullable: string }>`
@@ -155,6 +419,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     it("inserts a new keyed customer, and matches a Telegram-only customer by chat id", async () => {
       const digits = mobile();
       const created = await db.transaction().execute((trx) => findOrCreateCustomer(trx, { name: `Ottilie Brask ${RUN}`, mobile: digits, createdBy: admin }));
+      fixtureIds.customers.add(created.customerId);
       expect(created.matchedBy).toBeNull();
       const row = await db.selectFrom("customers").select(["mobile_key", "name"]).where("id", "=", created.customerId).executeTakeFirstOrThrow();
       expect(row).toEqual({ mobile_key: digits, name: `Ottilie Brask ${RUN}` });
@@ -168,6 +433,8 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     it("never matches a placeholder number", async () => {
       const a = await db.transaction().execute((trx) => findOrCreateCustomer(trx, { name: `Placeholder A ${RUN}`, mobile: "9123 4567", createdBy: admin }));
       const b = await db.transaction().execute((trx) => findOrCreateCustomer(trx, { name: `Placeholder B ${RUN}`, mobile: "91234567", createdBy: admin }));
+      fixtureIds.customers.add(a.customerId);
+      fixtureIds.customers.add(b.customerId);
       expect(a.customerId).not.toBe(b.customerId);
       expect(b.matchedBy).toBeNull();
     });
@@ -183,6 +450,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       });
       expect(created).toMatchObject({ ok: true, savedAs: `Ansel Fairweather ${RUN}` });
       if (!created.ok) throw new Error(created.error);
+      await trackCreatedLead(created.id);
       expect(await customerOf(created.id)).toBe(past.id);
 
       const open = await createLead({ name: "Again", mobile: digits, contact_channel: "Other", first_initiated_date: "2026-12-02" });
@@ -207,6 +475,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       const chat = `5${mobile()}`;
       const first = await createLead({ name: `Telly Vance ${RUN}`, telegram_chat_id: chat, contact_channel: "Telegram", first_initiated_date: "2026-12-01" });
       if (!first.ok) throw new Error(first.error);
+      await trackCreatedLead(first.id);
       const customerId = await customerOf(first.id);
       const stored = await db.selectFrom("customers").select(["telegram_chat_id", "mobile"]).where("id", "=", customerId!).executeTakeFirstOrThrow();
       expect(stored).toEqual({ telegram_chat_id: chat, mobile: null });
@@ -221,7 +490,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       const digits = mobile();
       const both = await customer(`Open And Closed ${RUN}`, { mobile: digits });
       const open = await lead(`Open And Closed ${RUN}`, both.id);
-      await lead(`Open And Closed ${RUN}`, both.id, { status: "Closed – Lost", stage: "Lost" });
+      await lead(`Open And Closed ${RUN}`, both.id, { status: "Closed – Lost", stage: "Lost", archived: true });
       const refused = await createLead({ name: "Anyone", mobile: digits, contact_channel: "Other", first_initiated_date: "2026-12-03" });
       expect(refused).toMatchObject({ ok: false, conflict: { leadId: open.id, leadRef: open.lead_ref } });
       if (refused.ok) throw new Error("expected refusal");
@@ -308,10 +577,10 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     async function suppressedPair() {
       const digits = mobile();
       const holder = await customer(`Key Holder ${RUN}`, { mobile: digits });
-      const separate = await db.insertInto("customers").values({
+      const separate = trackCustomer(await db.insertInto("customers").values({
         name: `Kept Separate ${RUN}`, mobile: digits, mobile_key: digits, identity_suppressed: true,
         identity_note: "Kept separate (test)", created_by: admin,
-      }).returning(["id", "updated_at"]).executeTakeFirstOrThrow();
+      }).returning(["id", "updated_at"]).executeTakeFirstOrThrow());
       const formatted = `+65 ${digits.slice(0, 4)} ${digits.slice(4)}`;
       return { digits, holder, separate, formatted };
     }
@@ -342,6 +611,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
         customer: { mode: "new", name: `Kept Separate ${RUN}`, mobile: formatted },
       });
       expect(booked).toMatchObject({ ok: true });
+      if (booked.ok) fixtureIds.appointments.add(booked.appointmentId);
       const appt = await db.selectFrom("appointments").select("customer_id").where("lead_id", "=", separateLead.id).executeTakeFirstOrThrow();
       expect(appt.customer_id).toBe(separate.id);
       expect(await identityOf(separate.id)).toMatchObject({ mobile: digits, identity_suppressed: true, merged_into_id: null });
@@ -418,6 +688,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
         customer: { mode: "existing", customer_id: mine.id },
       });
       expect(booked).toMatchObject({ ok: true });
+      if (booked.ok) fixtureIds.appointments.add(booked.appointmentId);
       const appt = await db.selectFrom("appointments").select("customer_id").where("lead_id", "=", myLead.id).executeTakeFirstOrThrow();
       expect(appt.customer_id).toBe(mine.id);
     });
@@ -466,10 +737,10 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     it("clears the survivor's suppression when the merged customer was the only live holder of its key", async () => {
       const digits = mobile();
       // Older (so it survives on the oldest rule) and kept separate from the live holder.
-      const kept = await db.insertInto("customers").values({
+      const kept = trackCustomer(await db.insertInto("customers").values({
         name: `Merge Kept ${RUN}`, mobile: digits, mobile_key: digits, identity_suppressed: true,
         identity_note: "Kept separate (test)", created_by: admin,
-      }).returning("id").executeTakeFirstOrThrow();
+      }).returning("id").executeTakeFirstOrThrow());
       const holder = await customer(`Merge Holder ${RUN}`, { mobile: digits });
       as(admin, "admin");
       const preview = await previewCustomerMerge({ aId: kept.id, bId: holder.id });
@@ -664,10 +935,10 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       settle("1", reportDir);
       settle("2", reportDir);
       const chat = `4${mobile()}`;
-      const kept = await db.insertInto("customers").values({
+      const kept = trackCustomer(await db.insertInto("customers").values({
         name: `Chat Keeper`, mobile: mobile(), telegram_chat_id: chat, identity_suppressed: true,
         identity_note: "Kept separate (test)", created_by: admin,
-      }).returning("id").executeTakeFirstOrThrow();
+      }).returning("id").executeTakeFirstOrThrow());
       await sql`update public.customers set mobile_key = right(regexp_replace(mobile, '[^0-9]', '', 'g'), 8) where id = ${kept.id}::uuid`.execute(db);
       const chatLead = await lead(`Chat Keeper`, null, { telegram: chat });
       const executed = settle("2", reportDir);
@@ -690,6 +961,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
         lead_id: conflicted.id, customer_id: b.id, scheduled_at: new Date(Date.now() - 7 * 86_400_000), duration_mins: 90,
         address: "1 Identity Way", status: "cancelled", created_by: consultant,
       } as never).returning("id").executeTakeFirstOrThrow();
+      fixtureIds.appointments.add(cancelled.id as string);
       const linkable = await lead(`Linkable ${RUN}`, null, { mobile: mobile() });
 
       repair(["--step", "2"], reportDir);

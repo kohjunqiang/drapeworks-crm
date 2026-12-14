@@ -778,6 +778,9 @@ export async function disconnectZohoConnection(actorId: string): Promise<void> {
         union
         select order_id from public.order_invoice_ledger
           where claim_token is not null or invoice_state in ('pending','uncertain') or payment_state in ('pending','uncertain')
+        union
+        select order_id from public.order_payments
+          where state in ('pending','uncertain') and voided_at is null
       ) active
     `.execute(trx)).rows[0];
     if (Number(active?.count ?? 0) > 0) throw new Error("Wait for active Zoho quotation, invoice, or payment operations to finish before disconnecting");

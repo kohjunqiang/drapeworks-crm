@@ -13,7 +13,7 @@ import type { LeadBatchError, LeadBatchSnapshot } from "@/lib/leads/batch-draft"
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { collisionMessage } from "@/lib/customers/collision";
 import { UserFacingError } from "@/lib/user-facing-error";
-import { bandRefusal, guardErrorMessage, loadCurrentCycleJobsByLead } from "@/lib/leads/job-band";
+import { bandRefusal, guardErrorMessage, liveLeadWriteError, loadCurrentCycleJobsByLead } from "@/lib/leads/job-band";
 
 const TERMINAL_STAGES = new Set(["Lost", "Not Qualified"]);
 const MAX_BATCH = 50;
@@ -226,6 +226,8 @@ export async function saveLeadBatch(input: unknown): Promise<
     // as a batch error rather than a redacted throw.
     const guarded = guardErrorMessage(error, "");
     if (guarded) return { ok: false as const, errors: [{ leadId: "", kind: "validation" as const, field: "funnel_stage", message: guarded }] };
+    const liveLead = liveLeadWriteError(error, "");
+    if (liveLead) return { ok: false as const, errors: [{ leadId: "", kind: "validation" as const, message: liveLead }] };
     const readable = identityWriteError(error);
     if (readable instanceof UserFacingError) {
       return { ok: false as const, errors: [{ leadId: "", kind: "validation" as const, message: readable.message }] };

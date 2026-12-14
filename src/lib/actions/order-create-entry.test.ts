@@ -116,4 +116,16 @@ describe.each(actions)("$name", ({ run, input, line, draft }) => {
     mocks.findSubmittedJob.mockResolvedValueOnce(null).mockResolvedValueOnce("order-first");
     expect(await run({ ...input, submission_key: KEY }, true)).toMatchObject({ orderId: "order-first" });
   });
+
+  it("returns a raced one-live-lead unique violation as a form refusal", async () => {
+    mocks.resolveJobLead.mockRejectedValue(Object.assign(new Error("duplicate key"), {
+      code: "23505",
+      constraint: "leads_one_live_per_customer_idx",
+    }));
+    expect(await run({ ...input, submission_key: KEY }, true)).toEqual({
+      refused: true,
+      error: "This customer already has an open lead. Reload the page and open it instead.",
+      collision: null,
+    });
+  });
 });

@@ -21,22 +21,28 @@ type Props = {
 export function RevertStatusDialog({ orderId, currentStatus, prevLabel }: Props) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
   function submit() {
     const trimmed = reason.trim();
     if (!trimmed) {
-      toast.error("Reason required");
+      setError("Reason required");
       return;
     }
+    setError(null);
     startTransition(async () => {
       try {
-        await revertOrderStatus({ orderId, expectedStatus: currentStatus, reason: trimmed });
+        const result = await revertOrderStatus({ orderId, expectedStatus: currentStatus, reason: trimmed });
+        if (!result.ok) {
+          setError(result.error);
+          return;
+        }
         toast.success(`Reverted to ${prevLabel}`);
         setOpen(false);
         setReason("");
-      } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Revert failed");
+      } catch {
+        setError("Revert failed. Refresh and try again.");
       }
     });
   }
@@ -66,10 +72,14 @@ export function RevertStatusDialog({ orderId, currentStatus, prevLabel }: Props)
             <textarea
               rows={3}
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                setReason(e.target.value);
+                setError(null);
+              }}
               placeholder="e.g. delivery rejected at site, returning to logistic stage"
               className="w-full px-3 py-2 border border-slate-200 rounded text-sm focus:outline-none focus:border-teal-500 bg-white"
             />
+            {error ? <p role="alert" className="text-xs text-red-600">{error}</p> : null}
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"

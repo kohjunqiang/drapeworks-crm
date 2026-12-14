@@ -14,7 +14,7 @@ import type { DB } from "@/lib/db/schema";
 import { appointmentCreateSchema, appointmentRescheduleSchema, appointmentStatusSchema } from "@/lib/validation/appointment";
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { isClosedLeadStage } from "@/lib/leads/priority";
-import { hasLiveCurrentCycleJob } from "@/lib/leads/job-band";
+import { hasLiveCurrentCycleJob, liveLeadWriteError } from "@/lib/leads/job-band";
 const sgInstant=(date:string,time:string)=>new Date(`${date}T${time}:00+08:00`);
 const refresh=(leadId:string)=>{revalidatePath("/queue");revalidatePath("/leads");revalidatePath(`/leads/${leadId}`)};
 
@@ -119,7 +119,11 @@ export async function bookAppointment(input:unknown):Promise<BookingResult>{
     if(!followsJob&&before.funnel_stage!=="Attend Appointment")await trx.insertInto("lead_stage_events").values({lead_id:p.lead_id,from_stage:before.funnel_stage,to_stage:"Attend Appointment",changed_at:occurredAt,changed_by:session.user.id,source:"system"}).execute();
     postCommitAppointmentIds.push(appointment.id);
     return {ok:true,appointmentId:appointment.id};
-  }));
+  })).catch((error:unknown)=>{
+    const message=liveLeadWriteError(error,"Attend Appointment");
+    if(message)return {ok:false as const,error:message};
+    throw error;
+  });
   if(outcome.ok){
     for(const id of [...new Set(postCommitAppointmentIds)])await syncAppointment(id);
     if(zohoCustomerId)await syncZohoSalutation(zohoCustomerId);

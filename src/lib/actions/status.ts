@@ -20,6 +20,9 @@ import type { FulfilmentStatus } from "@/lib/db/schema";
 import { normalizeFreightNumber } from "@/lib/logistics/freight";
 import { loadOrderShipmentState } from "@/lib/logistics/load";
 import { reconcileFulfilmentStatus } from "@/lib/logistics/reconcile";
+import { todayInSingapore } from "@/lib/leads/sg-date";
+import { loadIsLegacyOrder } from "@/lib/payments/legacy";
+import { formatSgd, loadOrderMoney } from "@/lib/payments/money";
 
 import {
   requiresLocalDelivery,
@@ -96,8 +99,27 @@ export async function advanceOrderStatus(input: unknown) {
     if (order.current_status === "deposit_received" && await depositPaymentInFlight(trx, parsed.orderId)) {
       throw new UserFacingError(PAYMENT_IN_FLIGHT_MESSAGE);
     }
-    if (order.current_status === "installation_completed" && parsed.balanceReceivedConfirmed !== true) {
-      throw new UserFacingError("Confirm that the remaining balance has been received before completing this order.");
+    const legacyOrder = order.current_status === "installation_completed"
+      ? await loadIsLegacyOrder(trx, parsed.orderId)
+      : false;
+    if (order.current_status === "installation_completed") {
+      if (legacyOrder) {
+        if (parsed.balanceReceivedConfirmed !== true) {
+          throw new UserFacingError("Confirm that the remaining balance has been received before completing this order.");
+        }
+      } else {
+        const money = await loadOrderMoney(trx, parsed.orderId);
+        if (!money) throw new UserFacingError("Order payment details are unavailable. Refresh.");
+        if (money.inFlight) {
+          throw new UserFacingError("A payment is still being confirmed with Zoho. An admin must finish it before this order can be completed.");
+        }
+        if (money.outstandingCents > 0) {
+          const outstanding = formatSgd(money.outstandingCents);
+          throw new UserFacingError(session.profile.role === "admin"
+            ? `${outstanding} outstanding. Record the balance or a settlement first.`
+            : `${outstanding} outstanding — an admin must record the balance before completion.`);
+        }
+      }
     }
 
     const idx = STATUS_FLOW.indexOf(order.current_status);
@@ -234,7 +256,7 @@ export async function advanceOrderStatus(input: unknown) {
     await trx.insertInto("order_status_events").values({
       order_id: parsed.orderId,
       status: next,
-      note: next === "completed"
+      note: next === "completed" && legacyOrder
         ? ["Confirmed remaining balance received in full.", parsed.note?.trim()].filter(Boolean).join("\n\n")
         : parsed.note?.trim() || (
         directOnlyLocalTransition
@@ -320,6 +342,7 @@ async function advanceInvoiceReviewedDeposit(
       ].filter(Boolean).join("\n\n"),
       created_by: userId,
     }).execute();
+    await sql`insert into public.order_payments(order_id,kind,amount_cents,received_on,source,state,reference,note,recorded_by) values(${parsed.orderId}::uuid,'deposit',${order.deposit_cents},${todayInSingapore()}::date,'crm_recorded','linked',${null},'Recorded deposit confirmed after the invoice matched',${userId}::uuid) on conflict do nothing`.execute(trx);
     if (order.current_status === "order_recorded") {
       await sql`delete from public.order_invoice_recovery_permits where order_id=${parsed.orderId}::uuid`.execute(trx);
     }
@@ -385,55 +408,94 @@ const revertSchema = z.object({
   reason: z.string().min(1, "Reason required").max(2000),
 });
 
-export async function revertOrderStatus(input: unknown) {
-  const session = await requireRole(["admin"]);
-  const parsed = revertSchema.parse(input);
+type RevertOrderStatusResult = { ok: true } | { ok: false; error: string };
 
-  await db.transaction().execute(async (trx) => {
+export async function revertOrderStatus(input: unknown): Promise<RevertOrderStatusResult> {
+  const session = await requireRole(["admin"]);
+  const parsed = revertSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? "Check the revert details." };
+  const data = parsed.data;
+
+  const result = await db.transaction().execute(async (trx): Promise<RevertOrderStatusResult> => {
     const order = await trx
       .selectFrom("orders")
       .select(["current_status", "declined_at"])
-      .where("id", "=", parsed.orderId)
+      .where("id", "=", data.orderId)
       .forUpdate()
       .executeTakeFirst();
-    if (!order) throw new Error("Order not found");
+    if (!order) return { ok: false, error: "Order not found" };
     // E-N3: a declined quote changes only through Un-decline.
-    if (order.declined_at) throw new UserFacingError(DECLINED_QUOTE_MESSAGE);
-    if (order.current_status !== parsed.expectedStatus) {
-      throw new Error("Order status already changed. Refresh and try again.");
+    if (order.declined_at) return { ok: false, error: DECLINED_QUOTE_MESSAGE };
+    if (order.current_status !== data.expectedStatus) {
+      return { ok: false, error: "Order status already changed. Refresh and try again." };
     }
     if (order.current_status === "quotation_sent") {
-      const quotation = await trx.selectFrom("order_quotations").select(["invoice_sync_state", "zoho_invoice_id"]).where("order_id", "=", parsed.orderId).where("superseded_at", "is", null).forUpdate().executeTakeFirst();
+      const quotation = await trx.selectFrom("order_quotations").select(["invoice_sync_state", "zoho_invoice_id"]).where("order_id", "=", data.orderId).where("superseded_at", "is", null).forUpdate().executeTakeFirst();
       if (quotation && (["pending", "uncertain"].includes(quotation.invoice_sync_state) || quotation.zoho_invoice_id)) {
-        throw new Error("This order has a pending or created Zoho invoice and cannot be reverted from Quotation Sent");
+        return { ok: false, error: "This order has a pending or created Zoho invoice and cannot be reverted from Quotation Sent" };
       }
       // The invoice ledger is authoritative for linked/pending/uncertain and
       // legacy-migrated invoice state — a claim in flight or an unresolved
       // legacy operation must also block the revert.
       const ledger = (await sql<{ invoice_id: string | null; invoice_state: string; claim_token: string | null; legacy_unresolved: boolean }>`
         select invoice_id, invoice_state, claim_token, legacy_unresolved
-        from public.order_invoice_ledger where order_id = ${parsed.orderId}::uuid for update
+        from public.order_invoice_ledger where order_id = ${data.orderId}::uuid for update
       `.execute(trx)).rows[0];
       if (ledger && (ledger.invoice_id || ledger.invoice_state === "pending" || ledger.invoice_state === "uncertain" || ledger.claim_token || ledger.legacy_unresolved)) {
-        throw new Error("This order has a pending or created Zoho invoice and cannot be reverted from Quotation Sent");
+        return { ok: false, error: "This order has a pending or created Zoho invoice and cannot be reverted from Quotation Sent" };
       }
     }
     if (order.current_status === "deposit_received") {
-      const quotation = await trx.selectFrom("order_quotations").select(["payment_sync_state", "zoho_payment_id"]).where("order_id", "=", parsed.orderId).where("superseded_at", "is", null).forUpdate().executeTakeFirst();
-      if (quotation && (["pending", "uncertain"].includes(quotation.payment_sync_state) || quotation.zoho_payment_id)) {
-        throw new Error("This order has a pending or recorded Zoho deposit payment and cannot be reverted from Deposit Received");
-      }
-      const ledger = (await sql<{ payment_id: string | null; payment_state: string; claim_token: string | null; claim_kind: string | null; legacy_unresolved: boolean }>`
-        select payment_id, payment_state, claim_token, claim_kind, legacy_unresolved
-        from public.order_invoice_ledger where order_id = ${parsed.orderId}::uuid for update
-      `.execute(trx)).rows[0];
-      if (ledger && (ledger.payment_id || ledger.payment_state === "pending" || ledger.payment_state === "uncertain" || ledger.claim_token || ledger.legacy_unresolved)) {
-        throw new Error("This order has a pending or recorded Zoho deposit payment and cannot be reverted from Deposit Received");
+      if (await loadIsLegacyOrder(trx, data.orderId)) {
+        const quotation = await trx.selectFrom("order_quotations").select(["payment_sync_state", "zoho_payment_id"]).where("order_id", "=", data.orderId).where("superseded_at", "is", null).forUpdate().executeTakeFirst();
+        if (quotation && (["pending", "uncertain"].includes(quotation.payment_sync_state) || quotation.zoho_payment_id)) {
+          return { ok: false, error: "This order has a pending or recorded Zoho deposit payment and cannot be reverted from Deposit Received" };
+        }
+        const ledger = (await sql<{ payment_id: string | null; payment_state: string; claim_token: string | null; claim_kind: string | null; legacy_unresolved: boolean }>`
+          select payment_id, payment_state, claim_token, claim_kind, legacy_unresolved
+          from public.order_invoice_ledger where order_id = ${data.orderId}::uuid for update
+        `.execute(trx)).rows[0];
+        if (ledger && (ledger.payment_id || ledger.payment_state === "pending" || ledger.payment_state === "uncertain" || ledger.claim_token || ledger.legacy_unresolved)) {
+          return { ok: false, error: "This order has a pending or recorded Zoho deposit payment and cannot be reverted from Deposit Received" };
+        }
+      } else {
+        const ledger = (await sql<{ payment_id: string | null; payment_state: string; claim_token: string | null; claim_kind: string | null; legacy_unresolved: boolean }>`
+          select payment_id, payment_state, claim_token, claim_kind, legacy_unresolved
+          from public.order_invoice_ledger where order_id = ${data.orderId}::uuid for update
+        `.execute(trx)).rows[0];
+        if (ledger && (ledger.payment_state === "pending" || ledger.payment_state === "uncertain" || ledger.claim_token || ledger.legacy_unresolved)) {
+          return { ok: false, error: "This order has a pending or recorded Zoho deposit payment and cannot be reverted from Deposit Received" };
+        }
+        if (ledger?.payment_id) {
+          const depositRow = (await sql<{ voided_at: Date | string | null }>`
+            select voided_at
+            from public.order_payments
+            where order_id = ${data.orderId}::uuid
+              and kind = 'deposit'
+              and zoho_payment_id = ${ledger.payment_id}
+            order by created_at desc
+            limit 1
+          `.execute(trx)).rows[0];
+          if (!depositRow || depositRow.voided_at !== null) {
+            return { ok: false, error: "Reconcile the Zoho deposit before reverting." };
+          }
+        }
+        const livePayment = (await sql<{ has_live_payment: boolean }>`
+          select exists(
+            select 1 from public.order_payments
+            where order_id = ${data.orderId}::uuid
+              and voided_at is null
+              and state <> 'released'
+          ) as has_live_payment
+        `.execute(trx)).rows[0];
+        if (livePayment?.has_live_payment) {
+          return { ok: false, error: "Void the recorded payments before reverting below Deposit Received." };
+        }
       }
     }
 
     const idx = STATUS_FLOW.indexOf(order.current_status);
-    if (idx <= 0) throw new Error("Cannot revert further");
+    if (idx <= 0) return { ok: false, error: "Cannot revert further" };
     const prev = STATUS_FLOW[idx - 1];
 
     // Installation can be booked in advance from PO Ready onward.
@@ -444,34 +506,39 @@ export async function revertOrderStatus(input: unknown) {
       const arrangement = await trx
         .selectFrom("fulfilment_arrangements")
         .select(["id", "cancelled_at", "google_sync_state"])
-        .where("order_id", "=", parsed.orderId)
+        .where("order_id", "=", data.orderId)
         .executeTakeFirst();
       if (arrangement && !arrangement.cancelled_at) {
-        throw new Error(
-          "This order still has an installation booking. Cancel it before reverting farther.",
-        );
+        return {
+          ok: false,
+          error: "This order still has an installation booking. Cancel it before reverting farther.",
+        };
       }
       if (
         arrangement?.cancelled_at &&
         arrangement.google_sync_state !== "synced"
       ) {
-        throw new Error(
-          "The cancelled installation is still pending Calendar removal. Retry Calendar sync before reverting farther.",
-        );
+        return {
+          ok: false,
+          error: "The cancelled installation is still pending Calendar removal. Retry Calendar sync before reverting farther.",
+        };
       }
     }
 
     // The lead follows the job (Quotes again after a deposit revert) through
     // the database derive trigger; the app never writes the lead here.
     await trx.insertInto("order_status_events").values({
-      order_id: parsed.orderId,
+      order_id: data.orderId,
       status: prev,
-      note: `[REVERTED] ${parsed.reason.trim()}`,
+      note: `[REVERTED] ${data.reason.trim()}`,
       created_by: session.user.id,
     }).execute();
+    return { ok: true };
   });
 
-  revalidatePath(`/orders/${parsed.orderId}`);
+  if (!result.ok) return result;
+  revalidatePath(`/orders/${data.orderId}`);
   revalidatePath("/orders");
   revalidatePath("/leads");
+  return { ok: true };
 }

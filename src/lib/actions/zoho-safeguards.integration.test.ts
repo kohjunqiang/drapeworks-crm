@@ -43,6 +43,7 @@ import { assertZohoConnectionWritable, disconnectZohoConnection, getZohoAccessCo
 import { commercialFromQuotation } from "@/lib/quotations/commercial-invoice";
 import { ZohoRequestRejectedError, ZohoRequestUncertainError } from "@/lib/zoho/books";
 import { confirmOrderInvoiceCustomer, confirmOrderInvoiceDeposit, createOrderInvoice, invoiceContext, reconcileOrderInvoice, saveInvoiceDocument } from "@/lib/invoices/service";
+import { PAYMENTS_GO_LIVE } from "@/lib/payments/legacy";
 import { GET as receiptPdfGet } from "@/app/api/orders/[orderId]/receipt/pdf/route";
 import { GET as invoicePdfGet } from "@/app/api/orders/[orderId]/invoice/pdf/route";
 
@@ -77,9 +78,14 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
   const STATUS_SEQUENCE = ["order_recorded", "quotation_sent", "deposit_received", "po_ready", "sent_to_vendor", "sent_logistic", "shipping_sg", "delivered_checked", "fulfilment", "installation_completed", "completed"];
   const seedOrder = async (status = "order_recorded") => {
     orderId = randomUUID();
-    leadId = randomUUID();
-    orderIds.push(orderId); leadIds.push(leadId);
-    await sql`insert into public.leads(id,customer_id,lead_ref,name,contact_channel,owner_id,lead_status,funnel_stage,first_initiated_at) values(${leadId}::uuid,${customerId}::uuid,${`SAFE-${leadId}`},'Safeguards lead','Other',${actor}::uuid,'Active','Qualify Lead',now())`.execute(db);
+    orderIds.push(orderId);
+    if (leadIds.length === 0) {
+      leadId = randomUUID();
+      leadIds.push(leadId);
+      await sql`insert into public.leads(id,customer_id,lead_ref,name,contact_channel,owner_id,lead_status,funnel_stage,first_initiated_at) values(${leadId}::uuid,${customerId}::uuid,${`SAFE-${leadId}`},'Safeguards lead','Other',${actor}::uuid,'Active','Qualify Lead',now())`.execute(db);
+    } else {
+      leadId = leadIds[0];
+    }
     await sql`insert into public.orders(id,customer_id,consultant_id,lead_id,seq_year,seq_num,display_id,property_type,development,site_address,unit_type,price_quoted_cents,deposit_cents,freight_mode,channel,extra_install_sgd_cents,discount_bps,is_draft,product_line) values(${orderId}::uuid,${customerId}::uuid,${actor}::uuid,${leadId}::uuid,2026,${Math.floor(Math.random()*900000000)+100000000},'','HDB','Synthetic','1 Test Way','4-room',473000,236500,'air','standard',0,0,false,'curtain')`.execute(db);
     // Status is trigger-maintained from order_status_events and transitions are
     // validated — walk the legal sequence event by event up to the target.
@@ -88,6 +94,28 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
     }
     return orderId;
   };
+  const makeLegacyOrder = async () => {
+    const beforeGoLive = new Date(new Date(PAYMENTS_GO_LIVE).getTime() - 24 * 60 * 60 * 1000).toISOString();
+    await sql`update public.orders set created_at=${beforeGoLive}::timestamptz where id=${orderId}::uuid`.execute(db);
+    await sql`update public.order_status_events set created_at=${beforeGoLive}::timestamptz where order_id=${orderId}::uuid and status='deposit_received'`.execute(db);
+  };
+
+  const sweepActorFixtures = async () => {
+    await db.transaction().execute(async (trx) => {
+      await sql`select set_config('app.allow_locked_order_delete','on',true)`.execute(trx);
+      await sql`delete from public.order_payments where order_id in (select id from public.orders where consultant_id=${actor}::uuid or customer_id in (select id from public.customers where created_by=${actor}::uuid))`.execute(trx);
+      await sql`delete from public.orders where consultant_id=${actor}::uuid or customer_id in (select id from public.customers where created_by=${actor}::uuid)`.execute(trx);
+    });
+    await sql`delete from public.appointment_events where lead_id in (select id from public.leads where owner_id=${actor}::uuid)`.execute(db);
+    await sql`delete from public.appointments where lead_id in (select id from public.leads where owner_id=${actor}::uuid)`.execute(db);
+    await sql`delete from public.lead_stage_events where lead_id in (select id from public.leads where owner_id=${actor}::uuid)`.execute(db);
+    await sql`delete from public.lead_interactions where lead_id in (select id from public.leads where owner_id=${actor}::uuid)`.execute(db);
+    await sql`delete from public.lead_import_baselines where lead_id in (select id from public.leads where owner_id=${actor}::uuid)`.execute(db);
+    await sql`delete from public.lead_legacy_import where lead_id in (select id from public.leads where owner_id=${actor}::uuid)`.execute(db);
+    await sql`delete from public.leads where owner_id=${actor}::uuid`.execute(db);
+    await sql`delete from public.customers where created_by=${actor}::uuid`.execute(db);
+  };
+
   const insertRow = async (table: string, columns: Record<string, unknown>) => {
     const keys = Object.keys(columns);
     const values = keys.map((key) => columns[key]);
@@ -161,6 +189,7 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
     mocks.contact.mockResolvedValue({ contact_id: "contact-9", contact_name: "Different customer", status: "active", contact_type: "customer" });
     mocks.createContact.mockResolvedValue({ contact_id: "contact-new", contact_name: "New contact" });
     mocks.invoicePdf.mockResolvedValue(new Uint8Array([37, 80, 68, 70]));
+    await sweepActorFixtures();
     await sql`insert into public.customers(id,name,mobile,created_by) values(${customerId}::uuid,'Safeguards customer','90000000',${actor}::uuid)`.execute(db);
   });
 
@@ -171,13 +200,18 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
     if (orderIds.length > 0) {
       await db.transaction().execute(async (trx) => {
         await sql`select set_config('app.allow_locked_order_delete','on',true)`.execute(trx);
+        await sql`delete from public.order_payments where order_id = any(${orderIds}::uuid[])`.execute(trx);
         await sql`delete from public.orders where id = any(${orderIds}::uuid[])`.execute(trx);
       });
     }
     if (leadIds.length > 0) {
       // FK children first — stage events/interactions belong to our lead.
+      await sql`delete from public.appointment_events where lead_id = any(${leadIds}::uuid[])`.execute(db);
+      await sql`delete from public.appointments where lead_id = any(${leadIds}::uuid[])`.execute(db);
       await sql`delete from public.lead_stage_events where lead_id = any(${leadIds}::uuid[])`.execute(db);
       await sql`delete from public.lead_interactions where lead_id = any(${leadIds}::uuid[])`.execute(db);
+      await sql`delete from public.lead_import_baselines where lead_id = any(${leadIds}::uuid[])`.execute(db);
+      await sql`delete from public.lead_legacy_import where lead_id = any(${leadIds}::uuid[])`.execute(db);
       await sql`delete from public.leads where id = any(${leadIds}::uuid[])`.execute(db);
     }
     await sql`delete from public.customers where id = any(${customerIds}::uuid[])`.execute(db);
@@ -188,14 +222,7 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
       // Anything this suite created but failed to clean (a red test mid-seed)
       // still belongs to the synthetic actor — sweep by ownership before the
       // profiles/auth.users delete, which FK-restricts on customers.created_by.
-      await db.transaction().execute(async (trx) => {
-        await sql`select set_config('app.allow_locked_order_delete','on',true)`.execute(trx);
-        await sql`delete from public.orders where consultant_id=${actor}::uuid or customer_id in (select id from public.customers where created_by=${actor}::uuid)`.execute(trx);
-      });
-      await sql`delete from public.lead_stage_events where lead_id in (select id from public.leads where owner_id=${actor}::uuid)`.execute(db);
-      await sql`delete from public.lead_interactions where lead_id in (select id from public.leads where owner_id=${actor}::uuid)`.execute(db);
-      await sql`delete from public.leads where owner_id=${actor}::uuid`.execute(db);
-      await sql`delete from public.customers where created_by=${actor}::uuid`.execute(db);
+      await sweepActorFixtures();
       await sql`delete from public.zoho_connections where environment=${ENV}`.execute(db);
       await sql`delete from public.profiles where id=${actor}::uuid`.execute(db);
       await sql`delete from auth.users where id=${actor}::uuid`.execute(db);
@@ -256,14 +283,19 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
   });
 
   describe("revertOrderStatus financial guard", () => {
+    const expectRevertRefusal = async (input: { orderId: string; expectedStatus: "quotation_sent" | "deposit_received"; reason: string }, message: string) => {
+      const result = await revertOrderStatus(input);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toContain(message);
+    };
+
     it.each([
       ["pending invoice claim on the quotation", { invoice_sync_state: "pending", invoice_claim_token: randomUUID(), invoice_claimed_at: new Date(), zoho_invoice_id: null }],
       ["a linked invoice", { zoho_invoice_id: "inv-1", invoice_sync_state: "created", invoice_created_at: new Date() }],
     ])("rejects quotation_sent with %s", async (_case, patch) => {
       await seedOrder("quotation_sent");
       await seedQuotation(orderId, patch);
-      await expect(revertOrderStatus({ orderId, expectedStatus: "quotation_sent", reason: "test revert" }))
-        .rejects.toThrow("cannot be reverted");
+      await expectRevertRefusal({ orderId, expectedStatus: "quotation_sent", reason: "test revert" }, "cannot be reverted");
     });
 
     it.each([
@@ -274,8 +306,7 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
     ])("rejects quotation_sent with ledger %s", async (_case, patch) => {
       await seedOrder("quotation_sent");
       await seedLedger(orderId, patch);
-      await expect(revertOrderStatus({ orderId, expectedStatus: "quotation_sent", reason: "test revert" }))
-        .rejects.toThrow("cannot be reverted");
+      await expectRevertRefusal({ orderId, expectedStatus: "quotation_sent", reason: "test revert" }, "cannot be reverted");
     });
 
     it.each([
@@ -284,15 +315,15 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
       ["an uncertain payment", { payment_state: "uncertain" }],
     ])("rejects deposit_received with ledger %s", async (_case, patch) => {
       await seedOrder("deposit_received");
+      await makeLegacyOrder();
       await seedLedger(orderId, patch);
-      await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "test revert" }))
-        .rejects.toThrow("cannot be reverted");
+      await expectRevertRefusal({ orderId, expectedStatus: "deposit_received", reason: "test revert" }, "cannot be reverted");
     });
 
     it("still reverts a quotation_sent order with no financial state", async () => {
       await seedOrder("quotation_sent");
-      await revertOrderStatus({ orderId, expectedStatus: "quotation_sent", reason: "test revert" });
-      const events = await db.selectFrom("order_status_events").select("status").where("order_id", "=", orderId).execute();
+      await expect(revertOrderStatus({ orderId, expectedStatus: "quotation_sent", reason: "test revert" })).resolves.toEqual({ ok: true });
+      const events = await db.selectFrom("order_status_events").select("status").where("order_id", "=", orderId).orderBy("created_at").orderBy("id").execute();
       expect(events.map((e) => e.status)).toEqual(["order_recorded", "quotation_sent", "order_recorded"]);
     });
   });

@@ -1,10 +1,10 @@
 import { OrderShipmentItems } from "./order-shipment-items";
 import Link from "next/link";
 
-import { formatSGD } from "@/lib/money";
+import { formatSGD, formatSgd } from "@/lib/money";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
 
-import { ExpiredChip, ExtendQuoteLink, formatValidUntil, productLineLabel, type OrdersVariant } from "./orders-table";
+import { ExpiredChip, ExtendQuoteLink, formatValidUntil, orderHref, productLineLabel, type OrdersVariant } from "./orders-table";
 import { DeclineQuoteDialog } from "./decline-quote-dialog";
 
 import { ContactChannelIcon } from "./contact-channel-icon";
@@ -18,6 +18,7 @@ type Props = {
   variant?: OrdersVariant;
   canDelete?: boolean;
   canSelect?: boolean;
+  emptyMessage?: string;
 };
 
 const SG_DATE = new Intl.DateTimeFormat("en-GB", {
@@ -31,7 +32,7 @@ function formatDate(d: Date | string | null): string {
   return SG_DATE.format(new Date(d));
 }
 
-export function OrdersCards({ orders, variant = "orders", canDelete = false, canSelect = false }: Props) {
+export function OrdersCards({ orders, variant = "orders", canDelete = false, canSelect = false, emptyMessage }: Props) {
   const fulfilment = variant === "orders";
   return (
     <div className="md:hidden space-y-3">
@@ -49,7 +50,7 @@ export function OrdersCards({ orders, variant = "orders", canDelete = false, can
                 }}
               />
             )}
-          <Link href={`/orders/${o.id}`} className="block min-w-0 flex-1 active:bg-slate-50">
+          <Link href={orderHref(o)} className="block min-w-0 flex-1 active:bg-slate-50">
           <div className="flex items-start justify-between gap-2 mb-2">
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 items-center gap-1.5 font-semibold text-slate-900">
@@ -62,13 +63,25 @@ export function OrdersCards({ orders, variant = "orders", canDelete = false, can
                   .join(" · ")}
               </div>
             </div>
-            <div className="flex items-center gap-1.5 font-semibold text-slate-900 text-sm">
-              {o.isStale && (
-                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700">
-                  Stale
-                </span>
+            <div className="flex flex-col items-end font-semibold text-slate-900 text-sm">
+              <div className="flex items-center gap-1.5">
+                {o.isStale && (
+                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700">
+                    Stale
+                  </span>
+                )}
+                {formatSGD(o.price_quoted_cents)}
+              </div>
+              {!o.paymentUnconfirmed && o.outstandingCents !== undefined && o.outstandingCents > 0 && (
+                <div className="mt-0.5 text-xs font-normal text-red-700">
+                  {formatSgd(o.outstandingCents)} outstanding
+                </div>
               )}
-              {formatSGD(o.price_quoted_cents)}
+              {o.paymentUnconfirmed && (
+                <div className="mt-0.5 text-xs font-normal text-amber-700">
+                  Payment unconfirmed
+                </div>
+              )}
             </div>
           </div>
           <div className="flex items-center justify-between gap-2 mt-3">
@@ -135,7 +148,7 @@ export function OrdersCards({ orders, variant = "orders", canDelete = false, can
       ))}
       {orders.length === 0 && (
         <div className="text-center py-12 text-sm text-slate-500">
-          No {variant === "quotes" ? "quotes" : variant === "declined" ? "declined quotes" : "orders"} match your filters.
+          {emptyMessage ?? `No ${variant === "quotes" ? "quotes" : variant === "declined" ? "declined quotes" : "orders"} match your filters.`}
         </div>
       )}
     </div>

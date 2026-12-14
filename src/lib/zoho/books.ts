@@ -708,6 +708,32 @@ export async function getZohoCustomerPayment(id: string): Promise<ZohoCustomerPa
   return json.payment;
 }
 
+export async function listZohoInvoicePayments(
+  customerId: string,
+  invoiceId: string,
+): Promise<ZohoCustomerPayment[]> {
+  const summaries = await listZohoCustomerPayments(customerId);
+  const candidates = [...new Map(summaries.map(payment => [payment.payment_id, payment])).values()];
+  const payments: ZohoCustomerPayment[] = [];
+  for (const summary of candidates) {
+    const payment = await getZohoCustomerPayment(summary.payment_id);
+    if (payment.payment_id !== summary.payment_id || payment.customer_id !== customerId || !Array.isArray(payment.invoices)) {
+      throw new UserFacingError("A Zoho payment could not be verified. Reconcile existing payments before continuing.");
+    }
+    if (payment.invoices.some((invoice) => invoice.invoice_id === invoiceId)) payments.push(payment);
+  }
+  return payments;
+}
+
+export async function findZohoPaymentsByReference(
+  customerId: string,
+  invoiceId: string,
+  reference: string,
+): Promise<ZohoCustomerPayment[]> {
+  const payments = await listZohoInvoicePayments(customerId, invoiceId);
+  return payments.filter((payment) => payment.reference_number === reference);
+}
+
 export async function createZohoCustomerPayment(input: {
   customerId: string;
   invoiceId: string;
@@ -716,6 +742,7 @@ export async function createZohoCustomerPayment(input: {
   referenceNumber: string;
   accountId: string;
   paymentMode: string;
+  description?: string;
 }): Promise<ZohoCustomerPayment> {
   const context = await financialWriteContext();
   requireScope(context, "ZohoBooks.customerpayments.CREATE", PAYMENTS_SCOPE_MESSAGE);
@@ -728,7 +755,7 @@ export async function createZohoCustomerPayment(input: {
       amount,
       date: input.date,
       reference_number: input.referenceNumber,
-      description: `Deposit received for ${input.referenceNumber}`,
+      description: input.description ?? `Deposit received for ${input.referenceNumber}`,
       account_id: input.accountId,
       invoices: [{ invoice_id: input.invoiceId, amount_applied: amount }],
     }),

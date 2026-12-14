@@ -15,6 +15,7 @@ import {
 
 import { advanceOrderStatusUi } from "@/lib/actions/status";
 import type { FulfilmentStatus } from "@/lib/db/schema";
+import { formatSgd } from "@/lib/money";
 import {
   requiresLocalDelivery,
   SHIPMENT_CATEGORY_LABELS,
@@ -24,6 +25,16 @@ import {
   CompletionPhotoUploader,
   type CompletionPhoto,
 } from "@/components/orders/completion-photo-uploader";
+
+type CompletionMoney = {
+  totalLabel: string;
+  totalCents: number;
+  paidCents: number;
+  outstandingCents: number;
+  inFlight: boolean;
+  settled: boolean;
+  isAdmin: boolean;
+};
 
 type Props = {
   orderId: string;
@@ -39,6 +50,8 @@ type Props = {
   manifestRecoveryHref?: string;
   invoiceTotalCents?: number;
   depositCents?: number;
+  legacy?: boolean;
+  completionMoney?: CompletionMoney;
   /** Invoice-workspace handoff: confirm the recorded CRM deposit explicitly. */
   invoiceReviewedDeposit?: boolean;
   /** Fingerprint of the invoice review shown to the user (invoiceReviewedDeposit mode). */
@@ -67,6 +80,8 @@ export function AdvanceStatusButton({
   manifestRecoveryHref,
   invoiceTotalCents = 0,
   depositCents = 0,
+  legacy = true,
+  completionMoney,
   invoiceReviewedDeposit = false,
   invoiceFingerprint,
   onRefreshReview,
@@ -78,6 +93,9 @@ export function AdvanceStatusButton({
   const [balanceReceivedConfirmed, setBalanceReceivedConfirmed] = useState(false);
   const completingOrder = currentStatus === "installation_completed";
   const completingInstallation = currentStatus === "fulfilment";
+  const useLegacyCompletion = completingOrder && (legacy || !completionMoney);
+  const paymentCompletion = completingOrder && !legacy && completionMoney ? completionMoney : null;
+  const completionBlocked = Boolean(paymentCompletion && (paymentCompletion.inFlight || paymentCompletion.outstandingCents > 0));
   const [photoUploading, setPhotoUploading] = useState(false);
   const manifestMissing = [
     "sent_to_vendor",
@@ -126,13 +144,23 @@ export function AdvanceStatusButton({
     setFieldErrors({});
   }
 
+  function goToPayments() {
+    setOpen(false);
+    window.setTimeout(() => {
+      const block = document.getElementById("order-money");
+      block?.scrollIntoView({ block: "start" });
+      block?.focus();
+    }, 0);
+  }
+
   function submit() {
     if (photoUploading) return;
     setActionError(null);
-    if (completingOrder && !balanceReceivedConfirmed) {
+    if (useLegacyCompletion && !balanceReceivedConfirmed) {
       setActionError("Confirm that the remaining balance has been received before completing this order.");
       return;
     }
+    if (completionBlocked) return;
     if (trackingMode) {
       const nextErrors: Record<string, string> = {};
       for (const shipment of shipments) {
@@ -166,7 +194,7 @@ export function AdvanceStatusButton({
           orderId,
           expectedStatus: currentStatus,
           note: note || undefined,
-          balanceReceivedConfirmed: completingOrder ? balanceReceivedConfirmed : undefined,
+          balanceReceivedConfirmed: useLegacyCompletion ? balanceReceivedConfirmed : undefined,
           invoiceReviewedDeposit: invoiceReviewedDeposit || undefined,
           invoiceFingerprint: invoiceReviewedDeposit ? invoiceFingerprint : undefined,
           shipmentNumbers: trackingMode
@@ -237,6 +265,7 @@ export function AdvanceStatusButton({
           setActionError(null);
           setBalanceReceivedConfirmed(false);
           setOpen(true);
+          if (completingOrder && !legacy) router.refresh();
         }}
         disabled={pending || trackingIncomplete || manifestMissing}
         className={`${invoiceReviewedDeposit ? "h-11 whitespace-normal px-4 leading-snug" : "px-3 py-1.5"} text-xs sm:text-sm bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white rounded font-medium`}
@@ -247,7 +276,7 @@ export function AdvanceStatusButton({
             ? "No shipment orders found"
             : trackingIncomplete
               ? "Complete shipment arrivals first"
-            : completingOrder ? "Confirm balance received" : completingInstallation ? "Mark installation completed" : (ctaLabel ?? "Advance →")}
+            : completingOrder ? (useLegacyCompletion ? "Confirm balance received" : "Complete order") : completingInstallation ? "Mark installation completed" : (ctaLabel ?? "Advance →")}
       </button>
       <Dialog
         open={open}
@@ -264,7 +293,7 @@ export function AdvanceStatusButton({
                 : completingInstallation
                 ? "Mark installation completed"
                 : completingOrder
-                ? "Confirm remaining balance received"
+                ? (useLegacyCompletion ? "Confirm remaining balance received" : "Complete order")
                 : directOnlyLocalStep
                 ? "Continue direct shipments"
                 : trackingMode === "local"
@@ -277,7 +306,7 @@ export function AdvanceStatusButton({
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
-            {completingOrder && (
+            {useLegacyCompletion && (
               <div className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3">
                 <p className="text-sm text-slate-700">
                   Installation is completed. Confirm the final amount, deposit collected, and receipt of the remaining balance to close this order.
@@ -306,6 +335,63 @@ export function AdvanceStatusButton({
                   />
                   I confirm the final order amount and deposit collected above are correct, and the remaining balance has been received in full.
                 </label>
+              </div>
+            )}
+            {paymentCompletion && (
+              <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <dl className="divide-y divide-slate-200 text-sm">
+                  <div className="flex justify-between gap-3 py-2">
+                    <dt className="text-slate-600">{paymentCompletion.totalLabel}</dt>
+                    <dd className="whitespace-nowrap font-semibold tabular-nums text-slate-900">{formatSgd(paymentCompletion.totalCents)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3 py-2">
+                    <dt className="text-slate-600">Paid</dt>
+                    <dd className="whitespace-nowrap font-semibold tabular-nums text-emerald-700">{formatSgd(paymentCompletion.paidCents)}</dd>
+                  </div>
+                  <div className="flex justify-between gap-3 py-2">
+                    <dt className="text-slate-600">Outstanding</dt>
+                    <dd className={`whitespace-nowrap font-semibold tabular-nums ${paymentCompletion.outstandingCents > 0 ? "text-red-700" : "text-slate-900"}`}>{formatSgd(paymentCompletion.outstandingCents)}</dd>
+                  </div>
+                </dl>
+                {paymentCompletion.inFlight ? (
+                  <div role="alert" className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                    <p>A payment is still being confirmed with Zoho. An admin must finish it before this order can be completed.</p>
+                    {paymentCompletion.isAdmin && (
+                      <button
+                        type="button"
+                        onClick={goToPayments}
+                        className="mt-2 inline-flex min-h-11 items-center rounded border border-amber-300 bg-white px-3 text-sm font-medium text-amber-800 hover:bg-amber-100"
+                      >
+                        Go to payments
+                      </button>
+                    )}
+                  </div>
+                ) : paymentCompletion.outstandingCents > 0 ? (
+                  <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+                    <p>
+                      {paymentCompletion.isAdmin
+                        ? `${formatSgd(paymentCompletion.outstandingCents)} outstanding. Record the balance or a settlement first.`
+                        : `${formatSgd(paymentCompletion.outstandingCents)} outstanding — an admin must record the balance before completion.`}
+                    </p>
+                    {paymentCompletion.isAdmin && (
+                      <button
+                        type="button"
+                        onClick={goToPayments}
+                        className="mt-2 inline-flex min-h-11 items-center rounded border border-red-300 bg-white px-3 text-sm font-medium text-red-700 hover:bg-red-50"
+                      >
+                        Go to payments
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <p role="status" className="rounded border border-emerald-200 bg-emerald-50 p-3 text-sm font-medium text-emerald-800">
+                    {paymentCompletion.outstandingCents < 0
+                      ? `Overpaid ${formatSgd(Math.abs(paymentCompletion.outstandingCents))}`
+                      : paymentCompletion.settled
+                        ? "Settled"
+                        : "Paid in full"}
+                  </p>
+                )}
               </div>
             )}
             {invoiceReviewedDeposit && (
@@ -464,17 +550,21 @@ export function AdvanceStatusButton({
                 />
               </div>
             )}
-            <label htmlFor="advance-note" className="block text-xs font-medium text-slate-600">
-              Note (optional)
-            </label>
-            <textarea
-              id="advance-note"
-              rows={3}
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder={trackingMode ? "Optional handover note" : undefined}
-              className="w-full px-3 py-2 border border-slate-200 rounded text-sm focus:outline-none focus:border-teal-500 bg-white"
-            />
+            {!completionBlocked && (
+              <>
+                <label htmlFor="advance-note" className="block text-xs font-medium text-slate-600">
+                  Note (optional)
+                </label>
+                <textarea
+                  id="advance-note"
+                  rows={3}
+                  value={note}
+                  onChange={(e) => setNote(e.target.value)}
+                  placeholder={trackingMode ? "Optional handover note" : undefined}
+                  className="w-full px-3 py-2 border border-slate-200 rounded text-sm focus:outline-none focus:border-teal-500 bg-white"
+                />
+              </>
+            )}
             <DialogActionBar className={invoiceReviewedDeposit ? "flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:items-center sm:justify-end" : "flex items-center justify-end gap-2 pt-2"}>
               <button
                 type="button"
@@ -482,9 +572,9 @@ export function AdvanceStatusButton({
                 disabled={pending || photoUploading}
                 className={invoiceReviewedDeposit ? "h-11 w-full px-4 text-sm text-slate-600 hover:text-slate-900 sm:w-auto" : "px-3 py-1.5 text-sm text-slate-600 hover:text-slate-900"}
               >
-                Cancel
+                {completionBlocked ? "Close" : "Cancel"}
               </button>
-              {invoiceReviewedDeposit && actionError ? (
+              {!completionBlocked && (invoiceReviewedDeposit && actionError ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -499,7 +589,7 @@ export function AdvanceStatusButton({
               <button
                 type="button"
                 onClick={submit}
-                disabled={pending || photoUploading || (completingOrder && !balanceReceivedConfirmed)}
+                disabled={pending || photoUploading || (useLegacyCompletion && !balanceReceivedConfirmed)}
                 className={invoiceReviewedDeposit ? "h-11 w-full whitespace-normal px-4 text-sm leading-snug bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white rounded font-medium sm:w-auto" : "px-4 py-1.5 text-sm bg-orange-600 hover:bg-orange-700 disabled:bg-slate-300 text-white rounded font-medium"}
               >
                 {photoUploading
@@ -509,7 +599,7 @@ export function AdvanceStatusButton({
                     : completingInstallation
                       ? "Confirm installation completed"
                       : completingOrder
-                      ? "Confirm balance completed"
+                      ? (useLegacyCompletion ? "Confirm balance completed" : "Complete order")
                       : directOnlyLocalStep
                       ? "Continue — direct shipments"
                       : trackingMode === "local"
@@ -522,7 +612,7 @@ export function AdvanceStatusButton({
                             ? "Verify invoice & confirm deposit"
                           : (ctaLabel ?? "Advance")}
               </button>
-              )}
+              ))}
             </DialogActionBar>
           </div>
         </DialogContent>

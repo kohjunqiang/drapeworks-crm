@@ -9,11 +9,29 @@ const mocks = vi.hoisted(() => ({
   ensureZohoInvoiceForOrder: vi.fn(),
   requireSession: vi.fn(),
   prepareInvoiceDepositReview: vi.fn(),
+  assertInvoiceDepositReview: vi.fn(),
+  sqlStatements: [] as { text: string; values: unknown[]; executor: unknown }[],
+  sqlRows: vi.fn(),
+  loadIsLegacyOrder: vi.fn(),
+  loadOrderMoney: vi.fn(),
   // The order row the Phase 18 deposit gate reads before any Zoho call.
   depositOrder: undefined as Record<string, unknown> | undefined,
 }));
 vi.mock("@/lib/quotations/commercial-store", () => ({ loadCommercialSnapshot: mocks.loadCommercialSnapshot }));
 vi.mock("server-only", () => ({}));
+vi.mock("kysely", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("kysely")>();
+  return {
+    ...actual,
+    sql: (strings: TemplateStringsArray, ...values: unknown[]) => ({
+      execute: async (executor: unknown) => {
+        const text = strings.join("?");
+        mocks.sqlStatements.push({ text, values, executor });
+        return { rows: mocks.sqlRows(text, values) ?? [] };
+      },
+    }),
+  };
+});
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.requireRole, requireSession: mocks.requireSession }));
 vi.mock("@/lib/db/kysely", () => ({ db: {
@@ -26,9 +44,14 @@ vi.mock("@/lib/db/kysely", () => ({ db: {
     return chain;
   },
 } }));
-vi.mock("@/lib/invoices/service", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/invoices/service")>()),
+vi.mock("@/lib/invoices/service", () => ({
   prepareInvoiceDepositReview: mocks.prepareInvoiceDepositReview,
+  assertInvoiceDepositReview: mocks.assertInvoiceDepositReview,
+}));
+vi.mock("@/lib/payments/legacy", () => ({ loadIsLegacyOrder: mocks.loadIsLegacyOrder }));
+vi.mock("@/lib/payments/money", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/payments/money")>()),
+  loadOrderMoney: mocks.loadOrderMoney,
 }));
 vi.mock("@/lib/actions/quotations", () => ({ ensureZohoInvoiceForOrder: mocks.ensureZohoInvoiceForOrder }));
 vi.mock("@/lib/logistics/load", () => ({ loadOrderShipmentState: mocks.load }));
@@ -146,44 +169,98 @@ const arrivedShipmentState = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.sqlStatements.length = 0;
+  mocks.depositOrder = undefined;
+  mocks.assertInvoiceDepositReview.mockResolvedValue(undefined);
   mocks.loadCommercialSnapshot.mockResolvedValue({ state: "synced", synced_fingerprint: "commercial-fingerprint", invoice_id: "inv-1" });
   mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
+  mocks.sqlRows.mockReturnValue([]);
+  mocks.loadIsLegacyOrder.mockResolvedValue(false);
+  mocks.loadOrderMoney.mockResolvedValue({ inFlight: false, outstandingCents: 0 });
 });
 
-describe("order completion payment confirmation", () => {
-  it("marks installation completed without requesting payment confirmation", async () => {
+describe("order completion payment gate", () => {
+  it("marks installation completed without a payment gate", async () => {
     const { values } = setupOrder("fulfilment");
     await advanceOrderStatus({ orderId, expectedStatus: "fulfilment" });
     expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "installation_completed", note: null }));
   });
 
-  it.each([undefined, false, "true", 1])("rejects completion with confirmation %s", async (confirmation) => {
-    const { trx } = setupOrder();
-    await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed", balanceReceivedConfirmed: confirmation })).rejects.toThrow();
-    expect(trx.insertInto).not.toHaveBeenCalled();
-  });
-
-  it("records explicit receipt confirmation and the operator in the completion event", async () => {
+  it.each([true, false])("ignores the old confirmation checkbox (%s) on a non-legacy order", async (confirmation) => {
     const { values } = setupOrder();
-    await advanceOrderStatus({ orderId, expectedStatus: "installation_completed", balanceReceivedConfirmed: true, note: " Paid by PayNow " });
+    await advanceOrderStatus({ orderId, expectedStatus: "installation_completed", balanceReceivedConfirmed: confirmation, note: " Paid by PayNow " });
     expect(values).toHaveBeenCalledWith({
       order_id: orderId,
       status: "completed",
-      note: "Confirmed remaining balance received in full.\n\nPaid by PayNow",
+      note: "Paid by PayNow",
       created_by: "ops-user",
     });
+  });
+
+  it("does not write the old magic note when no operator note was supplied", async () => {
+    const { values } = setupOrder();
+    await advanceOrderStatus({ orderId, expectedStatus: "installation_completed" });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "completed", note: null }));
     expect(mocks.revalidatePath).toHaveBeenCalledWith(`/orders/${orderId}`);
   });
 
-  it("preserves confirmation when no optional note was supplied", async () => {
-    const { values } = setupOrder();
-    await advanceOrderStatus({ orderId, expectedStatus: "installation_completed", balanceReceivedConfirmed: true });
-    expect(values).toHaveBeenCalledWith(expect.objectContaining({ note: "Confirmed remaining balance received in full." }));
+  it("refuses completion with outstanding money using the ops wording", async () => {
+    mocks.loadOrderMoney.mockResolvedValue({ inFlight: false, outstandingCents: 123_400 });
+    const { trx } = setupOrder();
+    await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed" }))
+      .rejects.toThrow("S$1,234 outstanding — an admin must record the balance before completion.");
+    expect(trx.insertInto).not.toHaveBeenCalled();
   });
 
-  it("still rejects stale submissions even with receipt confirmation", async () => {
+  it("refuses completion with outstanding money using the admin wording", async () => {
+    mocks.requireRole.mockResolvedValue({ user: { id: "admin-user" }, profile: { role: "admin" } });
+    mocks.loadOrderMoney.mockResolvedValue({ inFlight: false, outstandingCents: 123_400 });
+    const { trx } = setupOrder();
+    await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed" }))
+      .rejects.toThrow("S$1,234 outstanding. Record the balance or a settlement first.");
+    expect(trx.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("refuses completion while a payment is in flight", async () => {
+    mocks.loadOrderMoney.mockResolvedValue({ inFlight: true, outstandingCents: 0 });
+    const { trx } = setupOrder();
+    await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed" }))
+      .rejects.toThrow("A payment is still being confirmed with Zoho. An admin must finish it before this order can be completed.");
+    expect(trx.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when completion money cannot be loaded", async () => {
+    mocks.loadOrderMoney.mockResolvedValue(null);
+    const { trx } = setupOrder();
+    await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed" }))
+      .rejects.toThrow("Order payment details are unavailable. Refresh.");
+    expect(trx.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("legacy orders still require the checkbox and are not gated on outstanding money", async () => {
+    mocks.loadIsLegacyOrder.mockResolvedValue(true);
+    mocks.loadOrderMoney.mockResolvedValue({ inFlight: false, outstandingCents: 123_400 });
+    const { trx } = setupOrder();
+    await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed" }))
+      .rejects.toThrow("Confirm that the remaining balance has been received before completing this order.");
+    expect(mocks.loadOrderMoney).not.toHaveBeenCalled();
+    expect(trx.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("legacy orders keep the confirmation note when the checkbox is ticked", async () => {
+    mocks.loadIsLegacyOrder.mockResolvedValue(true);
+    mocks.loadOrderMoney.mockResolvedValue({ inFlight: false, outstandingCents: 123_400 });
+    const { values } = setupOrder();
+    await advanceOrderStatus({ orderId, expectedStatus: "installation_completed", balanceReceivedConfirmed: true, note: " Paid by PayNow " });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({
+      status: "completed",
+      note: "Confirmed remaining balance received in full.\n\nPaid by PayNow",
+    }));
+  });
+
+  it("still rejects stale submissions", async () => {
     const { trx } = setupOrder("completed");
-    await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed", balanceReceivedConfirmed: true })).rejects.toThrow("already changed");
+    await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed" })).rejects.toThrow("already changed");
     expect(trx.insertInto).not.toHaveBeenCalled();
   });
 
@@ -216,6 +293,104 @@ describe("deposit payment in-flight guard", () => {
 
     await advanceOrderStatus({ orderId, expectedStatus: "deposit_received" });
     expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "po_ready" }));
+  });
+});
+
+describe("revert below deposit received payment guard", () => {
+  beforeEach(() => {
+    mocks.requireRole.mockResolvedValue({ user: { id: "admin-user" }, profile: { role: "admin" } });
+  });
+
+  it("locks the order first and refuses while any payment row is live", async () => {
+    mocks.sqlRows.mockImplementation((text: string) => text.includes("select exists(") && text.includes("public.order_payments")
+      ? [{ has_live_payment: true }]
+      : []);
+    const { values, lockedTables } = setupOrder("deposit_received");
+
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Deposit recorded twice" }))
+      .resolves.toEqual({ ok: false, error: "Void the recorded payments before reverting below Deposit Received." });
+    expect(lockedTables[0]).toBe("orders");
+    expect(values).not.toHaveBeenCalled();
+  });
+
+  it("allows the revert when every payment row is voided or released", async () => {
+    mocks.sqlRows.mockImplementation((text: string) => text.includes("select exists(") && text.includes("public.order_payments")
+      ? [{ has_live_payment: false }]
+      : []);
+    const { values } = setupOrder("deposit_received");
+
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Deposit recorded twice" }))
+      .resolves.toEqual({ ok: true });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({
+      status: "quotation_sent",
+      note: "[REVERTED] Deposit recorded twice",
+    }));
+  });
+
+  it("returns a validation result instead of throwing for malformed input", async () => {
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "" }))
+      .resolves.toEqual({ ok: false, error: "Reason required" });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a pending ledger payment", { payment_id: null, payment_state: "pending", claim_token: null, claim_kind: null, legacy_unresolved: false }],
+    ["an uncertain ledger payment", { payment_id: null, payment_state: "uncertain", claim_token: null, claim_kind: null, legacy_unresolved: false }],
+    ["a ledger claim token", { payment_id: null, payment_state: "idle", claim_token: "claim-1", claim_kind: "payment", legacy_unresolved: false }],
+    ["an unresolved legacy ledger operation", { payment_id: null, payment_state: "idle", claim_token: null, claim_kind: null, legacy_unresolved: true }],
+  ])("non-legacy revert keeps the ledger in-flight guard for %s", async (_label, ledger) => {
+    mocks.sqlRows.mockImplementation((text: string) => {
+      if (text.includes("select payment_id, payment_state, claim_token, claim_kind, legacy_unresolved")) return [ledger];
+      if (text.includes("select exists(") && text.includes("public.order_payments")) return [{ has_live_payment: false }];
+      return [];
+    });
+    const { values } = setupOrder("deposit_received");
+
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Deposit recorded twice" }))
+      .resolves.toEqual({ ok: false, error: "This order has a pending or recorded Zoho deposit payment and cannot be reverted from Deposit Received" });
+    expect(values).not.toHaveBeenCalled();
+  });
+
+  it("non-legacy revert refuses when the ledger deposit row is voided", async () => {
+    mocks.sqlRows.mockImplementation((text: string) => {
+      if (text.includes("select payment_id, payment_state, claim_token, claim_kind, legacy_unresolved")) {
+        return [{ payment_id: "zoho-deposit-1", payment_state: "linked", claim_token: null, claim_kind: null, legacy_unresolved: false }];
+      }
+      if (text.includes("select voided_at") && text.includes("public.order_payments")) return [{ voided_at: new Date() }];
+      if (text.includes("select exists(") && text.includes("public.order_payments")) return [{ has_live_payment: false }];
+      return [];
+    });
+    const { values } = setupOrder("deposit_received");
+
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Deposit recorded twice" }))
+      .resolves.toEqual({ ok: false, error: "Reconcile the Zoho deposit before reverting." });
+    expect(values).not.toHaveBeenCalled();
+  });
+
+  it("legacy orders keep the old Zoho deposit guard", async () => {
+    mocks.loadIsLegacyOrder.mockResolvedValue(true);
+    const { values } = setupOrder("deposit_received", {
+      quotation: { payment_sync_state: "pending", zoho_payment_id: null },
+    });
+
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Deposit recorded twice" }))
+      .resolves.toEqual({
+        ok: false,
+        error: "This order has a pending or recorded Zoho deposit payment and cannot be reverted from Deposit Received",
+      });
+    expect(values).not.toHaveBeenCalled();
+  });
+
+  it("legacy orders are not gated on order_payments rows", async () => {
+    mocks.loadIsLegacyOrder.mockResolvedValue(true);
+    mocks.sqlRows.mockImplementation((text: string) => text.includes("select exists(") && text.includes("public.order_payments")
+      ? [{ has_live_payment: true }]
+      : []);
+    const { values } = setupOrder("deposit_received");
+
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Legacy deposit correction" }))
+      .resolves.toEqual({ ok: true });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "quotation_sent" }));
   });
 });
 
@@ -441,6 +616,37 @@ describe("tracking numbers on arrived shipments during a manual advance", () => 
   });
 });
 
+describe("invoice-reviewed deposit payment row", () => {
+  const input = { orderId, expectedStatus: "quotation_sent", invoiceReviewedDeposit: true, invoiceFingerprint: "fp-1" };
+
+  beforeEach(() => {
+    mocks.requireRole.mockResolvedValue({ user: { id: "admin-user" }, profile: { role: "admin" } });
+    mocks.depositOrder = { current_status: "quotation_sent", declined_at: null, stage: "quote" };
+    mocks.prepareInvoiceDepositReview.mockResolvedValue({ review: "context" });
+  });
+
+  it("inserts the CRM-recorded deposit in the same transaction after the status event", async () => {
+    const { values, trx } = setupOrder("quotation_sent", { total: 473000, deposit: 236500 });
+
+    await advanceOrderStatus(input);
+
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "deposit_received", created_by: "admin-user" }));
+    const paymentInsert = mocks.sqlStatements.find((statement) => statement.text.includes("insert into public.order_payments"));
+    expect(paymentInsert).toBeDefined();
+    expect(paymentInsert?.executor).toBe(trx);
+    expect(paymentInsert?.text).toContain("'crm_recorded'");
+    expect(paymentInsert?.text).toContain("on conflict do nothing");
+    expect(paymentInsert?.text).not.toContain("on conflict (");
+    expect(paymentInsert?.values).toEqual([
+      orderId,
+      236500,
+      expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+      null,
+      "admin-user",
+    ]);
+  });
+});
+
 describe("retired generic deposit transition", () => {
   it("requires the invoice-owned verified flow and never touches estimates", async () => {
     const result=await advanceOrderStatusUi({orderId,expectedStatus:"quotation_sent"});
@@ -489,7 +695,7 @@ describe("quote visibility and the admin-only deposit", () => {
     mocks.requireRole.mockResolvedValue({ user: { id: "admin-user" }, profile: { role: "admin" } });
     const { values } = setupOrder("quotation_sent", { declinedAt: new Date("2026-12-10T00:00:00Z") });
     await expect(revertOrderStatus({ orderId, expectedStatus: "quotation_sent", reason: "Sent by mistake" }))
-      .rejects.toThrow("This quote is declined. An admin can un-decline it before it changes again.");
+      .resolves.toEqual({ ok: false, error: "This quote is declined. An admin can un-decline it before it changes again." });
     expect(values).not.toHaveBeenCalled();
   });
 

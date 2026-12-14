@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { bandRefusal, followedJobFor, guardErrorMessage, jobBand, liveJobs } from "./job-band";
+import { bandRefusal, followedJobFor, guardErrorMessage, jobBand, liveJobs, liveLeadWriteError } from "./job-band";
 
 // Phase 18 §D band table and the refusal copy variants (PM S9 / UI B).
 
@@ -88,5 +88,26 @@ describe("guardErrorMessage", () => {
   it("ignores any other error", () => {
     expect(guardErrorMessage(new Error("deadlock detected"), "Lost")).toBeNull();
     expect(guardErrorMessage(null, "Lost")).toBeNull();
+  });
+});
+
+describe("liveLeadWriteError", () => {
+  it("maps the one-live-lead unique race to the reload copy", () => {
+    const byConstraint = Object.assign(new Error("duplicate key"), {
+      code: "23505",
+      constraint: "leads_one_live_per_customer_idx",
+    });
+    const byMessage = Object.assign(new Error("duplicate key value violates unique constraint \"leads_one_live_per_customer_idx\""), {
+      code: "23505",
+    });
+    expect(liveLeadWriteError(byConstraint)).toBe("This customer already has an open lead. Reload the page and open it instead.");
+    expect(liveLeadWriteError(byMessage)).toBe("This customer already has an open lead. Reload the page and open it instead.");
+  });
+
+  it("keeps the guard mapping and ignores unrelated or differently constrained errors", () => {
+    const guard = Object.assign(new Error("lead_stage_owned_by_job: cannot move this lead to Lost while job DW-2026-0301 owns its stage"), { code: "P18BG" });
+    expect(liveLeadWriteError(guard, "Lost")).toBe("This lead follows quote DW-2026-0301. Decline the quote to mark it lost.");
+    expect(liveLeadWriteError(Object.assign(new Error("duplicate key"), { code: "23505", constraint: "orders_submission_key_unique" }))).toBeNull();
+    expect(liveLeadWriteError(new Error("deadlock detected"))).toBeNull();
   });
 });

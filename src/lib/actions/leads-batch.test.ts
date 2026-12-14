@@ -294,6 +294,21 @@ describe("saveLeadBatch", () => {
     expect(mocks.updates[0].set).toMatchObject({ action_detail: multiline });
   });
 
+  it("maps a raced one-live-lead unique violation to a definitive batch error", async () => {
+    mocks.rows[idA] = row(idA, { customer_id: null });
+    mocks.findOrCreateCustomer.mockRejectedValue(Object.assign(new Error("duplicate key"), {
+      code: "23505",
+      constraint: "leads_one_live_per_customer_idx",
+    }));
+    const result = await saveLeadBatch({ leads: [item(idA, { name: "Renamed" })] });
+    expect(result).toEqual({ ok: false, errors: [{
+      leadId: "", kind: "validation",
+      message: "This customer already has an open lead. Reload the page and open it instead.",
+    }] });
+    expect(mocks.updateTable).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
   it("propagates the role guard before opening a transaction", async () => {
     mocks.requireRole.mockRejectedValue(new Error("forbidden"));
     await expect(saveLeadBatch({ leads: [item(idA, { name: "Renamed" })] })).rejects.toThrow("forbidden");

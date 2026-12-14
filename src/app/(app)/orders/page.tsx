@@ -33,6 +33,8 @@ import { todayInSingapore } from "@/lib/leads/sg-date";
 import { formatSGD } from "@/lib/money";
 import { opsOrderFilterSql } from "@/lib/orders/visibility";
 import { loadJobQuoteFacts, quoteDateFacts, type JobQuoteFacts } from "@/lib/orders/quote-facts";
+import { legacyOrderSql } from "@/lib/payments/legacy";
+import { loadOrderMoneyMany } from "@/lib/payments/money";
 import {
   ORDER_TAB_STATUSES,
   QUOTE_TAB_STATUSES,
@@ -74,6 +76,7 @@ type SearchParams = {
   sort?: string;
   dir?: string;
   zohoAttention?: string;
+  outstanding?: string;
   page?: string;
 };
 
@@ -83,6 +86,21 @@ type SortDirection = "asc" | "desc";
 
 function isOrderSort(value: string | undefined): value is OrderSort {
   return value === "identifier" || value === "status";
+}
+
+function outstandingRowsSql() {
+  return sql<boolean>`
+    orders.stage = 'order'
+    and not (${legacyOrderSql()})
+    and exists (
+      select 1 from public.order_money om
+      where om.order_id = orders.id
+        and (
+          om.in_flight
+          or (om.outstanding_cents > 0 and orders.current_status in ('installation_completed', 'completed'))
+        )
+    )
+  `;
 }
 
 export default async function OrdersDashboardPage({
@@ -99,6 +117,7 @@ export default async function OrdersDashboardPage({
     sort: sortRaw,
     dir: directionRaw,
     zohoAttention: zohoAttentionRaw,
+    outstanding: outstandingRaw,
     page: pageRaw,
   } = await searchParams;
   const session = await requireSession();
@@ -119,6 +138,8 @@ export default async function OrdersDashboardPage({
   const sort: OrderSort = hasExplicitSort ? sortRaw : "identifier";
   const direction: SortDirection = directionRaw === "desc" ? "desc" : "asc";
   const zohoAttention = zohoAttentionRaw === "1";
+  const isAdmin = session.profile.role === "admin";
+  const outstanding = isAdmin && outstandingRaw === "1" && listTab === "orders";
 
   // Stat counts.
   const counts = await db
@@ -178,6 +199,14 @@ export default async function OrdersDashboardPage({
     .where("stage", "=", "quote")
     .executeTakeFirstOrThrow();
 
+  const outstandingCountRow = isAdmin && listTab === "orders" ? await db
+    .selectFrom("orders")
+    .select((eb) => eb.fn.countAll<string>().as("count"))
+    .where(opsOrderFilterSql(session))
+    .where(outstandingRowsSql())
+    .executeTakeFirstOrThrow() : null;
+  const outstandingCount = outstandingCountRow ? Number(outstandingCountRow.count) : undefined;
+
   // Orders list with filters. Left join to profiles in case consultant_id is
   // null for legacy/seed rows.
   let listQ = db
@@ -220,9 +249,9 @@ export default async function OrdersDashboardPage({
     if (status && status !== "all") listQ = listQ.where("orders.current_status", "=", status);
   } else {
     listQ = listQ.where("orders.stage", "=", "order");
-    if (status && status !== "all") {
+    if (!outstanding && status && status !== "all") {
       listQ = listQ.where("orders.current_status", "=", status);
-    } else if (status !== "all") {
+    } else if (!outstanding && status !== "all") {
       listQ = listQ.where("orders.current_status", "in", DEFAULT_ORDER_LIST_STATUSES.filter(
         (value) => !(QUOTE_TAB_STATUSES as readonly string[]).includes(value),
       ));
@@ -240,6 +269,10 @@ export default async function OrdersDashboardPage({
     )`);
   }
 
+  if (outstanding) {
+    listQ = listQ.where(outstandingRowsSql());
+  }
+
   if (q) {
     listQ = listQ.where((eb) => orderSearch(eb, q));
   }
@@ -249,6 +282,10 @@ export default async function OrdersDashboardPage({
     .executeTakeFirstOrThrow();
   const totalOrders = Number(totalRow.count);
   const pagination = orderPagination(pageRaw, totalOrders);
+
+  if (outstanding) {
+    listQ = listQ.orderBy(sql<number>`case when orders.current_status = 'installation_completed' then 0 else 1 end`, "asc");
+  }
 
   if (sort === "identifier") {
     listQ = listQ.orderBy(
@@ -277,6 +314,8 @@ export default async function OrdersDashboardPage({
     .limit(ORDER_PAGE_SIZE)
     .offset(pagination.offset)
     .execute();
+
+  const orderMoney = outstanding ? await loadOrderMoneyMany(db, rows.map((row) => row.id)) : null;
 
   let freightQuery = db.selectFrom("order_shipments")
     .innerJoin("orders", "orders.id", "order_shipments.order_id")
@@ -404,6 +443,10 @@ export default async function OrdersDashboardPage({
     installation_date: r.installation_date,
     current_status: r.current_status,
     price_quoted_cents: r.price_quoted_cents,
+    ...(outstanding ? {
+      outstandingCents: orderMoney?.get(r.id)?.outstandingCents ?? 0,
+      paymentUnconfirmed: orderMoney?.get(r.id)?.inFlight ?? false,
+    } : {}),
     consultant_name:
       r.consultant_name?.trim() ||
       (r.consultant_email ? r.consultant_email.split("@")[0] : null),
@@ -481,6 +524,7 @@ export default async function OrdersDashboardPage({
     if (consultantId) params.set("consultant", consultantId);
     if (productLine) params.set("product", productLine);
     if (zohoAttention) params.set("zohoAttention", "1");
+    if (outstanding) params.set("outstanding", "1");
     if (hasExplicitSort) {
       params.set("sort", sort);
       params.set("dir", direction);
@@ -524,7 +568,8 @@ export default async function OrdersDashboardPage({
   const tabClass = (selected: boolean) => `inline-flex min-h-11 items-center whitespace-nowrap rounded-lg px-2 py-2 text-xs sm:min-h-0 font-medium transition-colors sm:px-4 sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${selected ? "bg-slate-900 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"}`;
   const TAB_LABELS: Record<OrdersTab, string> = { quotes: "Quotes", orders: "Orders", declined: "Declined" };
   const otherTabs = (["quotes", "orders", "declined"] as const).filter((value) => value !== listTab);
-  const filtersActive = Boolean(q || status || consultantId || productLine || zohoAttention);
+  const filtersActive = Boolean(q || status || consultantId || productLine || zohoAttention || outstanding);
+  const emptyMessage = outstanding ? "Nothing outstanding. No installed or completed order is waiting on payment." : undefined;
 
   return (
     <OrderSelectionProvider
@@ -580,6 +625,13 @@ export default async function OrdersDashboardPage({
         </div>
       )}
 
+      {outstanding && (
+        <div className="mb-5 flex flex-col gap-2 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-950 sm:flex-row sm:items-center sm:justify-between">
+          <span>Showing orders with outstanding or unconfirmed payments.</span>
+          <Link href="/orders" className="font-medium underline">Clear outstanding filter</Link>
+        </div>
+      )}
+
       <OrdersStats
         openQuotes={openQuotes ? {
           count: Number(openQuotes.count),
@@ -606,14 +658,16 @@ export default async function OrdersDashboardPage({
           sort: hasExplicitSort ? sort : undefined,
           dir: hasExplicitSort ? direction : undefined,
           zohoAttention,
+          outstanding,
         }}
+        outstandingCount={isAdmin && listTab === "orders" ? outstandingCount : undefined}
         consultants={consultants}
         tab={tab ?? undefined}
         statusOptions={tab ? tabStatuses(tab) : ORDER_TAB_STATUSES}
         defaultStatusLabel={listTab === "quotes" ? "Open quotes" : "Current orders"}
       />
 
-      {orders.length === 0 && q && (status !== "all" || consultantId || productLine || zohoAttention) && (
+      {orders.length === 0 && q && (status !== "all" || consultantId || productLine || zohoAttention || outstanding) && (
         <div className="mb-4 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">
           Your search is limited by the selected filters. {" "}
           <Link
@@ -672,8 +726,9 @@ export default async function OrdersDashboardPage({
               identifier: sortHref("identifier"),
               status: sortHref("status"),
             }}
+            emptyMessage={emptyMessage}
           />
-          <OrdersCards orders={orders} variant={listTab} canDelete={session.profile.role === "admin"} canSelect={canManage && freightTab} />
+          <OrdersCards orders={orders} variant={listTab} canDelete={session.profile.role === "admin"} canSelect={canManage && freightTab} emptyMessage={emptyMessage} />
           <nav aria-label="Orders pagination" className="mt-4 flex flex-wrap items-center justify-between gap-3 text-sm text-slate-600">
             <span>Showing {pagination.first}–{pagination.last} of {totalOrders} {ordersTabNoun(listTab)}</span>
             <div className="flex items-center gap-3">

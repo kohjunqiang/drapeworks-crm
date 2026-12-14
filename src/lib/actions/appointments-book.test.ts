@@ -24,6 +24,7 @@ vi.mock("@/lib/customers/identity", () => ({
   setCustomerContact: mocks.setCustomerContact,
   findCollision: mocks.findCollision,
   lockLiveCustomer: mocks.lockLiveCustomer,
+  identityWriteError: (error: unknown) => error,
 }));
 vi.mock("@/lib/customers/confirm-link", () => ({
   executeConfirmedCustomerLink: vi.fn(),
@@ -176,6 +177,19 @@ describe("bookAppointment guards", () => {
   it("rejects malformed input before opening a transaction", async () => {
     await expect(bookAppointment({ lead_id: "not-a-uuid" })).rejects.toThrow();
     expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it("maps a raced one-live-lead unique violation to the booking error shape", async () => {
+    mocks.findOrCreateCustomer.mockRejectedValue(Object.assign(new Error("duplicate key"), {
+      code: "23505",
+      constraint: "leads_one_live_per_customer_idx",
+    }));
+    await expect(bookAppointment(booking())).resolves.toEqual({
+      ok: false,
+      error: "This customer already has an open lead. Reload the page and open it instead.",
+    });
+    expect(mocks.syncAppointment).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 });
 

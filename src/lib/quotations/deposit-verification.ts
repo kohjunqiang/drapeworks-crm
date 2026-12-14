@@ -2,6 +2,20 @@ import "server-only";
 import { getZohoCustomerPayment, listZohoCustomerPayments } from "@/lib/zoho/books";
 import { UserFacingError } from "@/lib/user-facing-error";
 
+type KnownPayments = {
+  ids: string[];
+  references: string[];
+};
+
+function knownPayment(payment: { payment_id: string; reference_number?: string | null }, known?: KnownPayments): boolean {
+  return Boolean(
+    known && (
+      known.ids.includes(payment.payment_id) ||
+      (payment.reference_number != null && known.references.includes(payment.reference_number))
+    ),
+  );
+}
+
 export async function findDepositPayment(input: {
   customerId: string;
   invoiceId: string;
@@ -9,6 +23,7 @@ export async function findDepositPayment(input: {
   amountCents: number;
   referenceNumber: string;
   accountId: string;
+  known?: KnownPayments;
 }): Promise<{ payment_id: string; payment_number?: string } | null> {
   const summaries = await listZohoCustomerPayments(input.customerId);
   // List summaries may omit invoice allocations. Fetch every customer payment
@@ -16,8 +31,10 @@ export async function findDepositPayment(input: {
   const candidates = [...new Map(summaries.map(payment => [payment.payment_id, payment])).values()];
   const applied = [];
   for (const summary of candidates) {
+    if (input.known?.ids.includes(summary.payment_id)) continue;
     const payment = await getZohoCustomerPayment(summary.payment_id);
     if (payment.payment_id !== summary.payment_id || payment.customer_id !== input.customerId || !Array.isArray(payment.invoices)) throw new UserFacingError("A Zoho payment could not be verified. Reconcile existing payments before continuing.");
+    if (knownPayment(payment, input.known)) continue;
     if (payment.reference_number === input.referenceNumber && !payment.invoices.some(invoice => invoice.invoice_id === input.invoiceId)) throw new UserFacingError("The CRM deposit reference is attached to another payment allocation. Reconcile it in Zoho before continuing.");
     if (payment.invoices?.some((invoice) => invoice.invoice_id === input.invoiceId)) applied.push(payment);
   }

@@ -239,7 +239,26 @@ describe("Zoho Books transport safety", () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({
       customer_id: "customer-1", payment_mode: "PayNow", amount: 750,
       account_id: "8639631000000122011",
+      description: "Deposit received for CRM-DW-2026-0025-DEPOSIT",
       invoices: [{ invoice_id: "invoice-1", amount_applied: 750 }],
+    });
+  });
+
+  it("uses a caller-supplied customer payment description", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(envelope({ code: 0, payment: { payment_id: "payment-2" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { createZohoCustomerPayment } = await import("./books");
+
+    await createZohoCustomerPayment({
+      customerId: "customer-1", invoiceId: "invoice-1", amountCents: 125000,
+      date: "2026-12-15", referenceNumber: "CRM-DW-2026-0025-BAL-1",
+      accountId: "8639631000000122011", paymentMode: "PayNow",
+      description: "Balance received for CRM-DW-2026-0025-BAL-1",
+    });
+
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toMatchObject({
+      reference_number: "CRM-DW-2026-0025-BAL-1",
+      description: "Balance received for CRM-DW-2026-0025-BAL-1",
     });
   });
 
@@ -334,6 +353,69 @@ describe("listZohoCustomerPayments", () => {
 
     await expect(listZohoCustomerPayments("customer-1")).rejects.toThrow("Zoho customer payment lookup returned an incomplete page");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("listZohoInvoicePayments and reference search", () => {
+  it("matches a summary row without invoices through the full payment read", async () => {
+    const match = {
+      payment_id: "pay-match",
+      customer_id: "customer-1",
+      reference_number: "CRM-DW-2026-0025-BAL-1",
+      invoices: [{ invoice_id: "invoice-1", amount_applied: 1250 }],
+    };
+    const otherInvoice = {
+      payment_id: "pay-other-invoice",
+      customer_id: "customer-1",
+      reference_number: "CRM-DW-2026-0025-BAL-1",
+      invoices: [{ invoice_id: "invoice-2", amount_applied: 1250 }],
+    };
+    const wrongReference = {
+      payment_id: "pay-wrong-reference",
+      customer_id: "customer-1",
+      reference_number: "CRM-DW-2026-0025-BAL-2",
+      invoices: [{ invoice_id: "invoice-1", amount_applied: 1250 }],
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({
+        code: 0,
+        customerpayments: [
+          { payment_id: "pay-match", reference_number: "CRM-DW-2026-0025-BAL-1" },
+          { payment_id: "pay-other-invoice", reference_number: "CRM-DW-2026-0025-BAL-1" },
+          { payment_id: "pay-wrong-reference", reference_number: "CRM-DW-2026-0025-BAL-2" },
+        ],
+        page_context: { has_more_page: false },
+      }))
+      .mockResolvedValueOnce(envelope({ code: 0, payment: match }))
+      .mockResolvedValueOnce(envelope({ code: 0, payment: otherInvoice }))
+      .mockResolvedValueOnce(envelope({ code: 0, payment: wrongReference }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { findZohoPaymentsByReference } = await import("./books");
+
+    await expect(findZohoPaymentsByReference("customer-1", "invoice-1", "CRM-DW-2026-0025-BAL-1")).resolves.toEqual([match]);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("customer_id=customer-1");
+    expect(String(fetchMock.mock.calls[0]?.[0])).not.toContain("reference_number=");
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain("/customerpayments/pay-match");
+  });
+
+  it.each([
+    ["the full read lacks invoices", { payment_id: "pay-1", customer_id: "customer-1" }],
+    ["the full read has another id", { payment_id: "pay-other", customer_id: "customer-1", invoices: [] }],
+    ["the full read has another customer", { payment_id: "pay-1", customer_id: "customer-2", invoices: [] }],
+  ])("fails closed when %s", async (_label, fullPayment) => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope({
+        code: 0,
+        customerpayments: [{ payment_id: "pay-1" }],
+        page_context: { has_more_page: false },
+      }))
+      .mockResolvedValueOnce(envelope({ code: 0, payment: fullPayment }));
+    vi.stubGlobal("fetch", fetchMock);
+    const { listZohoInvoicePayments } = await import("./books");
+
+    await expect(listZohoInvoicePayments("customer-1", "invoice-1")).rejects.toThrow("A Zoho payment could not be verified. Reconcile existing payments before continuing.");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  areLeadTargetsVisible,
   deselectLeads,
   leadSelectionHeaderState,
+  matchesOpenedLeadSelection,
   pruneLeadSelection,
   selectVisibleLeads,
   toggleLeadSelection,
@@ -81,8 +83,32 @@ describe("page selection helpers", () => {
   });
 
   it("prunes hidden rows without rewriting visible row versions", () => {
-    const pruned = pruneLeadSelection({ a: version("111111"), z: version("222222") }, ["a", "b"]);
+    const pruned = pruneLeadSelection({ a: version("111111"), z: version("222222") }, [target("a", "111111"), target("b", "999999")]);
     expect(pruned).toEqual({ a: version("111111") });
+  });
+
+  it("keeps Cheryl selected after Marcus leaves Overdue, and never reselects him when he returns", () => {
+    const marcus = target("marcus"), cheryl = target("cheryl");
+    const selected = selectVisibleLeads({}, [marcus, cheryl]);
+    const afterReschedule = pruneLeadSelection(selected, [cheryl]);
+    expect(afterReschedule).toEqual({ cheryl: version("123456") });
+    expect(pruneLeadSelection(afterReschedule, [marcus, cheryl])).toEqual(afterReschedule);
+    expect(pruneLeadSelection(selectVisibleLeads({}, [marcus]), [cheryl])).toEqual({});
+  });
+
+  it("drops a selected lead whose exact timestamp changes even within the same millisecond", () => {
+    const selected = selectVisibleLeads({}, [target("a", "123456"), target("b")]);
+    expect(pruneLeadSelection(selected, [target("a", "123459"), target("b")])).toEqual({ b: version("123456") });
+  });
+
+  it("rejects an opened operation if the selection changes size, ids or version", () => {
+    const opened = [target("a"), target("b")];
+    expect(matchesOpenedLeadSelection(opened, [target("b"), target("a")])).toBe(true);
+    expect(matchesOpenedLeadSelection(opened, [target("b")])).toBe(false);
+    expect(matchesOpenedLeadSelection(opened, [target("c"), target("a")])).toBe(false);
+    expect(matchesOpenedLeadSelection(opened, [target("b", "123457"), target("a")])).toBe(false);
+    expect(areLeadTargetsVisible(opened, [target("a"), target("b"), target("c")])).toBe(true);
+    expect(areLeadTargetsVisible(opened, [target("b"), target("c")])).toBe(false);
   });
 
   it("deselects only completed rows and retains skipped rows", () => {

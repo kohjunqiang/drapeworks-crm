@@ -6,6 +6,8 @@ export type LeadBulkSelectionTarget = {
   id: string;
   /** Exact `leads.updated_at::text`, including Postgres fractional seconds. */
   expected_updated_at: string;
+  /** UTC ISO milliseconds, matching the existing Grid Server Action. */
+  grid_updated_at?: string;
   name?: string;
   lead_ref?: string;
 };
@@ -20,19 +22,31 @@ export type LeadBulkSelectionToggle = {
 
 const hasOwn = (selection: LeadBulkSelectionVersions, id: string) => Object.prototype.hasOwnProperty.call(selection, id);
 
-/** Remove rows outside the current page without rewriting versions for rows still selected. */
+/** Drop departed or refreshed rows without silently recapturing their versions. */
 export function pruneLeadSelection(
   selection: LeadBulkSelectionVersions,
-  visibleIds: readonly string[],
+  visibleTargets: readonly LeadBulkSelectionTarget[],
 ): LeadBulkSelectionVersions {
-  const visible = new Set(visibleIds);
+  const visible = new Map(visibleTargets.map(target => [target.id, target.expected_updated_at]));
   let changed = false;
   const next: LeadBulkSelectionVersions = {};
   for (const [id, version] of Object.entries(selection)) {
-    if (visible.has(id)) next[id] = version;
+    if (visible.get(id) === version) next[id] = version;
     else changed = true;
   }
   return changed ? next : selection;
+}
+
+export function matchesOpenedLeadSelection(opened: readonly LeadBulkSelectionTarget[], current: readonly LeadBulkSelectionTarget[]): boolean {
+  if (!opened.length || opened.length !== current.length) return false;
+  const byId = new Map(current.map(target => [target.id, target.expected_updated_at]));
+  return byId.size === opened.length && opened.every(target => byId.get(target.id) === target.expected_updated_at && byId.delete(target.id));
+}
+
+export function areLeadTargetsVisible(targets: readonly LeadBulkSelectionTarget[], visible: readonly LeadBulkSelectionTarget[]): boolean {
+  if (!targets.length) return false;
+  const byId = new Map(visible.map(target => [target.id, target.expected_updated_at]));
+  return targets.every(target => byId.get(target.id) === target.expected_updated_at);
 }
 
 /**
@@ -108,6 +122,8 @@ export type LeadBulkSelectionValue = {
   toggleLead: (id: string, shiftKey?: boolean) => void;
   toggleAll: () => void;
   clearSelection: () => void;
+  /** Restore only explicitly recovered targets still eligible in this page. */
+  restoreSelection: (targets: readonly LeadBulkSelectionTarget[]) => void;
   /** Remove known completed rows after an interrupted request. */
   deselect: (ids: readonly string[]) => void;
 };
@@ -118,7 +134,7 @@ export function useLeadSelection(
 ): LeadBulkSelectionValue {
   const [selectionState, setSelectionState] = useState<LeadBulkSelectionToggle>({ selection: {}, anchorId: null });
   const { selection } = selectionState;
-  const visibleIdsKey = targets.map(target => target.id).join("\u001f");
+  const visibleVersionsKey = JSON.stringify(targets.map(target => [target.id, target.expected_updated_at]));
 
   const [appliedScopeKey, setAppliedScopeKey] = useState(scopeKey);
   if (appliedScopeKey !== scopeKey) {
@@ -126,19 +142,18 @@ export function useLeadSelection(
     setSelectionState({ selection: {}, anchorId: null });
   }
 
-  const [appliedVisibleIdsKey, setAppliedVisibleIdsKey] = useState(visibleIdsKey);
-  if (appliedVisibleIdsKey !== visibleIdsKey) {
-    setAppliedVisibleIdsKey(visibleIdsKey);
-    const visibleIds = visibleIdsKey ? visibleIdsKey.split("\u001f") : [];
+  const [appliedVisibleVersionsKey, setAppliedVisibleVersionsKey] = useState(visibleVersionsKey);
+  if (appliedVisibleVersionsKey !== visibleVersionsKey) {
+    setAppliedVisibleVersionsKey(visibleVersionsKey);
     setSelectionState(current => {
-      const selection = pruneLeadSelection(current.selection, visibleIds);
-      const anchorId = current.anchorId && visibleIds.includes(current.anchorId) ? current.anchorId : null;
+      const selection = pruneLeadSelection(current.selection, targets);
+      const anchorId = current.anchorId && hasOwn(selection, current.anchorId) ? current.anchorId : null;
       return selection === current.selection && anchorId === current.anchorId ? current : { selection, anchorId };
     });
   }
 
   const visibleIds = useMemo(() => targets.map(target => target.id), [targets]);
-  const visibleSelection = useMemo(() => pruneLeadSelection(selection, visibleIds), [selection, visibleIds]);
+  const visibleSelection = useMemo(() => pruneLeadSelection(selection, targets), [selection, targets]);
   const headerState = leadSelectionHeaderState(visibleSelection, visibleIds);
   const selectedTargets = useMemo(
     () => targets.flatMap(target => hasOwn(visibleSelection, target.id) ? [{ ...target, expected_updated_at: visibleSelection[target.id] }] : []),
@@ -160,6 +175,11 @@ export function useLeadSelection(
     setSelectionState({ selection: {}, anchorId: null });
   }, []);
 
+  const restoreSelection = useCallback((restored: readonly LeadBulkSelectionTarget[]) => {
+    const selection = Object.fromEntries(restored.map(target => [target.id, target.expected_updated_at]));
+    setSelectionState({ selection: pruneLeadSelection(selection, targets), anchorId: null });
+  }, [targets]);
+
   const deselect = useCallback((ids: readonly string[]) => {
     setSelectionState(current => ({
       selection: deselectLeads(current.selection, ids),
@@ -178,6 +198,7 @@ export function useLeadSelection(
     toggleLead,
     toggleAll,
     clearSelection,
+    restoreSelection,
     deselect,
   };
 }

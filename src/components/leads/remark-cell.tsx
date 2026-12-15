@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import { saveLeadRemark } from "@/lib/actions/leads-remark";
+import { useLeadBulkSelection } from "@/components/leads/bulk-selection";
 
 type RemarkSurface = "table" | "card";
 
@@ -69,11 +70,16 @@ const comparePostgresVersions = (left: string, right: string) => {
 
 export function RemarkEditingProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const selection = useLeadBulkSelection();
+  const beginWrite = selection?.beginWrite;
+  const finishWrite = selection?.finishWrite;
+  const busy = selection?.busy ?? false;
   const [drafts, setDrafts] = useState<Record<string, RemarkDraft>>({});
   const [savedCells, setSavedCells] = useState<Record<string, SavedRemark>>({});
   const draftsRef = useRef(drafts);
   const cellsRef = useRef(new Map<string, RemarkCellSnapshot>());
   const savingRef = useRef(new Set<string>());
+  const pendingFocus = useRef<{ key: string; edit: boolean } | null>(null);
 
   useEffect(() => { draftsRef.current = drafts; }, [drafts]);
 
@@ -159,12 +165,33 @@ export function RemarkEditingProvider({ children }: { children: ReactNode }) {
 
   const openCell = useCallback((key: string) => {
     const cell = cellsRef.current.get(key);
-    if (cell) startRemark(cell);
+    const elements = document.querySelectorAll<HTMLElement>(`[data-remark-key="${CSS.escape(key)}"]`);
+    if (cell && [...elements].some(elementVisible)) startRemark(cell);
+    else document.getElementById("lead-results-heading")?.focus({ preventScroll: true });
   }, [startRemark]);
+
+  useEffect(() => {
+    if (busy || !pendingFocus.current) return;
+    const frame = window.requestAnimationFrame(() => {
+      const target = pendingFocus.current;
+      pendingFocus.current = null;
+      if (target?.edit) openCell(target.key);
+      else if (target) {
+        const visible = [...document.querySelectorAll<HTMLElement>(`[data-remark-key="${CSS.escape(target.key)}"] button`)].find(elementVisible);
+        (visible ?? document.getElementById("lead-results-heading"))?.focus({ preventScroll: true });
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [busy, openCell]);
 
   const undoRemark = useCallback(async (args: {
     leadId: string; leadName: string; text: string | null; expectedUpdatedAt: string;
   }) => {
+    if (beginWrite && !beginWrite()) {
+      toast.error("Finish the current lead update before using Undo.", REMARK_TOAST_POSITION);
+      return;
+    }
+    let refresh = false;
     try {
       const result = await saveLeadRemark({
         lead_id: args.leadId,
@@ -172,16 +199,20 @@ export function RemarkEditingProvider({ children }: { children: ReactNode }) {
         action_detail: args.text,
       });
       if (result.ok) {
+        refresh = true;
         updateRegisteredCells(args.leadId, result.action_detail, result.updated_at, args.expectedUpdatedAt);
         toast.success(`Remark restored · ${args.leadName}`, { ...REMARK_TOAST_POSITION, duration: 4000 });
-        router.refresh();
         return;
       }
       toast.error(`Could not undo the remark for ${args.leadName}. ${result.error}`, REMARK_TOAST_POSITION);
     } catch {
+      refresh = true;
       toast.error(`Could not undo the remark for ${args.leadName}. Try again.`, REMARK_TOAST_POSITION);
+    } finally {
+      if (finishWrite) finishWrite(refresh);
+      else if (refresh) router.refresh();
     }
-  }, [router, updateRegisteredCells]);
+  }, [beginWrite, finishWrite, router, updateRegisteredCells]);
 
   const saveRemark = useCallback(async (key: string, moveNext = false) => {
     const draft = draftsRef.current[key];
@@ -193,6 +224,7 @@ export function RemarkEditingProvider({ children }: { children: ReactNode }) {
       if (nextCellKey) openCell(nextCellKey);
       return;
     }
+    if (beginWrite && !beginWrite()) return;
 
     savingRef.current.add(key);
     setDrafts(current => current[key] ? { ...current, [key]: { ...current[key], saving: true, error: null } } : current);
@@ -225,15 +257,21 @@ export function RemarkEditingProvider({ children }: { children: ReactNode }) {
           }),
         },
       });
-      if (nextCellKey) openCell(nextCellKey);
-      router.refresh();
+      if (finishWrite) {
+        pendingFocus.current = nextCellKey ? { key: nextCellKey, edit: true } : { key, edit: false };
+        finishWrite();
+      } else {
+        if (nextCellKey) openCell(nextCellKey);
+        router.refresh();
+      }
       return;
     }
 
     setDrafts(current => current[key] ? { ...current, [key]: { ...current[key], saving: false, error: result.error } } : current);
+    finishWrite?.(false);
     focusInput(key);
     toast.error(result.error, REMARK_TOAST_POSITION);
-  }, [cancelRemark, findNextVisibleCell, focusInput, openCell, router, undoRemark, updateRegisteredCells]);
+  }, [beginWrite, cancelRemark, findNextVisibleCell, finishWrite, focusInput, openCell, router, undoRemark, updateRegisteredCells]);
 
   const value = useMemo<RemarkEditingContextValue>(() => ({
     drafts, savedCells, registerCell, clearSavedCell, startRemark, updateRemarkDraft, cancelRemark, saveRemark,
@@ -256,6 +294,8 @@ export function RemarkCell({ leadId, leadName, text, version, surface }: {
   surface: RemarkSurface;
 }) {
   const remarkEditing = useRemarkEditing();
+  const selection = useLeadBulkSelection();
+  const locked = Boolean(selection?.busy || selection?.gridActive);
   const key = remarkKey(surface, leadId);
   const edit = remarkEditing.drafts[key];
   const saved = remarkEditing.savedCells[key];
@@ -274,7 +314,7 @@ export function RemarkCell({ leadId, leadName, text, version, surface }: {
     if (savedCaughtUp) clearSavedCell(key);
   }, [savedCaughtUp, clearSavedCell, key]);
 
-  return <div className="min-w-0" data-remark-cell="true" data-remark-lead-id={leadId} data-remark-surface={surface}>
+  return <div className="min-w-0" data-remark-cell="true" data-remark-lead-id={leadId} data-remark-surface={surface} data-remark-key={key}>
     {edit ? <>
       <div className="flex min-w-0 items-start gap-1">
         <label htmlFor={inputId} className="sr-only">Remark for {leadName}</label>
@@ -283,7 +323,7 @@ export function RemarkCell({ leadId, leadName, text, version, surface }: {
           data-remark-input-key={key}
           rows={1}
           value={edit.draft}
-          disabled={edit.saving}
+          disabled={edit.saving || locked}
           onChange={event => remarkEditing.updateRemarkDraft(key, event.target.value)}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -298,14 +338,14 @@ export function RemarkCell({ leadId, leadName, text, version, surface }: {
         />
         <button
           type="button"
-          disabled={edit.saving}
+          disabled={edit.saving || locked}
           onClick={() => void remarkEditing.saveRemark(key)}
           aria-label={`Save remark for ${leadName}`}
           className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-teal-600 text-white hover:bg-teal-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 disabled:opacity-50"
         >✓</button>
         <button
           type="button"
-          disabled={edit.saving}
+          disabled={edit.saving || locked}
           onClick={() => remarkEditing.cancelRemark(key)}
           aria-label={`Cancel remark edit for ${leadName}`}
           className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-500 hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 disabled:opacity-50"
@@ -314,10 +354,11 @@ export function RemarkCell({ leadId, leadName, text, version, surface }: {
       {edit.error ? <p id={errorId} className="mt-1 text-[11px] text-red-600">{edit.error}</p> : null}
     </> : <button
       type="button"
+      disabled={locked}
       onClick={() => remarkEditing.startRemark({ leadId, leadName, text: displayText, version: displayVersion, surface })}
       aria-label={`${displayText ? "Edit" : "Add"} remark for ${leadName}`}
       title={displayText ?? undefined}
-      className="group flex min-h-11 w-full items-center justify-between gap-1 rounded-md px-1.5 py-1.5 text-left hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600"
+      className="group flex min-h-11 w-full items-center justify-between gap-1 rounded-md px-1.5 py-1.5 text-left hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 disabled:opacity-50 min-[1100px]:min-h-8"
     >
       <span className={`min-w-0 flex-1 ${surface === "table" ? "truncate" : "break-words whitespace-pre-wrap"} ${displayText ? "text-slate-700" : "text-slate-400"}`}>{displayText || "+ Add remark"}</span>
       <span aria-hidden="true" className="shrink-0 text-slate-300 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">✎</span>

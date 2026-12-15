@@ -6,6 +6,7 @@ import { AlertTriangle, Check, X } from "lucide-react";
 import { z } from "zod";
 
 import { DeclineQuoteDialog } from "@/components/orders/decline-quote-dialog";
+import { useLeadBulkSelection } from "@/components/leads/bulk-selection";
 import { LEAD_UNDO_TTL_MS, leadBulkUndoSchema, type LeadBulkActionResult, type LeadBulkUndoInput } from "@/lib/validation/lead-batch";
 
 const SUCCESS_WINDOW_MS = 8000;
@@ -169,8 +170,10 @@ export function BulkResultToasts({ notices, hidden, onDismiss, onUndo, undoDisab
   undoDisabled: (undo: BulkUndo) => boolean;
   onDeclined: (quoteId: string) => void;
 }) {
+  const selection = useLeadBulkSelection();
   const [decline, setDecline] = useState<{ id: string; displayId: string } | null>(null);
   const declineButton = useRef<HTMLButtonElement | null>(null);
+  const declineCompleted = useRef(false);
 
   return <>
     <div
@@ -197,7 +200,9 @@ export function BulkResultToasts({ notices, hidden, onDismiss, onUndo, undoDisab
               <strong>{name ? `${name}${lead_ref ? ` (${lead_ref})` : ""}` : lead_ref ?? `Lead ${id}`}</strong> was {notice.restoring ? "not restored" : "not changed"}. {quoteDeclined && job ? `It followed quote ${job.display_id}, which was later declined.` : message}
               {job && <div className="mt-1 flex flex-wrap gap-2">
                 <Link href={`/orders/${job.id}`} className={ACTION}>Open {job.display_id}</Link>
-                {job.kind === "quote" && job.can_decline && <button type="button" className={ACTION} onClick={event => {
+                {job.kind === "quote" && job.can_decline && <button type="button" className={ACTION} disabled={selection?.busy || selection?.gridActive} onClick={event => {
+                  if (selection && !selection.beginWrite()) return;
+                  declineCompleted.current = false;
                   declineButton.current = event.currentTarget;
                   setDecline({ id: job.id, displayId: job.display_id });
                 }}>Decline quote…</button>}
@@ -211,11 +216,18 @@ export function BulkResultToasts({ notices, hidden, onDismiss, onUndo, undoDisab
       quotes={[decline]}
       variant="none"
       open
-      onDeclined={() => onDeclined(decline.id)}
+      onDeclined={() => {
+        declineCompleted.current = true;
+        onDeclined(decline.id);
+        selection?.finishWrite();
+      }}
       onOpenChange={open => {
         if (open) return;
         setDecline(null);
-        window.requestAnimationFrame(() => declineButton.current?.focus());
+        window.requestAnimationFrame(() => {
+          if (!declineCompleted.current) selection?.finishWrite(false);
+          declineButton.current?.focus();
+        });
       }}
     />}
   </>;

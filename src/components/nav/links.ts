@@ -1,4 +1,5 @@
 import type { Role } from "@/lib/auth/get-session";
+import { LEAD_WORKSPACE_PRESETS } from "@/lib/leads/workspace-filters";
 
 // One list, two menus. top-nav and mobile-menu previously carried near-duplicate
 // arrays, which is exactly how the two drift apart on the next product line —
@@ -16,7 +17,7 @@ export const NAV_LINKS: NavLink[] = [
   {
     // The front of the funnel. Everything else in this nav starts after a
     // customer has already said yes.
-    href: "/leads?view=work",
+    href: LEAD_WORKSPACE_PRESETS.my.href,
     label: "Leads",
     roles: ["consultant", "admin"],
     match: (p) => p.startsWith("/leads"),

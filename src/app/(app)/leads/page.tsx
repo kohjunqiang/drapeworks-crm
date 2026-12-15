@@ -2,9 +2,10 @@ import { calculatePipelineValues } from "@/lib/leads/financial-values";
 import { loadClosureMonths, loadFinancialValues } from "@/lib/leads/financial-values-query";
 import { PRIORITY_CLASSES } from "@/lib/leads/priority";
 import Link from "next/link";
-import { parseLeadSort, sortLeadRows } from "@/lib/leads/workspace-sort";
+import { parseLeadSort, sortLeadRows, type LeadSort } from "@/lib/leads/workspace-sort";
 import { LeadFilterToolbar } from "@/components/leads/filter-toolbar";
-import { ACTION_FILTERS, ACTIVE_QUEUE_EXCLUDED_STAGES, DUE_FILTERS, selectedFilterValues, validFilterDate } from "@/lib/leads/workspace-filters";
+import { LeadWorkspaceSort, LeadWorkspaceViews } from "@/components/leads/workspace-views";
+import { ACTION_FILTERS, ACTIVE_QUEUE_EXCLUDED_STAGES, DUE_FILTERS, currentLeadWorkspacePreset, leadWorkspaceHref, resolveLeadWorkspaceParams, resolveWorkspaceOwner, selectedFilterValues, workspaceFilterChips, workspaceQueryKey, validFilterDate } from "@/lib/leads/workspace-filters";
 import { deriveActionRequired, deriveDueStatus } from "@/lib/leads/funnel-engine";
 import { leadFollowUpLabel, loadLastCompletedAppointments } from "@/lib/leads/follow-up";
 import { loadPastCustomers } from "@/lib/customers/past-customer";
@@ -24,27 +25,25 @@ import { LeadBatchToolbar } from "@/components/leads/batch-edit-toolbar";
 import { BatchLeadCard } from "@/components/leads/batch-lead-card";
 import { EditableLeadRow } from "@/components/leads/editable-lead-row";
 import { RemarkEditingProvider } from "@/components/leads/remark-cell";
-import { LeadBulkPageBanner, LeadBulkSelectAllCheckbox, LeadBulkSelectAllControl, LeadBulkSelectionProvider } from "@/components/leads/bulk-selection";
+import { LeadBulkSelectAllCheckbox, LeadBulkSelectAllControl } from "@/components/leads/bulk-selection";
 import { BulkLeadBar } from "@/components/leads/bulk-bar";
+import { LeadRowFeedbackProvider } from "@/components/leads/lead-row-feedback";
 import { LeadAnalyticsView } from "@/components/leads/analytics-view";
 import { APPOINTMENT_TRACKING_STARTED_AT, analyticsMonthWindow, calculateLeadAnalytics, calculatePeriodActivity, inclusiveCalendarDays } from "@/lib/leads/analytics";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Leads — Drapeworks CRM" };
 
-export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
+export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const session = await requireRole(["consultant", "admin"]);
-  const p = await searchParams;
+  const p = resolveLeadWorkspaceParams(await searchParams);
+  const { view } = p;
   const today = todayInSingapore();
-  const sort = parseLeadSort(p.sort ?? (p.view === "all" ? "priority" : "due"));
+  const sort = parseLeadSort(p.sort ?? (view === "all" ? "priority" : "due"));
   const sortDirection = sort === "priority" ? "desc" : sort === "initiated" ? (p.sort === "initiated" && p.order === "asc" ? "asc" : "desc") : p.order === "desc" ? "desc" : "asc";
   const actionFor = (row: { funnel_stage: Parameters<typeof deriveActionRequired>[0]["funnel_stage"]; last_outcome: Parameters<typeof deriveActionRequired>[0]["last_outcome"]; next_action_date_text: string | null }) => deriveActionRequired({ ...row, next_action_date: row.next_action_date_text as SgDate | null }, today);
-  const view = p.view === "analytics" ? "analytics" : p.view === "all" ? "all" : "work";
-  const tabClass = (selected: boolean) => `inline-flex min-h-11 items-center whitespace-nowrap rounded-lg px-2 py-2 text-xs sm:min-h-0 font-medium transition-colors sm:px-4 sm:text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${selected ? "bg-slate-900 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"}`;
-  const tabs = <nav aria-label="Lead workspace views" className="inline-flex min-w-0 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 shadow-sm"><Link aria-current={view === "all" ? "page" : undefined} href="/leads?view=all" className={tabClass(view === "all")}>All Leads</Link><Link aria-current={view === "work" ? "page" : undefined} href="/leads?view=work" className={tabClass(view === "work")}>Active Queue</Link><Link aria-current={view === "analytics" ? "page" : undefined} href="/leads?view=analytics" className={tabClass(view === "analytics")}>Analytics</Link></nav>;
-  const toolbar = <div className="mb-6 flex items-center justify-between gap-2 max-[360px]:flex-col max-[360px]:items-stretch sm:gap-3">{tabs}<Link className="inline-flex h-10 shrink-0 items-center justify-center rounded-lg bg-teal-600 px-3 text-sm font-medium text-white shadow-sm transition-colors hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2 sm:px-4" href="/leads/new">New Lead</Link></div>;
-  const filterOwners = await db.selectFrom("profiles").select(["id", "full_name", "is_active"]).where("role", "in", ["consultant", "admin"]).orderBy("full_name").execute();
-  const consultants = filterOwners.filter(person => person.is_active);
+  const mine = view === "work" && p.owner === "me";
+  const workspaceViews = <LeadWorkspaceViews preset={currentLeadWorkspacePreset(p)} view={view} mine={mine}/>;
   if (view === "analytics") {
     const allTime = p.month === "all";
     const window = analyticsMonthWindow(allTime ? undefined : p.month, today);
@@ -110,21 +109,31 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     const metrics = calculateLeadAnalytics(cohortLeads, appointmentEvents, stageEvents, elapsedDays);
     const activity = calculatePeriodActivity(periodAppointmentEvents, periodStageEvents);
     return <main className="mx-auto max-w-[1880px] px-4 py-6 sm:px-6 sm:py-8">
-      <div className="mb-4"><h1 className="text-2xl font-bold">Leads</h1><p className="text-sm text-slate-500">Monthly lead conversion and sales performance</p></div>
-      {toolbar}
+      {workspaceViews}
       <LeadAnalyticsView financialValues={financialValues} metrics={metrics} activity={activity} period={allTime ? "all" : window.month} availableMonths={availableMonths} elapsedDays={elapsedDays} daysInPeriod={allTime ? elapsedDays : window.daysInMonth} asOf={today}/>
     </main>;
   }
   // Phase 18D: name and mobile are the customer's; the commercial score,
   // total and class are computed by withLeadValue below, never selected.
+  const displayedOwner = sql<string>`coalesce(leads.assigned_consultant_id, leads.owner_id)`;
+  const filterOwners = await db.selectFrom("profiles")
+    .select(["id", "full_name", "is_active", "role"])
+    .where(eb => eb.or([
+      eb("profiles.role", "in", ["consultant", "admin"]),
+      eb.exists(eb.selectFrom("leads").select("leads.id").where(liveLeadSql()).where(displayedOwner, "=", eb.ref("profiles.id"))),
+    ]))
+    .orderBy("full_name")
+    .execute();
+  const consultants = filterOwners.filter(person => person.is_active && (person.role === "consultant" || person.role === "admin"));
+  const owner = resolveWorkspaceOwner(p.owner, session.user.id, filterOwners);
   let q = db.selectFrom("leads")
     .innerJoin("customers", "customers.id", "leads.customer_id")
-    .leftJoin("profiles as consultant", join => join.onRef("consultant.id", "=", sql<string>`coalesce(leads.assigned_consultant_id, leads.owner_id)`))
-    .select(["leads.id", "leads.created_at", "first_initiated_at", "last_contact_at", "inbound_outbound", "lead_ref", "customers.name as name", "customers.mobile as mobile", "development", "funnel_stage", "lead_status", "last_outcome", "unanswered_followups", "contact_channel", "source", "primary_product", "estimated_value_cents", "leads.cycle", "renovation_buying_stage", "engagement_quality", "readiness_score", "engagement_quality_score", "assigned_consultant_id", "owner_id", "action_detail", "closure_reason", "consultant.full_name as consultant_name", sql<string>`leads.updated_at::text`.as("updated_at_text"), sql<string | null>`next_action_date::text`.as("next_action_date_text"), sql<string | null>`move_in_date::text`.as("move_in_date_text")])
+    .leftJoin("profiles as consultant", join => join.onRef("consultant.id", "=", displayedOwner))
+    .select(["leads.id", "leads.created_at", "first_initiated_at", "last_contact_at", "inbound_outbound", "lead_ref", "customers.name as name", "customers.mobile as mobile", "development", "funnel_stage", "lead_status", "last_outcome", "unanswered_followups", "contact_channel", "source", "primary_product", "estimated_value_cents", "leads.cycle", "renovation_buying_stage", "engagement_quality", "readiness_score", "engagement_quality_score", "assigned_consultant_id", "owner_id", "action_detail", "closure_reason", "consultant.full_name as consultant_name", "leads.updated_at", sql<string>`leads.updated_at::text`.as("updated_at_text"), sql<string | null>`next_action_date::text`.as("next_action_date_text"), sql<string | null>`move_in_date::text`.as("move_in_date_text")])
     .where(liveLeadSql());
   if (view === "work") q = q.where("funnel_stage", "not in", [...ACTIVE_QUEUE_EXCLUDED_STAGES]);
-  if (p.owner === "unassigned") q = q.where("assigned_consultant_id", "is", null).where("owner_id", "is", null);
-  else if (filterOwners.some(person => person.id === p.owner)) q = q.where(sql<string>`coalesce(leads.assigned_consultant_id, leads.owner_id)`, "=", p.owner!);
+  if (owner === "unassigned") q = q.where("assigned_consultant_id", "is", null).where("owner_id", "is", null);
+  else if (owner) q = q.where(displayedOwner, "=", owner);
   if (p.q?.trim()) q = q.where(eb => eb.or([eb("customers.name", "ilike", `%${p.q}%`), eb("customers.mobile", "ilike", `%${p.q}%`), eb("development", "ilike", `%${p.q}%`), eb("lead_ref", "ilike", `%${p.q}%`)]));
   const selectedStages = selectedFilterValues(p.stage, FUNNEL_STAGES);
   if (selectedStages.length) q = q.where("funnel_stage", "in", selectedStages as (typeof FUNNEL_STAGES)[number][]);
@@ -141,7 +150,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     if (validFilterDate(p[`${key}_to`])) q = q.where(dateColumn, "<=", p[`${key}_to`]!);
   }
   if (p.needs_review === "1") q = q.where("move_in_date", "is", null).where(sql<boolean>`exists(select 1 from lead_legacy_import x where x.lead_id=leads.id and x.buying_readiness is not null)`);
-  if (p.needs_owner === "1") q = q.where("assigned_consultant_id", "is", null).where("owner_id", "is", null);
   // Derived action/due filters must be applied before counts and pagination.
   // Sort the complete SQL-filtered set before pagination, including initiation dates.
   const filterAction = ACTION_FILTERS.includes(p.action as never);
@@ -175,7 +183,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     const action = actionFor(row);
     return (!selectedFilterValues(p.priority, PRIORITY_CLASSES).length || selectedFilterValues(p.priority, PRIORITY_CLASSES).includes(row.priority_class ?? "Pending")) && (!filterAction || action === p.action) && (!filterDue || deriveDueStatus(action, row.next_action_date_text, today) === p.due);
   });
-  const sortedRows = sortLeadRows(derivedRows, view === "work" && sort === "priority" ? "due" : sort, view === "work" && sort === "priority" ? "asc" : sortDirection, row => deriveDueStatus(actionFor(row), row.next_action_date_text, today));
+  const sortedRows = sortLeadRows(derivedRows, sort, sortDirection, row => deriveDueStatus(actionFor(row), row.next_action_date_text, today));
   const createdLeadIndex = p.created ? sortedRows.findIndex(row => row.id === p.created) : -1;
   const orderedRows = view === "all" && createdLeadIndex > 0
     ? [sortedRows[createdLeadIndex], ...sortedRows.slice(0, createdLeadIndex), ...sortedRows.slice(createdLeadIndex + 1)]
@@ -207,6 +215,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   ]);
   const followedJobs = new Map(rows.map(row => [row.id, followedJobFor(jobBand(jobsByLead.get(row.id) ?? []))]));
   const ownerNames = new Map(filterOwners.map(person => [person.id, person.full_name ?? "Unnamed"]));
+  const ownerNameFor = (row: { assigned_consultant_id: string | null; owner_id: string | null; consultant_name: string | null }) => {
+    const id = row.assigned_consultant_id ?? row.owner_id;
+    return id ? row.consultant_name ?? ownerNames.get(id) ?? "Unnamed" : "Unassigned";
+  };
   const quoteExpiryByLead = new Map<string, QueueQuoteExpiryAction>(visibleExpiries.map(({ leadId, candidate }): [string, QueueQuoteExpiryAction] => [leadId, queueQuoteExpiryAction(
     candidate,
     { role: session.profile.role, userId: session.user.id },
@@ -216,54 +228,101 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   // One grouped lookup of last attended consultation per visible lead — the
   // follow-up label counts Singapore days from that appointment.
   const followUpLabelFor = (row: { id: string; funnel_stage: string }) => leadFollowUpLabel({ funnelStage: row.funnel_stage, isArchived: false, lastCompletedAt: lastCompletedAppointments.get(row.id) ?? null, today });
-  const pageHref = (nextPage: number) => { const params = new URLSearchParams(Object.entries(p).filter((entry): entry is [string, string] => entry[1] !== undefined)); params.set("view", view); params.set("page", String(nextPage)); return `/leads?${params.toString()}`; };
-  const pageSizeHref = (size: number) => { const params = new URLSearchParams(Object.entries(p).filter((entry): entry is [string, string] => entry[1] !== undefined && entry[0] !== "page")); params.set("view", view); params.set("pageSize", String(size)); return `/leads?${params.toString()}`; };
-  const sortHref = (key: "next" | "due" | "initiated" | "priority") => {
-    const params = new URLSearchParams(Object.entries(p).filter((entry): entry is [string, string] => entry[1] !== undefined && entry[0] !== "page"));
-    params.set("view", view); params.set("sort", key);
-    params.set("order", key === "priority" ? "desc" : sort === key ? sortDirection === "asc" ? "desc" : "asc" : key === "initiated" ? "desc" : "asc");
-    return `/leads?${params.toString()}`;
+  const pageHref = (nextPage: number) => leadWorkspaceHref(p, { page: String(nextPage) });
+  const pageSizeHref = (size: number) => leadWorkspaceHref(p, { page: undefined, pageSize: String(size) });
+  const sortHref = (key: LeadSort, direction?: "asc" | "desc") => {
+    const order = direction ?? (key === "priority" ? "desc" : sort === key ? sortDirection === "asc" ? "desc" : "asc" : key === "initiated" ? "desc" : "asc");
+    return leadWorkspaceHref(p, { page: undefined, sort: key, order });
   };
-  const sortLabel = sort === "priority" ? (view === "work" ? "Due category, then priority: highest score first" : "Priority: highest score first (open leads first)") : sort === "initiated" ? `Initiated: ${sortDirection === "desc" ? "latest" : "earliest"} first` : sort === "next" ? `Next action: ${sortDirection === "asc" ? "earliest" : "latest"} first` : `Due status: ${sortDirection === "asc" ? "most" : "least"} urgent first`;
-  const bulkScopeKey = JSON.stringify(Object.fromEntries(Object.entries({ ...p, view, page: String(page), pageSize: String(pageSize), sort, order: sortDirection })
-    .filter((entry): entry is [string, string] => entry[1] !== undefined)
-    .sort(([left], [right]) => left.localeCompare(right))));
-  const bulkTargets = rows.map(row => ({ id: row.id, name: row.name, lead_ref: row.lead_ref, expected_updated_at: row.updated_at_text }));
-  return <main className="max-w-[1880px] mx-auto px-4 pb-36 pt-6 sm:px-6 sm:pb-40 sm:pt-8">
-    <div className="mb-4"><h1 className="text-2xl font-bold">Leads</h1><p className="text-sm text-slate-500">{view === "work" ? "Open leads requiring follow-up" : "Search and manage every lead"}</p></div>
-    {toolbar}
-    <div className="mb-5 grid grid-cols-2 gap-3 lg:grid-cols-5">
-      {[{label:"Matching leads",value:String(total)},{label:"Active",value:String(activeCount)},{label:"Unresponsive",value:String(unresponsiveCount)},{label:"Closed",value:String(closedCount)}].map(stat=><div key={stat.label} className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><div className="text-xs font-medium uppercase tracking-wide text-slate-500">{stat.label}</div><div className="mt-1 text-xl font-semibold text-slate-900">{stat.value}</div></div>)}
-      <section aria-label="Active Pipeline Value" className="col-span-2 min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-1">
-        <h2 className="text-xs font-medium uppercase tracking-wide text-slate-500">Active Pipeline Value</h2>
-        <dl className="mt-2 space-y-2">
-          <div><dt className="text-xs text-slate-600"><abbr title="Total" className="no-underline">TTL</abbr> · Total</dt><dd className="break-words text-xl font-semibold tabular-nums text-slate-900">{money(pipeline.totalCents)}</dd></div>
-          <div className="flex flex-wrap justify-between gap-x-2 text-sm"><dt className="text-slate-600">Pre-Appt</dt><dd className="break-words font-medium tabular-nums">{money(pipeline.preAppointmentCents)}</dd></div>
-          <div className="flex flex-wrap justify-between gap-x-2 text-sm"><dt className="text-slate-600">Post-Appt</dt><dd className="break-words font-medium tabular-nums">{money(pipeline.postAppointmentCents)}</dd></div>
-        </dl>
-      </section>
-    </div>
-    <LeadBatchProvider currentPage={page} actorId={session.user.id}>
+  const sortOptions = ([
+    ["due", "asc", "Due · urgent first"], ["due", "desc", "Due · least urgent"],
+    ["priority", "desc", "Priority · highest first"], ["next", "asc", "Next date · earliest"],
+    ["next", "desc", "Next date · latest"], ["initiated", "desc", "Initiated · latest"], ["initiated", "asc", "Initiated · earliest"],
+  ] as const).map(([key, direction, label]) => ({ href: sortHref(key, direction), label }));
+  const sortDirectionAria = sortDirection === "asc" ? "ascending" : "descending";
+  const sortLink = (key: LeadSort, label: string, ariaLabel: string) => <Link href={sortHref(key)} aria-label={ariaLabel}
+    className={`inline-flex items-center gap-0.5 rounded hover:text-teal-700 focus-visible:outline-2 focus-visible:outline-teal-600 ${sort === key ? "text-teal-800" : ""}`}>
+    {label}<span aria-hidden="true">{sort === key ? sortDirection === "asc" ? "↑" : "↓" : "↕"}</span>
+  </Link>;
+  const bulkScopeKey = workspaceQueryKey({ ...p, page: String(page), pageSize: String(pageSize), sort, order: sortDirection });
+  const bulkTargets = rows.map(row => ({
+    id: row.id, name: row.name, lead_ref: row.lead_ref,
+    expected_updated_at: row.updated_at_text, grid_updated_at: row.updated_at.toISOString(),
+  }));
+  const hasFilters = mine || workspaceFilterChips(p, filterOwners).length > 0;
+  const canArchive = session.profile.role === "consultant" || session.profile.role === "admin";
+  const matching = <span><strong className="text-slate-900">{total}</strong> matching</span>;
+  const pipelineValue = <span className="font-semibold text-teal-700">{money(pipeline.totalCents)} pipeline</span>;
+  const extraMetrics = <>
+    <span><strong className="text-slate-900">{activeCount}</strong> active</span>
+    <span><strong className="text-slate-900">{unresponsiveCount}</strong> unresponsive</span>
+    <span><strong className="text-slate-900">{closedCount}</strong> closed</span>
+    <span>Pre-appt {money(pipeline.preAppointmentCents)}</span>
+    <span>Post-appt {money(pipeline.postAppointmentCents)}</span>
+  </>;
+  return <main data-lead-workspace className="mx-auto max-w-[1880px] px-3.5 pb-36 pt-3 min-[761px]:px-6 min-[761px]:pb-40 min-[761px]:pt-6">
+    <LeadBatchProvider key={session.user.id} currentPage={page} actorId={session.user.id} targets={bulkTargets} scopeKey={bulkScopeKey}>
+    {workspaceViews}
+    <LeadFilterToolbar params={p} pageSize={pageSize} owners={filterOwners} viewerName={session.profile.full_name}/>
+    <section aria-label="Lead metrics" className="mb-3 text-xs tabular-nums text-slate-600">
+      <div className="hidden flex-wrap items-baseline gap-x-3 gap-y-1 min-[761px]:flex">{matching}{extraMetrics}{pipelineValue}</div>
+      <details className="min-[761px]:hidden">
+        <summary className="min-h-8 cursor-pointer py-1.5">{matching} · {pipelineValue}</summary>
+        <div className="flex flex-wrap gap-x-3 gap-y-1 py-1">{extraMetrics}</div>
+      </details>
+    </section>
+    <LeadRowFeedbackProvider scope={{ params: p, owner, today }} visibleLeadIds={visibleIds}>
     <RemarkEditingProvider>
-    <LeadBulkSelectionProvider targets={bulkTargets} scopeKey={bulkScopeKey}>
-    <LeadFilterToolbar key={JSON.stringify(p)} params={p} view={view} pageSize={pageSize} owners={filterOwners}/>
-    <LeadBatchToolbar/>
-    <div className="mb-3 flex items-center justify-between gap-3"><h2 aria-label={`${total} matching leads`} className="text-sm font-semibold text-slate-600">{total}</h2><span className="text-xs text-slate-500">{sortLabel} · Page {page} of {pageCount}</span></div>
-    <div aria-label="Lead sorting" className="mb-3 flex flex-wrap items-center gap-3 text-xs"><span>Sort:</span>{(["priority", "initiated", "next", "due"] as const).map(key => <Link key={key} href={sortHref(key)} className={sort === key ? "font-semibold text-teal-700 underline" : "text-slate-600"}>{key === "priority" ? "Priority Score" : key === "initiated" ? "Initiated Date" : key === "next" ? "Next Action Date" : "Due Status"}{sort === key ? sortDirection === "asc" ? " ↑" : " ↓" : ""}</Link>)}</div>
-    <LeadBulkPageBanner/>
-    {rows.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-12 text-center"><p className="font-medium text-slate-700">No leads match these filters</p><p className="mt-1 text-sm text-slate-500">Adjust the filters or clear the search.</p></div>}
-    {rows.length > 0 && <div className="xl:hidden">
-      <div className="mb-2"><LeadBulkSelectAllControl/></div>
-      <div className="grid gap-3 md:grid-cols-2">{rows.map(row => <BatchLeadCard key={row.id} lead={row} consultants={consultants} actionLabel={actionFor(row)} dueLabel={deriveDueStatus(actionFor(row), row.next_action_date_text, today)} followUpLabel={followUpLabelFor(row)} quoteExpiry={quoteExpiryByLead.get(row.id) ?? null} pastCustomerId={pastCustomers.get(row.id)} followedJob={followedJobs.get(row.id)}/>)}</div>
+    <LeadBatchToolbar consultants={consultants}/>
+    <h2 id="lead-results-heading" tabIndex={-1} className="sr-only focus:not-sr-only">{total} matching leads</h2>
+    {!rows.length && <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-10 text-center">
+      <p className="font-medium text-slate-700">{hasFilters ? "No leads match these filters" : "No leads in this view"}</p>
+      {hasFilters && <Link href={leadWorkspaceHref({ view }, { pageSize: String(pageSize) })} className="mt-2 inline-flex text-sm font-medium text-teal-700 underline">Clear filters</Link>}
     </div>}
-{rows.length > 0 && <div className="hidden overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm xl:block"><table className="w-full min-w-[1600px] table-fixed text-xs [&_th]:break-words"><colgroup>{[4,3,9,6,6,6,7,5,8,6,13,7,6,5,9].map((width, index) => <col key={index} style={{width: `${width}%`}}/>)}</colgroup><thead><tr className="border-b bg-slate-50/70 text-left text-slate-600"><th className="px-1 py-1 font-medium"><LeadBulkSelectAllCheckbox/></th>{["Grid", "Customer Name", "Inbound / Outbound", "Initiated Date", "Last Contact Date", "Funnel Stage", "Lead Status", "Last Contact Outcome", "Action Required", "Action Detail", "Next Action Date", "Priority", "Due Status", "Actions"].map(label => {
-  const key = label === "Priority" ? "priority" : label === "Initiated Date" ? "initiated" : label === "Next Action Date" ? "next" : label === "Due Status" ? "due" : null;
-  return <th className={`px-2 py-3 font-medium ${label === "Actions" ? "text-right" : ""}`} key={label} aria-sort={key && sort === key ? sortDirection === "desc" ? "descending" : "ascending" : undefined}>{key ? <Link href={sortHref(key)} className="inline-flex items-center gap-1 rounded hover:text-teal-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600" aria-label={`Sort by ${label}`}>{label}<span aria-hidden="true">{sort === key ? sortDirection === "desc" ? "↓" : "↑" : "↕"}</span></Link> : label === "Action Detail" ? <>Remark <span className="font-normal text-slate-500">(Action Detail)</span></> : label}</th>;
-})}</tr></thead><tbody>{rows.map(row => <EditableLeadRow key={row.id} lead={row} consultants={consultants} variant="all" actionLabel={actionFor(row)} dueLabel={deriveDueStatus(actionFor(row), row.next_action_date_text, today)} ownerName={row.consultant_name ?? "Unassigned"} followUpLabel={followUpLabelFor(row)} quoteExpiry={quoteExpiryByLead.get(row.id) ?? null} pastCustomerId={pastCustomers.get(row.id)} followedJob={followedJobs.get(row.id)}/> )}</tbody></table></div>}
+    {rows.length > 0 && <>
+      <div className="min-[1100px]:hidden">
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <LeadBulkSelectAllControl/>
+          <LeadWorkspaceSort value={sortHref(sort, sortDirection)} options={sortOptions}/>
+        </div>
+        <div className="grid gap-2 min-[761px]:grid-cols-2">
+          {rows.map(row => <BatchLeadCard key={row.id} lead={row} consultants={consultants} ownerName={ownerNameFor(row)}
+            actionLabel={actionFor(row)} dueLabel={deriveDueStatus(actionFor(row), row.next_action_date_text, today)}
+            followUpLabel={followUpLabelFor(row)} quoteExpiry={quoteExpiryByLead.get(row.id) ?? null}
+            pastCustomerId={pastCustomers.get(row.id)} followedJob={followedJobs.get(row.id)} today={today} canArchive={canArchive}/>)}
+        </div>
+      </div>
+      <div role="region" aria-label="Leads table" className="hidden rounded-xl border border-slate-200 bg-white shadow-sm min-[1100px]:block">
+        <table className="w-full table-fixed text-xs">
+          <caption className="sr-only">Matching leads</caption>
+          <colgroup>{[4.5, 14, 12.5, 17, 11, 9, 7, 15, 10].map((width, index) => <col key={index} style={{ width: width + "%" }}/>)}</colgroup>
+          <thead className="bg-slate-50 text-left text-[11px] text-slate-600">
+            <tr className="border-b border-slate-200">
+              <th scope="col" className="px-1"><LeadBulkSelectAllCheckbox/></th>
+              <th scope="col" className="px-2 py-2 font-semibold" aria-sort={sort === "initiated" ? sortDirectionAria : undefined}>
+                <span>Customer</span> <span className="ml-1 whitespace-nowrap font-medium">{sortLink("initiated", "Initiated", "Sort by initiated date")}</span>
+              </th>
+              <th scope="col" className="px-2 py-2 font-semibold">Stage</th>
+              <th scope="col" className="px-2 py-2 font-semibold" aria-sort={sort === "next" || sort === "due" ? sortDirectionAria : undefined}>
+                <span>Next step</span> <span className="ml-0.5 inline-flex gap-1 whitespace-nowrap font-medium">{sortLink("next", "Date", "Sort by next action date")}{sortLink("due", "Due", "Sort by due status")}</span>
+              </th>
+              <th scope="col" className="px-2 py-2 font-semibold">Outcome</th>
+              <th scope="col" className="px-2 py-2 font-semibold">Owner</th>
+              <th scope="col" className="px-2 py-2 font-semibold" aria-sort={sort === "priority" ? sortDirectionAria : undefined}>{sortLink("priority", "Priority", "Sort by priority score")}</th>
+              <th scope="col" className="px-2 py-2 font-semibold">Remark</th>
+              <th scope="col" className="px-2 py-2 text-right font-semibold">Actions</th>
+            </tr>
+          </thead>
+          <tbody>{rows.map(row => <EditableLeadRow key={row.id} lead={row} consultants={consultants} variant="all" ownerName={ownerNameFor(row)}
+            actionLabel={actionFor(row)} dueLabel={deriveDueStatus(actionFor(row), row.next_action_date_text, today)} followUpLabel={followUpLabelFor(row)}
+            quoteExpiry={quoteExpiryByLead.get(row.id) ?? null} pastCustomerId={pastCustomers.get(row.id)} followedJob={followedJobs.get(row.id)} today={today} canArchive={canArchive}/>)}</tbody>
+        </table>
+      </div>
+    </>}
     <nav aria-label="Leads pagination" className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><p className="text-sm text-slate-500">Showing {total === 0 ? 0 : (page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}</p><div className="flex flex-wrap items-center justify-end gap-1"><div className="flex items-center gap-1 text-xs text-slate-500"><span className="mr-1">Rows</span>{[10,25,50].map(size => <Link key={size} href={pageSizeHref(size)} className={`rounded-md px-2 py-1.5 font-medium ${pageSize === size ? "bg-slate-900 text-white" : "hover:bg-slate-100"}`}>{size}</Link>)}</div><Link aria-disabled={page === 1} tabIndex={page === 1 ? -1 : undefined} className={`inline-flex h-9 items-center justify-center rounded-lg border px-3 text-sm font-medium ${page === 1 ? "pointer-events-none border-slate-200 text-slate-300" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`} href={pageHref(Math.max(1, page - 1))}>Previous</Link><span className="min-w-20 text-center text-sm text-slate-600">Page {page} of {pageCount}</span><Link aria-disabled={page === pageCount} tabIndex={page === pageCount ? -1 : undefined} className={`inline-flex h-9 items-center justify-center rounded-lg border px-3 text-sm font-medium ${page === pageCount ? "pointer-events-none border-slate-200 text-slate-300" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`} href={pageHref(Math.min(pageCount, page + 1))}>Next</Link></div></nav>
     <BulkLeadBar key={session.user.id} actorId={session.user.id}/>
-    </LeadBulkSelectionProvider>
     </RemarkEditingProvider>
+    </LeadRowFeedbackProvider>
     </LeadBatchProvider>
   </main>;
 }

@@ -1,7 +1,6 @@
 "use server";
 import "server-only";
-import { revalidatePath } from "next/cache";
-import { sql, type Kysely, type Transaction } from "kysely";
+import { sql, type Transaction } from "kysely";
 import { z } from "zod";
 import {
   LEAD_UNDO_TTL_MS,
@@ -10,11 +9,9 @@ import {
   leadBatchSaveSchema,
   leadBulkActionSchema,
   type LeadBulkActionResult,
-  type LeadBulkJobRef,
   type LeadBulkOperation,
   type LeadBulkResultRow,
   type LeadBulkSkippedRow,
-  type LeadBulkStage,
   type LeadBulkTouchedField,
   type LeadBulkUpdatedRow,
 } from "@/lib/validation/lead-batch";
@@ -30,27 +27,22 @@ import { UserFacingError } from "@/lib/user-facing-error";
 import {
   bandRefusal,
   bandRefusalFor,
-  followedJobFor,
   guardErrorMessage,
   jobBand,
-  LEAD_STAGE_GUARD_SQLSTATE,
   liveLeadWriteError,
   loadCurrentCycleJobs,
   loadCurrentCycleJobsByLead,
-  type JobBand,
 } from "@/lib/leads/job-band";
-import { liveLeadSql } from "@/lib/leads/live-lead";
 import { openLeadUndoToken, sealLeadUndoToken, type LeadUndoFields } from "@/lib/leads/lead-undo";
-import { canOfferDecline, loadInvoiceFlags } from "@/lib/orders/extend";
-import type { DB, LeadClosureReason, LeadFunnelStage } from "@/lib/db/schema";
+import type { DB, LeadFunnelStage } from "@/lib/db/schema";
+import {
+  addQuoteDeclineAvailability, isStageGuardRace, lockBulkLead, lockedBulkRow, planLeadStageWrite,
+  postAuditVersion, revalidateCommittedLead, revalidateLead, stageGuardRaceSkip,
+  stageWriteFields, unavailableBulkRow, wonLockedBulkRow, writeLeadStageEvent, type BulkLeadRow,
+} from "@/lib/actions/lead-write";
 
 const TERMINAL_STAGES = new Set(["Lost", "Not Qualified"]);
 const MAX_BATCH = 50;
-
-const revalidateLead = (id: string) => {
-  revalidatePath("/queue"); revalidatePath("/leads");
-  revalidatePath(`/leads/${id}`); revalidatePath(`/leads/${id}/edit`);
-};
 
 type SnapshotRow = Omit<LeadBatchSnapshot, "updated_at"> & { updated_at: Date; customer_id: string };
 const toSnapshot = (row: SnapshotRow): LeadBatchSnapshot => ({ ...row, updated_at: row.updated_at.toISOString() });
@@ -265,53 +257,6 @@ export async function saveLeadBatch(input: unknown): Promise<
   return outcome;
 }
 
-type BulkExecutor = Kysely<DB> | Transaction<DB>;
-
-type BulkLeadRow = {
-  id: string;
-  name: string;
-  lead_ref: string;
-  funnel_stage: LeadFunnelStage;
-  closure_reason: LeadClosureReason | null;
-  next_action_date_text: string | null;
-  action_detail: string | null;
-  dismissed_recommendations: string[];
-  updated_at: string;
-};
-
-const bulkLeadSelect = [
-  "leads.id",
-  "customers.name as name",
-  "leads.lead_ref",
-  "leads.funnel_stage",
-  "leads.closure_reason",
-  sql<string | null>`leads.next_action_date::text`.as("next_action_date_text"),
-  "leads.action_detail",
-  "leads.dismissed_recommendations",
-  sql<string>`leads.updated_at::text`.as("updated_at"),
-] as const;
-
-function selectBulkLead(executor: BulkExecutor, id: string) {
-  return executor.selectFrom("leads")
-    .innerJoin("customers", "customers.id", "leads.customer_id")
-    .select(bulkLeadSelect)
-    .where("leads.id", "=", id)
-    .where(liveLeadSql("leads"));
-}
-
-async function lockBulkLead(trx: Transaction<DB>, id: string): Promise<BulkLeadRow | undefined> {
-  return await selectBulkLead(trx, id).forUpdate("leads").executeTakeFirst() as BulkLeadRow | undefined;
-}
-
-function unavailableBulkRow(id: string): LeadBulkSkippedRow {
-  return {
-    id,
-    status: "skipped",
-    reason: "unavailable",
-    message: "This lead is unavailable. It may have been archived, merged, or deleted.",
-  };
-}
-
 function conflictBulkRow(row: BulkLeadRow, undo = false): LeadBulkSkippedRow {
   return {
     id: row.id,
@@ -332,37 +277,6 @@ function noOpBulkRow(row: BulkLeadRow): LeadBulkSkippedRow {
     status: "skipped",
     reason: "no_op",
     message: "No change was needed on this lead.",
-    name: row.name,
-    lead_ref: row.lead_ref,
-    updated_at: row.updated_at,
-  };
-}
-
-function jobRefForBand(band: JobBand): LeadBulkJobRef | undefined {
-  const followed = followedJobFor(band);
-  return followed ? { id: followed.id, display_id: followed.displayId, kind: followed.kind } : undefined;
-}
-
-function lockedBulkRow(row: BulkLeadRow, band: JobBand, message: string): LeadBulkSkippedRow {
-  const job = jobRefForBand(band);
-  return {
-    id: row.id,
-    status: "skipped",
-    reason: "stage_locked",
-    message,
-    name: row.name,
-    lead_ref: row.lead_ref,
-    updated_at: row.updated_at,
-    ...(job ? { job } : {}),
-  };
-}
-
-function wonLockedBulkRow(row: BulkLeadRow): LeadBulkSkippedRow {
-  return {
-    id: row.id,
-    status: "skipped",
-    reason: "won_locked",
-    message: "Won leads are handled one at a time through the order flow.",
     name: row.name,
     lead_ref: row.lead_ref,
     updated_at: row.updated_at,
@@ -407,11 +321,6 @@ function sameStringArray(left: readonly string[], right: readonly string[]): boo
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
-function isStageGuardRace(error: unknown, target: string): boolean {
-  const candidate = error as { code?: unknown } | null;
-  return candidate?.code === LEAD_STAGE_GUARD_SQLSTATE || guardErrorMessage(error, target) !== null;
-}
-
 async function writeBulkAudit(
   trx: Transaction<DB>,
   leadId: string,
@@ -427,45 +336,7 @@ async function writeBulkAudit(
     note: "Lead details saved",
     created_by: actorId,
   }).execute();
-  if (toStage !== undefined) {
-    await trx.insertInto("lead_stage_events").values({
-      lead_id: leadId,
-      from_stage: fromStage,
-      to_stage: toStage,
-      changed_at: new Date(),
-      changed_by: actorId,
-      source: "user",
-    }).execute();
-  }
-}
-
-async function postAuditVersion(trx: Transaction<DB>, leadId: string): Promise<string> {
-  const row = await trx.selectFrom("leads")
-    .select(sql<string>`leads.updated_at::text`.as("updated_at"))
-    .where("id", "=", leadId)
-    .executeTakeFirst();
-  if (!row) throw new Error("Lead missing after update");
-  return row.updated_at;
-}
-
-async function stageGuardRaceSkip(id: string, target: string, error: unknown): Promise<LeadBulkSkippedRow> {
-  let row: BulkLeadRow | undefined;
-  let jobs: Awaited<ReturnType<typeof loadCurrentCycleJobs>> = [];
-  try {
-    [row, jobs] = await Promise.all([
-      selectBulkLead(db, id).executeTakeFirst() as Promise<BulkLeadRow | undefined>,
-      loadCurrentCycleJobs(db, id),
-    ]);
-  } catch {
-    row = undefined;
-    jobs = [];
-  }
-  const band = jobBand(jobs);
-  const message = bandRefusalFor(band, target)
-    ?? guardErrorMessage(error, target)
-    ?? "This lead's stage is now owned by a quote or order.";
-  if (!row) return { ...unavailableBulkRow(id), reason: "stage_locked", message };
-  return lockedBulkRow(row, band, message);
+  if (toStage !== undefined) await writeLeadStageEvent(trx, leadId, actorId, fromStage, toStage);
 }
 
 async function applyBulkTarget(
@@ -485,26 +356,15 @@ async function applyBulkTarget(
       if (operation.kind === "next_action_date") {
         touchBulkField(plan, "next_action_date", row.next_action_date_text, operation.next_action_date);
       } else {
-        const targetStage = operation.funnel_stage as LeadBulkStage;
-        if (row.funnel_stage === "Won") return wonLockedBulkRow(row);
-        if (targetStage !== row.funnel_stage) {
-          const jobs = await loadCurrentCycleJobs(trx, target.id);
-          const band = jobBand(jobs);
-          const refusal = bandRefusalFor(band, targetStage);
-          if (refusal) return lockedBulkRow(row, band, refusal);
-          touchBulkField(plan, "funnel_stage", row.funnel_stage, targetStage);
-          plan.stageChanged = true;
-          plan.eventToStage = targetStage;
-        }
-
-        if (targetStage === "Lost" || targetStage === "Not Qualified") {
-          touchBulkField(plan, "closure_reason", row.closure_reason, operation.closure_reason ?? null);
-          if (row.next_action_date_text !== null) touchBulkField(plan, "next_action_date", row.next_action_date_text, null);
-          if (operation.action_detail && (row.action_detail === null || row.action_detail === "")) {
-            touchBulkField(plan, "action_detail", row.action_detail, operation.action_detail);
-          }
-        } else if (row.funnel_stage === "Lost" || row.funnel_stage === "Not Qualified") {
-          touchBulkField(plan, "closure_reason", row.closure_reason, null);
+        const stage = await planLeadStageWrite(trx, row, operation);
+        if (!stage.ok) return stage.refusal;
+        plan.eventToStage = stage.set.funnel_stage;
+        plan.stageChanged = stage.set.funnel_stage !== undefined;
+        for (const field of stageWriteFields) {
+          const value = stage.set[field];
+          if (value === undefined) continue;
+          const previous = field === "next_action_date" ? row.next_action_date_text : row[field];
+          touchBulkField(plan, field, previous, value);
         }
       }
 
@@ -707,14 +567,6 @@ function looseLeadIds(input: unknown): string[] {
   });
 }
 
-function revalidateCommittedLead(id: string) {
-  try {
-    revalidateLead(id);
-  } catch {
-    return;
-  }
-}
-
 function invalidBulkResult(input: unknown, error: z.ZodError): LeadBulkActionResult {
   const message = error.issues[0]?.message ?? "Invalid bulk update.";
   const results: LeadBulkResultRow[] = looseLeadIds(input).map(id => ({
@@ -732,26 +584,6 @@ function invalidBulkResult(input: unknown, error: z.ZodError): LeadBulkActionRes
     skipped_count: results.length,
     error: message,
   };
-}
-
-async function addQuoteDeclineAvailability(results: LeadBulkResultRow[], role: string, actorId: string) {
-  const quoteSkips = results.flatMap(row => row.status === "skipped" && row.job?.kind === "quote" ? [row.job] : []);
-  if (!quoteSkips.length) return;
-
-  const ids = [...new Set(quoteSkips.map(job => job.id))];
-  try {
-    const [quotes, invoiceFlags] = await Promise.all([
-      db.selectFrom("orders").select(["id", "consultant_id", "stage", "is_draft", "declined_at"]).where("id", "in", ids).execute(),
-      loadInvoiceFlags(db, ids),
-    ]);
-    const byId = new Map(quotes.map(quote => [quote.id, quote]));
-    for (const job of quoteSkips) {
-      const quote = byId.get(job.id);
-      job.can_decline = Boolean(quote && canOfferDecline(role, actorId, quote, invoiceFlags.get(job.id)));
-    }
-  } catch {
-    // Quote navigation is still available. Eligibility lookup never changes the result of a lead write.
-  }
 }
 
 export async function bulkUpdateLeads(input: unknown): Promise<LeadBulkActionResult> {

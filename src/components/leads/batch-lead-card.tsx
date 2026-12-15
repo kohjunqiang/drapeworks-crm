@@ -1,21 +1,20 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
-
+import Link from "next/link";
+import { ChevronDown } from "lucide-react";
 import { PriorityBadge } from "@/components/leads/priority";
-import { QuickEditLead } from "@/components/leads/phase16-forms";
-import { FunnelStagePill } from "@/components/leads/funnel-stage-pill";
 import { FollowUpLabel } from "@/components/leads/follow-up-label";
-import { ArchiveLeadButton, LeadFollowedJobNote, LeadPastCustomerBadge } from "@/components/leads/editable-lead-row";
-import { useBatchEdit, batchRowDomId } from "@/components/leads/batch-edit-context";
-import { BatchExpandedFields, BatchField, LeadSelectCheckbox } from "@/components/leads/batch-edit-fields";
-import { QueueQuoteExpiryNotice } from "@/components/leads/queue-quote-expiry";
+import { LeadFollowedJobNote, LeadNextStep, LeadPastCustomerBadge, LeadRowActions, leadCellRecord } from "@/components/leads/editable-lead-row";
+import { LeadCell } from "@/components/leads/lead-cell";
+import { LogPopover } from "@/components/leads/log-popover";
 import { RemarkCell } from "@/components/leads/remark-cell";
 import { LeadBulkSelectCheckbox, useLeadBulkSelection } from "@/components/leads/bulk-selection";
+import { workspaceProductLabel } from "@/lib/leads/workspace-filters";
 import type { QueueQuoteExpiryAction } from "@/lib/leads/queue-quote-expiry";
 import type { FunnelStage } from "@/lib/leads/funnel-types";
 import type { FollowedJob } from "@/lib/leads/job-band";
 import type { PriorityInput, StoredPriority } from "@/lib/leads/priority";
+import type { SgDate } from "@/lib/leads/sg-date";
 
 type CardLead = PriorityInput & StoredPriority & {
   id: string; lead_ref: string; name: string; funnel_stage: FunnelStage; lead_status: string;
@@ -27,84 +26,55 @@ type CardLead = PriorityInput & StoredPriority & {
   assigned_consultant_id: string | null; owner_id: string | null;
 };
 
-const READONLY_ITEMS = (lead: CardLead, actionLabel: string, dueLabel: string) => [
-  ["Initiated Date", lead.initiated_date_text ?? "—"],
-  ["Last Contact Date", lead.last_contact_date_text ?? "—"],
-  ["Lead Status", lead.lead_status],
-  ["Action Required", actionLabel],
-  ["Due Status", dueLabel],
-] as const;
-
-export function BatchLeadCard({ lead, consultants, actionLabel, dueLabel, followUpLabel, quoteExpiry = null, pastCustomerId = null, followedJob }: {
+export function BatchLeadCard({ lead, consultants, ownerName = "Unassigned", actionLabel, dueLabel, followUpLabel, quoteExpiry = null, pastCustomerId = null, followedJob, today, canArchive = true }: {
   lead: CardLead; consultants: { id: string; full_name: string | null }[];
-  actionLabel: string; dueLabel: string; followUpLabel?: string | null;
+  ownerName?: string; actionLabel: string; dueLabel: string; followUpLabel?: string | null;
   quoteExpiry?: QueueQuoteExpiryAction | null;
-  /** Set when the lead gets the Past customer badge (links to the customer page). */
   pastCustomerId?: string | null;
   followedJob?: FollowedJob | null;
+  today?: SgDate;
+  canArchive?: boolean;
 }) {
-  const batch = useBatchEdit();
-  const bulkSelection = useLeadBulkSelection();
-  const bulkSelected = bulkSelection?.isSelected(lead.id) ?? false;
-  const entry = batch?.entries[lead.id];
-  const selected = !!entry && !entry.loading;
-  useEffect(() => { if (selected) batch?.noteSeen(lead.id); });
+  const selection = useLeadBulkSelection();
+  const selected = selection?.isSelected(lead.id) ?? false;
+  const record = leadCellRecord(lead);
 
-  if (selected && batch) {
-    const changed = batch.changedFor(lead.id).length;
-    const showPanel = entry.expanded || !!entry.errors.__lead || !!entry.conflict;
-    return <article id={batchRowDomId(lead.id, "card")} tabIndex={-1} className={`min-w-0 rounded-xl border border-teal-300 p-4 shadow-sm ring-1 ring-teal-200 ${bulkSelected ? "bg-teal-50" : "bg-white"}`}>
-      <div className="flex items-center gap-1">
-        <LeadBulkSelectCheckbox leadId={lead.id} leadName={lead.name} className="-ml-2"/>
-        <span className="flex items-center"><LeadSelectCheckbox lead={{ id: lead.id, name: lead.name }} className="-ml-1"/><span className="-ml-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Grid</span></span>
-        <span className="ml-1 text-xs font-medium text-teal-800">Editing{changed ? ` · ${changed} field${changed === 1 ? "" : "s"} changed` : ""}</span>
+  return <article aria-label={`${lead.name} ${lead.lead_ref}`}
+    className={`min-w-0 rounded-xl border p-2.5 shadow-sm min-[761px]:p-3 ${selected ? "border-teal-300 bg-teal-50" : "border-slate-200 bg-white"}`}>
+    <div className="flex min-w-0 items-start gap-1">
+      <LeadBulkSelectCheckbox leadId={lead.id} leadName={lead.name} className="-ml-1"/>
+      <div className="min-w-0 flex-1 py-1">
+        <Link href={`/leads/${lead.id}`} className="font-semibold leading-tight text-teal-800 hover:underline focus-visible:outline-2 focus-visible:outline-teal-600 [overflow-wrap:anywhere]">{lead.name}</Link>
+        <div className="flex flex-wrap items-baseline gap-x-1.5 text-[11px] leading-tight text-slate-500">
+          <span className="font-mono">{lead.lead_ref}</span>{lead.primary_product && <span>{workspaceProductLabel(lead.primary_product)}</span>}
+        </div>
+        <FollowUpLabel label={followUpLabel}/><LeadPastCustomerBadge customerId={pastCustomerId}/>
       </div>
-      <div className="mt-2"><BatchField leadId={lead.id} field="name" variant="card"/></div>
-      <div className="mt-1 text-xs text-slate-500">{lead.lead_ref}</div>
-      <FollowUpLabel label={followUpLabel}/><LeadPastCustomerBadge customerId={pastCustomerId}/>
-      <PriorityBadge lead={lead} compact/>
-      <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
-        {READONLY_ITEMS(lead, actionLabel, dueLabel).map(([label, value]) => <div key={label} className="min-w-0 break-words">
-          <dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1">{value}</dd>
-        </div>)}
-      </dl>
-      {quoteExpiry ? <QueueQuoteExpiryNotice expiry={quoteExpiry} density="card"/> : null}
-      <div className="mt-3 grid gap-3">
-        <BatchField leadId={lead.id} field="inbound_outbound" variant="card"/>
-        <div><BatchField leadId={lead.id} field="funnel_stage" variant="card"/><LeadFollowedJobNote job={followedJob} touch/></div>
-        <BatchField leadId={lead.id} field="last_outcome" variant="card"/>
-        <BatchField leadId={lead.id} field="next_action_date" variant="card"/>
-        <BatchField leadId={lead.id} field="action_detail" variant="card"/>
-      </div>
-      <button type="button" aria-expanded={showPanel} aria-controls={`batch-more-card-${lead.id}`} disabled={batch.saving} onClick={() => batch.setExpanded(lead.id, !entry.expanded)}
-        className="mt-3 inline-flex h-11 w-full items-center justify-center rounded-lg border border-teal-200 bg-white text-sm font-medium text-teal-700 hover:bg-teal-50 disabled:opacity-50">
-        {entry.expanded ? "Fewer fields" : "More fields"}
-      </button>
-      {showPanel && <div id={`batch-more-card-${lead.id}`} className="mt-3"><BatchExpandedFields leadId={lead.id} variant="card" consultants={consultants}/></div>}
-      <div inert={batch.saving || undefined} className={`mt-4 grid grid-cols-3 gap-2 [&_button]:min-h-11 ${batch.saving ? "opacity-50" : ""}`}><QuickEditLead lead={lead} consultants={consultants} trigger="view" fullWidth/><QuickEditLead lead={lead} consultants={consultants} fullWidth/><ArchiveLeadButton leadId={lead.id} leadName={lead.name} fullWidth/></div>
-    </article>;
-  }
-
-  return <article id={batch ? batchRowDomId(lead.id, "card") : undefined} tabIndex={batch ? -1 : undefined} className={`min-w-0 rounded-xl border p-4 shadow-sm ${bulkSelected ? "border-teal-300 bg-teal-50" : "border-slate-200 bg-white"}`}>
-    <div className="flex items-center gap-1">
-      <LeadBulkSelectCheckbox leadId={lead.id} leadName={lead.name} className="-ml-2"/>
-      {batch && <span className="flex items-center"><LeadSelectCheckbox lead={{ id: lead.id, name: lead.name }} className="-ml-1"/><span className="-ml-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">Grid</span></span>}
-      <span inert={batch?.saving || undefined} className={`min-w-0 flex-1 ${batch?.saving ? "opacity-50" : ""}`}><QuickEditLead lead={lead} consultants={consultants} trigger="name"/></span>
+      <LeadRowActions id={lead.id} name={lead.name} canArchive={canArchive}><LogPopover lead={record} today={today}/></LeadRowActions>
     </div>
-    <div className="mt-1 text-xs text-slate-500">{lead.lead_ref}</div><FollowUpLabel label={followUpLabel}/><LeadPastCustomerBadge customerId={pastCustomerId}/><PriorityBadge lead={lead} compact/>
-    <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">{([
-      ["Inbound / Outbound", lead.inbound_outbound ?? "—"],
-      ["Initiated Date", lead.initiated_date_text ?? "—"],
-      ["Last Contact Date", lead.last_contact_date_text ?? "—"],
-      ["Funnel Stage", <div key="stage"><FunnelStagePill stage={lead.funnel_stage}/><LeadFollowedJobNote job={followedJob} touch/></div>],
-      ["Lead Status", lead.lead_status],
-      ["Last Contact Outcome", lead.last_outcome ?? "—"],
-      ["Action Required", actionLabel],
-      ["Remark (Action Detail)", lead.updated_at_text ? <RemarkCell key="remark" leadId={lead.id} leadName={lead.name} text={lead.action_detail} version={lead.updated_at_text} surface="card"/> : lead.action_detail ?? "—"],
-      ["Next Action Date", lead.next_action_date_text ?? "—"],
-      ["Due Status", dueLabel],
-    ] as [string, ReactNode][]).map(([label, value]) => <div key={label} className={`min-w-0 break-words ${label === "Remark (Action Detail)" ? "col-span-2" : ""}`}><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1">{value}</dd></div>)}</dl>
-    {quoteExpiry ? <QueueQuoteExpiryNotice expiry={quoteExpiry} density="card"/> : null}
-    <div inert={batch?.saving || undefined} className={`mt-4 grid grid-cols-3 gap-2 [&_button]:min-h-11 ${batch?.saving ? "opacity-50" : ""}`}><QuickEditLead lead={lead} consultants={consultants} trigger="view" fullWidth/><QuickEditLead lead={lead} consultants={consultants} fullWidth/><ArchiveLeadButton leadId={lead.id} leadName={lead.name} fullWidth/></div>
+    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-sm">
+      <LeadCell lead={record} column={{ kind: "stage" }}/>
+      <LeadCell lead={record} column={{ kind: "owner", name: ownerName, options: consultants }}/>
+    </div>
+    <LeadFollowedJobNote job={followedJob} touch/>
+    <div className="mt-1 border-y border-slate-100 py-1.5 text-sm">
+      <LeadNextStep lead={record} action={actionLabel} due={dueLabel} today={today} quoteExpiry={quoteExpiry} density="card"/>
+    </div>
+    <details className="group">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-0.5 text-sm font-medium text-teal-800 focus-visible:outline-2 focus-visible:outline-teal-600 [&::-webkit-details-marker]:hidden">
+        Details &amp; corrections <ChevronDown aria-hidden="true" className="size-4 shrink-0 group-open:rotate-180"/>
+      </summary>
+      <dl className="grid grid-cols-2 gap-2 pb-1 text-sm">
+        <div className="min-w-0"><dt className="text-xs text-slate-600">Outcome</dt><dd><LeadCell lead={record} column={{ kind: "outcome" }}/></dd></div>
+        <div className="min-w-0"><dt className="text-xs text-slate-600">Priority</dt><dd className="mt-1"><Link href={`/leads/${lead.id}#lead-priority`} aria-label={`View priority breakdown for ${lead.name}`} className="inline-flex rounded focus-visible:outline-2 focus-visible:outline-teal-600"><PriorityBadge lead={lead} compact/></Link></dd></div>
+        <div className="min-w-0"><dt className="text-xs text-slate-600">Lead status</dt><dd>{lead.lead_status}</dd></div>
+        <div className="min-w-0"><dt className="text-xs text-slate-600">Last contact</dt><dd>{lead.last_contact_date_text ?? "—"}</dd></div>
+        <div className="min-w-0"><dt className="text-xs text-slate-600">Initiated</dt><dd>{lead.initiated_date_text ?? "—"}</dd></div>
+        <div className="min-w-0"><dt className="text-xs text-slate-600">Direction</dt><dd>{lead.inbound_outbound ?? "—"}</dd></div>
+        <div className="col-span-2 min-w-0"><dt className="text-xs text-slate-600">Remark</dt><dd>
+          {lead.updated_at_text ? <RemarkCell leadId={lead.id} leadName={lead.name} text={lead.action_detail} version={lead.updated_at_text} surface="card"/> : lead.action_detail ?? "—"}
+        </dd></div>
+      </dl>
+    </details>
   </article>;
 }

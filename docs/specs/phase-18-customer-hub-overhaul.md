@@ -2,7 +2,25 @@
 
 **Status:** Approved v4, 2026-12-13. Passed step-3B engineering and PM specialist review (two rounds; all blocking and
 should-fix findings folded in). Jason approved it and delegated every remaining decision so the slices run end to end
-without waiting on him: see **Delivery without sign-off**. Not yet implemented.
+without waiting on him: see **Delivery without sign-off**.
+
+**Delivery:** 18A, 18B and 18C are live (18C enforce applied 2026-12-15 08:27 SGT). 18D is pending, earliest
+2026-12-22 08:28 SGT.
+
+### Decisions made during delivery (Jason, 2026-12-14 and 2026-12-15)
+
+These replace anything below that says otherwise.
+
+- **Old data is not reconciled.** Orders deposited before 18C's go-live (2026-12-15 07:46 SGT) keep the pre-18C
+  payment card, tick-box completion and revert rule. Nothing flags them, lists them as Outstanding or asks anyone to
+  act on them. The new payment rules apply only to orders deposited after go-live. The 95 payment rows repair step 6
+  wrote stay but are not shown on old orders.
+- **The four price and deposit edit refusals apply to every order**, old ones included: a payment still being
+  recorded, a price below what's paid, editing a deposit that is a Zoho payment, and a S$0 deposit. They are safety
+  checks on an edit, not flags.
+- **18D leaves old payment data alone.** Nothing the old payment card or old orders read is dropped, archived or
+  reworked: `orders.balance_cents` and every `order_quotations.zoho_invoice_*`, `invoice_*`, `zoho_payment_*` and
+  `payment_*` column stay. 18D no longer proves that legacy invoice values are present in the ledger.
 
 ## Why
 
@@ -348,7 +366,7 @@ so no single app function sees every change.
   - `service.ts:252` aligns `price_quoted_cents` to that total only when an invoice is adopted, and
     `amendOrderPayment` can make the two diverge later.
   - When they differ, the money block flags it, and balance writes are refused until an admin reconciles the invoice.
-- `balance_cents` stays until 18D.
+- `balance_cents` stays (the pre-go-live payment card reads it; 18D does not drop it).
 - `amendOrderPayment` refuses a price below paid.
 
 **Deposit**
@@ -457,7 +475,7 @@ re-apply the `order_shipments` narrowings, and gate on `tsc`. The ledger types a
 | **18A Identity** | Before `leads.customer_id not null`: `scripts/sync-leads-workbook.ts` and the seed/import scripts resolve a customer through the identity helper. customers: `mobile` nullable, `mobile_key` (null below 8 digits), `telegram_chat_id`, `merged_*`. Recreate the FK `orders(lead_id, customer_id) → leads(id, customer_id)` as `NO ACTION DEFERRABLE INITIALLY IMMEDIATE`. Add a repair-actor branch to `reject_locked_order_edit` that permits only `customer_id`, `lead_id` and `lead_cycle` changes under a transaction-local setting. | §A: identity helper, search, create/edit collision, customer page and list, merge/link, Past-customer badge (computed) | after steps 1–2: unique `mobile_key` and `telegram_chat_id` (where unmerged); `leads.customer_id not null` |
 | **18B Jobs & cycles** | leads `cycle`, `merged_into_lead_id`, `estimated_value_cents`; `cycle` on child tables and `lead_import_baselines`; `lead_stage_events.kind`/`note`; orders `lead_cycle`, `declined_*`, `stage`, idempotency key; drop `orders_lead_id_unique`; stamping triggers; `lead_legacy_quotes`; `quote_valid_days_default` setting; backfill `cycle`/`lead_cycle = 1` for every linked row (under the repair actor, because locked orders are touched), **then** create the **derive trigger**. Derive must never see unbackfilled jobs: it is created disabled, and enabled by its own small migration applied after steps 3-5 execute and **before** the 18B code push, so the app is never without a lead sync. `lead_stage_events.kind` has `default 'stage'` so old code still inserts. The guard evaluates `NEW.cycle`. | §B–§E | after steps 3, 4, 5, 7: unique `leads(customer_id)` where unarchived and unmerged; **then the guard trigger** |
 | **18C Payments** (after 18B; see Delivery) | `order_payments`, `order_money` view; relax the fulfilment→completed validator so it no longer requires the balance note text | dual-write, check/adopt/record/void, money block, Outstanding filter | after step 6: the completion gate |
-| **18D Contract** (≥1 week after 18B and 18C) | copy every dropped column into `*_legacy_archive` tables first (never stop on proof) | remove compatibility reads | drop `leads.name`, `mobile`, `telegram_chat_id`, `latest_quote_cents`, `quotation_sent_at`, `quotation_breakdown`, `quote_valid_days`, `latest_quote_note`, the legacy `order_quotations.zoho_invoice_*`/`invoice_*`/`zoho_payment_*`/`payment_*`, and `orders.balance_cents`, after grep shows no readers and every legacy invoice value is proven present in the ledger |
+| **18D Contract** (≥1 week after 18B and 18C) | copy every column to be dropped into a `leads_legacy_archive` table first | remove compatibility reads and the 18B mirror writes of the lead columns | drop `leads.name`, `mobile`, `telegram_chat_id`, `latest_quote_cents`, `quotation_sent_at`, `quotation_breakdown`, `quote_valid_days`, `latest_quote_note`, each only after a grep shows no remaining reader of that `leads` column. Old payment data stays: `orders.balance_cents` and the `order_quotations` invoice and payment columns are **not** dropped (see Decisions made during delivery) |
 
 ## Acceptance scenarios
 

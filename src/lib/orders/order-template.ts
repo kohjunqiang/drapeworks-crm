@@ -391,6 +391,8 @@ export async function loadMeshOrderTemplate(
           split_right_cm: panel.split_right_cm ?? null,
           opening_type: meshOpeningTypeOf(panel.opening_type),
           is_l_shape: panel.is_l_shape,
+          // Installation details and blind code belong to the previous
+          // job. Omit them from both the template query and these defaults.
           // draw_rules_exempt is deliberately not copied: a template copy is a
           // new panel and must satisfy the rules in force when it is saved.
           notes: panel.notes ?? "",

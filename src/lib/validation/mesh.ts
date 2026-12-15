@@ -14,6 +14,8 @@
 
 import { z } from "zod";
 
+import { MESH_BLIND_CHOICES } from "@/lib/orders/mesh-blind-choices";
+import { numberRooms, type PoRoom } from "@/lib/po/build";
 import { canonicalizePhone } from "@/lib/phone";
 import { salutationSchema } from "@/lib/salutation";
 import {
@@ -62,7 +64,30 @@ const optionalMeasurement = z.preprocess(
   z.number().finite().positive().multipleOf(0.01, "Use up to 2 decimal places").nullable(),
 );
 
-export const meshPanelSchema = z.object({
+function optionalChoice<const T extends readonly string[]>(choices: T) {
+  return z.enum(choices).or(z.literal("").transform(() => null)).nullish();
+}
+
+// Also used by the edit loader to narrow nullable text columns without
+// inventing selections for unanswered questions.
+export const meshInstallationSchema = z.object({
+  top_track_install: optionalChoice(["front", "upward"]),
+  bottom_track_install: optionalChoice(["front", "downward"]),
+  top_track_concrete: z.boolean().nullish(),
+  bottom_track_concrete: z.boolean().nullish(),
+  has_support_frame: z.boolean().nullish(),
+  frame_top_install: optionalChoice(["front", "upward"]),
+  frame_bottom_install: optionalChoice(["front", "downward"]),
+  frame_side_install: optionalChoice(["front", "outward"]),
+  track_width: optionalChoice(["narrow", "wide"]),
+  door_base: optionalChoice(["single", "double"]),
+  is_inverted: z.boolean().nullish(),
+  blind_code: optionalChoice(MESH_BLIND_CHOICES.map(choice => choice.code)),
+});
+
+export type MeshInstallationInput = z.infer<typeof meshInstallationSchema>;
+
+export const meshPanelSchema = meshInstallationSchema.extend({
   position: z.number().int().min(0),
   // Consultant-written window name ("Window 1 (smaller window)") that tells
   // two openings in one room apart. Stored verbatim apart from the trim; blank
@@ -113,6 +138,55 @@ export const meshPanelSchema = z.object({
   split_right_cm: optionalMeasurement,
   notes: z.string().max(2000).optional(),
 });
+
+// The caller gates this check using the saved order flag. Keep the shared
+// schemas compatible with legacy orders and check current array positions,
+// including draft rooms with no panels or persisted identifiers.
+export function meshRoomNameErrors(
+  rooms: readonly Pick<PoRoom, "type" | "label">[],
+): { path: `rooms.${number}.label`; message: string }[] {
+  const roster = rooms.map(({ type, label }, position) => ({
+    type, label, position, id: String(position),
+  }));
+  const { indexes, problems } = numberRooms(roster);
+  const names = new Map<string, number>();
+  const bedrooms = new Map<number, number>();
+  const messages = new Map<number, string>();
+
+  for (const { type, label, id, position } of roster) {
+    const key = label.trim().replace(/\s+/g, " ").toLowerCase();
+    const first = names.get(key);
+    if (!key) {
+      messages.set(position, "Enter a room name.");
+    } else if (first != null) {
+      messages.set(first, `Choose a different room name. Room ${position + 1} uses this name.`);
+      messages.set(position, `Choose a different room name. Room ${first + 1} uses this name.`);
+    } else {
+      names.set(key, position);
+    }
+
+    // numberRooms reserves explicit numbers first. Only invalid numbers can
+    // remain null with problems, and only explicit claims can collide.
+    if (type !== "Bedroom" || !problems.length) continue;
+    const number = indexes.get(id);
+    if (number == null) {
+      messages.set(position, "Use a positive whole bedroom number or rename the room.");
+    } else {
+      const other = bedrooms.get(number);
+      if (other != null) {
+        const message = `Bedroom number ${number} is used more than once. Give each bedroom a different number.`;
+        messages.set(other, message);
+        messages.set(position, message);
+      }
+      bedrooms.set(number, position);
+    }
+  }
+
+  return roster.flatMap(({ position }) => {
+    const message = messages.get(position);
+    return message ? [{ path: `rooms.${position}.label` as const, message }] : [];
+  });
+}
 
 export const meshRoomSchema = z.object({
   template_room_id: z.string().uuid().optional(),

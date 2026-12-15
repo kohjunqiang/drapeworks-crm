@@ -23,6 +23,7 @@ import {
 import {
   meshPanelValues,
   type MeshPanelColumnValues,
+  type MeshInstallationFlags,
 } from "@/lib/orders/mesh-panel-values";
 import { meshOpeningTypeOf } from "@/lib/orders/mesh-draw-rules";
 import { meshSystemProblems } from "@/lib/orders/mesh-system";
@@ -40,6 +41,7 @@ import {
   meshOrderCreateSchema,
   meshOrderDraftSchema,
   meshOrderEditSchema,
+  meshRoomNameErrors,
   type MeshDraw,
   type MeshOpeningType,
   type MeshOrderCreateInput,
@@ -59,6 +61,37 @@ import { assertOrderAmountWritesOpen } from "@/lib/payments/amount-write-guard";
 // schema anywhere, so no request can set or change it.
 
 type Executor = Kysely<DB> | Transaction<DB>;
+
+function assertRoomNames(rooms: MeshOrderDraftInput["rooms"]) {
+  const [error] = meshRoomNameErrors(rooms);
+  if (error) throw new Error(error.message);
+}
+
+// Resolve the submitted category IDs once per transaction. Existing panels
+// can still reference archived products, so do not filter on is_active.
+async function loadInstallationFlags(
+  trx: Transaction<DB>,
+  rooms: MeshOrderDraftInput["rooms"],
+  enabled: boolean,
+): Promise<(categoryId?: string) => MeshInstallationFlags | null> {
+  if (!enabled) return () => null;
+  const ids = new Set<string>();
+  for (const room of rooms) {
+    for (const panel of room.panels) {
+      if (panel.category_id) ids.add(panel.category_id.toLowerCase());
+    }
+  }
+  if (!ids.size) return () => null;
+  const categories = await trx.selectFrom("mesh_categories")
+    .select([
+      "id", "drill_holes", "allows_support_frame", "allows_track_choice",
+      "allows_door_choice", "allows_invert", "po_requires_blind_choice",
+    ])
+    .where("id", "in", [...ids])
+    .execute();
+  const flags = new Map(categories.map(category => [category.id, category]));
+  return categoryId => categoryId ? (flags.get(categoryId.toLowerCase()) ?? null) : null;
+}
 
 type BuildablePanel = {
   category_id?: string | null;
@@ -150,6 +183,7 @@ function savedPanelValues(
       is_l_shape: saved.is_l_shape,
     },
     saved.position,
+    null,
   );
 }
 
@@ -163,7 +197,7 @@ function savedExemptionStillApplies(
   saved: SavedPanelRuleRow | undefined,
 ): boolean {
   if (!panel.id || !saved || saved.draw_rules_exempt !== true) return false;
-  const incoming = meshPanelValues(panel, panel.position);
+  const incoming = meshPanelValues(panel, panel.position, null);
   const existing = savedPanelValues(saved);
   return RULE_SHAPE_FIELDS.every(
     (field) => incoming[field] === existing[field],
@@ -179,6 +213,7 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
     if (returnRoomIds) return { orderId: repeated, roomIds: (await loadJobRoomIds(db, repeated, "mesh")).roomIds };
     redirect(`/orders/${repeated}`);
   }
+  assertRoomNames(parsed.rooms);
   await assertBuildable(parsed.rooms);
 
   const copiedPhotoPaths: string[] = [];
@@ -188,6 +223,7 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
   const roomIds: string[] = [];
   try {
     orderId = await db.transaction().execute(async (trx) => {
+    const flagsFor = await loadInstallationFlags(trx, parsed.rooms, true);
     const customer = await resolveOrderCustomer(
       trx,
       parsed.appointment_id,
@@ -227,6 +263,7 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
         submission_key: parsed.submission_key ?? null,
         consultant_id: session.user.id,
         product_line: "mesh",
+        mesh_po_enabled: true,
         ...orderMetaColumns(parsed.order),
         ...SEQ_PLACEHOLDERS,
       })
@@ -252,7 +289,9 @@ export async function createMeshOrder(input: unknown, returnRoomIds = false): Pr
           .insertInto("mesh_panels")
           .values({
             room_id: insertedRoom.id,
-            ...meshPanelValues(room.panels[p], p),
+            ...meshPanelValues(
+              room.panels[p], p, flagsFor(room.panels[p].category_id),
+            ),
           })
           .execute();
       }
@@ -347,6 +386,7 @@ export async function updateMeshOrder(
         "customer_id",
         "consultant_id",
         "product_line",
+        "mesh_po_enabled",
         "current_status",
         "is_draft",
         "appointment_id",
@@ -376,6 +416,9 @@ export async function updateMeshOrder(
       priceQuotedCents: parsed.order.price_quoted_cents,
       depositCents: parsed.order.deposit_cents,
     });
+
+    if (order.mesh_po_enabled) assertRoomNames(parsed.rooms);
+    const flagsFor = await loadInstallationFlags(trx, parsed.rooms, order.mesh_po_enabled);
 
     // Grandfathering is evaluated under the order lock, before any row is
     // rewritten. A panel keeps its exemption only while every rule-relevant
@@ -539,6 +582,7 @@ export async function updateMeshOrder(
             draw_rules_exempt: exemptionByPanel.get(panel) ?? false,
           },
           p,
+          flagsFor(panel.category_id),
         );
 
         if (panel.id) {
@@ -621,6 +665,7 @@ export async function createMeshOrderDraft(input: unknown, returnRoomIds = false
     if (returnRoomIds) return { orderId: repeated, roomIds: (await loadJobRoomIds(db, repeated, "mesh")).roomIds };
     redirect(`/orders/${repeated}`);
   }
+  assertRoomNames(parsed.rooms);
 
   const copiedPhotoPaths: string[] = [];
   let orderId: string;
@@ -629,6 +674,7 @@ export async function createMeshOrderDraft(input: unknown, returnRoomIds = false
   const roomIds: string[] = [];
   try {
     orderId = await db.transaction().execute(async (trx) => {
+    const flagsFor = await loadInstallationFlags(trx, parsed.rooms, true);
     const customer = await resolveOrderCustomer(
       trx,
       parsed.appointment_id,
@@ -668,6 +714,7 @@ export async function createMeshOrderDraft(input: unknown, returnRoomIds = false
         submission_key: parsed.submission_key ?? null,
         consultant_id: session.user.id,
         product_line: "mesh",
+        mesh_po_enabled: true,
         ...orderMetaColumns({ ...parsed.order, is_draft: true }),
         ...SEQ_PLACEHOLDERS,
       })
@@ -693,7 +740,9 @@ export async function createMeshOrderDraft(input: unknown, returnRoomIds = false
           .insertInto("mesh_panels")
           .values({
             room_id: insertedRoom.id,
-            ...meshPanelValues(room.panels[p], p),
+            ...meshPanelValues(
+              room.panels[p], p, flagsFor(room.panels[p].category_id),
+            ),
           })
           .execute();
       }

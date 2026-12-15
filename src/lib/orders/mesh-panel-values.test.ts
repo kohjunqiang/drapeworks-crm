@@ -2,6 +2,61 @@ import { describe, expect, it } from "vitest";
 
 import { meshMountSurface, meshPanelValues } from "./mesh-panel-values";
 
+const unset = {
+  top_track_install: null, bottom_track_install: null,
+  top_track_concrete: null, bottom_track_concrete: null,
+  has_support_frame: null, frame_top_install: null,
+  frame_bottom_install: null, frame_side_install: null,
+  track_width: null, door_base: null, is_inverted: null, blind_code: null,
+};
+
+const air = {
+  drill_holes: true, allows_support_frame: true, allows_track_choice: false,
+  allows_door_choice: false, allows_invert: false, po_requires_blind_choice: false,
+};
+const max = {
+  ...air, drill_holes: false, allows_support_frame: false, allows_door_choice: true,
+};
+const combo = {
+  ...max, allows_track_choice: true, allows_invert: true, po_requires_blind_choice: true,
+};
+const tracks = {
+  top_track_install: "upward", bottom_track_install: "downward",
+  top_track_concrete: false, bottom_track_concrete: true,
+} as const;
+const frame = {
+  has_support_frame: true, frame_top_install: "front",
+  frame_bottom_install: "downward", frame_side_install: "outward",
+} as const;
+const choices = {
+  track_width: "wide", door_base: "double", is_inverted: false, blind_code: "NF-0107",
+} as const;
+const stale = { ...tracks, ...frame, ...choices };
+
+describe("meshPanelValues installation details", () => {
+  it("clears stale choices when switching to MaxGuard or a legacy order", () => {
+    expect(meshPanelValues(stale, 0, max)).toMatchObject({ ...unset, door_base: "double" });
+    expect(meshPanelValues(stale, 0, null)).toMatchObject(unset);
+  });
+
+  it("keeps only applicable inputs for each product, including explicit false", () => {
+    expect(meshPanelValues(stale, 0, air)).toMatchObject({ ...unset, ...tracks, ...frame });
+    expect(meshPanelValues(stale, 0, { ...air, allows_support_frame: false }))
+      .toMatchObject({ ...unset, ...tracks });
+    expect(meshPanelValues(stale, 0, combo)).toMatchObject({ ...unset, ...choices });
+  });
+
+  it.each([false, null, undefined])("nulls frame directions for support frame %s", (value) => {
+    expect(meshPanelValues({ ...stale, has_support_frame: value }, 0, air))
+      .toMatchObject({ ...unset, ...tracks, has_support_frame: value ?? null });
+  });
+
+  it("never defaults an unanswered choice", () => {
+    expect(meshPanelValues({}, 0, air)).toMatchObject(unset);
+    expect(meshPanelValues({}, 0, combo)).toMatchObject(unset);
+  });
+});
+
 describe("meshPanelValues", () => {
   it("maps every column and preserves the position", () => {
     const v = meshPanelValues(
@@ -20,6 +75,7 @@ describe("meshPanelValues", () => {
       3,
     );
     expect(v).toEqual({
+      ...unset,
       position: 3,
       label: "Window 1 (smaller window)",
       category_id: "cat",
@@ -118,6 +174,7 @@ describe("meshPanelValues", () => {
     // inset has a meaningful "unset". Their defaults are the normal window
     // installation, and no inset.
     expect(meshPanelValues({}, 0)).toEqual({
+      ...unset,
       position: 0,
       label: null,
       category_id: null,

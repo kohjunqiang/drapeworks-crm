@@ -1,4 +1,5 @@
 import type {
+  MeshInstallationInput,
   MESH_DRAW_VALUES,
   MESH_OPENING_TYPE_VALUES,
 } from "@/lib/validation/mesh";
@@ -9,7 +10,7 @@ type MeshOpeningType = (typeof MESH_OPENING_TYPE_VALUES)[number];
 // The subset of validated-panel fields the DB mapping reads. Accepts create,
 // edit and draft panel shapes structurally so all three persistence paths share
 // one mapping — the same arrangement as windowValues for curtains.
-export type MeshPanelLike = {
+export type MeshPanelLike = MeshInstallationInput & {
   label?: string | null;
   category_id?: string;
   colour_id?: string;
@@ -27,7 +28,16 @@ export type MeshPanelLike = {
   notes?: string;
 };
 
-export type MeshPanelColumnValues = {
+export type MeshInstallationFlags = {
+  drill_holes: boolean;
+  allows_support_frame: boolean;
+  allows_track_choice: boolean;
+  allows_door_choice: boolean;
+  allows_invert: boolean;
+  po_requires_blind_choice: boolean;
+};
+
+export type MeshPanelColumnValues = Required<MeshInstallationInput> & {
   position: number;
   label: string | null;
   category_id: string | null;
@@ -58,6 +68,7 @@ export function meshMountSurface(hasWindow: boolean): string {
 export function meshPanelValues(
   panel: MeshPanelLike,
   position: number,
+  flags: MeshInstallationFlags | null = null,
 ): MeshPanelColumnValues {
   // Only a double draw splits into two leaves. Everything else has no split,
   // and stale values from a draw the consultant changed their mind about must
@@ -66,6 +77,7 @@ export function meshPanelValues(
   // Enforced HERE, server-side, rather than by the form hiding the fields: the
   // form is not the only writer.
   const isDouble = panel.draw === "Double";
+  const frame = flags?.allows_support_frame ? (panel.has_support_frame ?? null) : null;
 
   return {
     position,
@@ -90,5 +102,17 @@ export function meshPanelValues(
     is_l_shape: panel.is_l_shape ?? false,
     draw_rules_exempt: panel.draw_rules_exempt ?? false,
     notes: panel.notes || null,
+    top_track_install: flags?.drill_holes ? (panel.top_track_install ?? null) : null,
+    bottom_track_install: flags?.drill_holes ? (panel.bottom_track_install ?? null) : null,
+    top_track_concrete: flags?.drill_holes ? (panel.top_track_concrete ?? null) : null,
+    bottom_track_concrete: flags?.drill_holes ? (panel.bottom_track_concrete ?? null) : null,
+    has_support_frame: frame,
+    frame_top_install: frame ? (panel.frame_top_install ?? null) : null,
+    frame_bottom_install: frame ? (panel.frame_bottom_install ?? null) : null,
+    frame_side_install: frame ? (panel.frame_side_install ?? null) : null,
+    track_width: flags?.allows_track_choice ? (panel.track_width ?? null) : null,
+    door_base: flags?.allows_door_choice ? (panel.door_base ?? null) : null,
+    is_inverted: flags?.allows_invert ? (panel.is_inverted ?? null) : null,
+    blind_code: flags?.po_requires_blind_choice ? (panel.blind_code ?? null) : null,
   };
 }

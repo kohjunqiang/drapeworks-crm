@@ -17,6 +17,7 @@ import { db } from "@/lib/db/kysely";
 import {
   loadActiveMeshSystemBands,
   loadActiveMeshSystemSpecs,
+  loadMeshInstallationFlags,
 } from "@/lib/db/mesh-catalogue";
 import { signRoomPhotoUrls, signWindowPhotoUrls } from "@/lib/db/photos";
 import { loadWindowAddonIds } from "@/lib/db/window-addons";
@@ -29,7 +30,7 @@ import {
   isToiletRoom,
   type OrderEditInput,
 } from "@/lib/validation/order";
-import type { MeshOrderEditInput } from "@/lib/validation/mesh";
+import { meshInstallationSchema, type MeshOrderEditInput } from "@/lib/validation/mesh";
 
 export const dynamic = "force-dynamic";
 
@@ -61,6 +62,7 @@ export default async function EditOrderPage({
       "orders.current_status as current_status",
       "orders.declined_at as declined_at",
       "orders.product_line as product_line",
+      "orders.mesh_po_enabled as mesh_po_enabled",
       "orders.property_type as property_type",
       "orders.development as development",
       "orders.site_address as site_address",
@@ -247,6 +249,18 @@ export default async function EditOrderPage({
               "opening_type",
               "is_l_shape",
               "draw_rules_exempt",
+              "top_track_install",
+              "bottom_track_install",
+              "top_track_concrete",
+              "bottom_track_concrete",
+              "has_support_frame",
+              "frame_top_install",
+              "frame_bottom_install",
+              "frame_side_install",
+              "track_width",
+              "door_base",
+              "is_inverted",
+              "blind_code",
               "notes",
             ])
             .where("room_id", "in", roomIds)
@@ -263,15 +277,17 @@ export default async function EditOrderPage({
     // Pass the ids this order already uses so archived categories, colours and
     // bands still resolve — otherwise their selects render blank and the value
     // is silently dropped on save.
-    const [meshConfig, meshPromotions, meshSystemBands, meshSystemSpecs] =
+    const categoryIds = panels.map(p => p.category_id).filter((id): id is string => !!id);
+    const [meshConfig, meshPromotions, meshSystemBands, meshSystemSpecs, installationFlags] =
       await Promise.all([
-      loadMeshCalcConfig({
-        categoryIds: panels.map((p) => p.category_id).filter((x): x is string => !!x),
-        colourIds: panels.map((p) => p.colour_id).filter((x): x is string => !!x),
-      }),
+        loadMeshCalcConfig({
+          categoryIds,
+          colourIds: panels.map((p) => p.colour_id).filter((x): x is string => !!x),
+        }),
         loadActivePromotions(),
         loadActiveMeshSystemBands(),
         loadActiveMeshSystemSpecs(),
+        order.mesh_po_enabled ? loadMeshInstallationFlags(categoryIds) : null,
       ]);
 
     const meshDefaults: MeshOrderEditInput = {
@@ -322,6 +338,7 @@ export default async function EditOrderPage({
           split_right_cm: p.split_right_cm ?? null,
           opening_type: meshOpeningTypeOf(p.opening_type),
           is_l_shape: p.is_l_shape,
+          ...(order.mesh_po_enabled ? meshInstallationSchema.parse(p) : {}),
           notes: p.notes ?? "",
         })),
       })),
@@ -352,6 +369,7 @@ export default async function EditOrderPage({
             orderId={order.id}
             savedNoun={order.stage === "order" ? "Order" : "Quote"}
             meshConfig={meshConfig}
+            installationFlags={installationFlags}
             systemBands={meshSystemBands}
             systemSpecs={meshSystemSpecs}
             promotions={meshPromotions}

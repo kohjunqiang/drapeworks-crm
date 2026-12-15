@@ -15,6 +15,7 @@ import { loadActiveCurtainTypeOptions } from "@/lib/db/curtain-types";
 import {
   loadActiveMeshSystemBands,
   loadActiveMeshSystemSpecs,
+  loadMeshInstallationFlags,
   meshIsSellable,
 } from "@/lib/db/mesh-catalogue";
 import { loadActivePromotions } from "@/lib/db/promotions";
@@ -351,12 +352,13 @@ async function MeshConsultation({
   const templatePromise = appointment?.customerId
     ? loadMeshOrderTemplate(appointment.customerId)
     : undefined;
-  const [template, promotions, systemBands, systemSpecs] =
+  const [template, promotions, systemBands, systemSpecs, installationFlags] =
     await Promise.all([
       templatePromise,
       loadActivePromotions(),
       loadActiveMeshSystemBands(),
       loadActiveMeshSystemSpecs(),
+      loadMeshInstallationFlags(),
     ]);
   const meshConfig = await loadMeshCalcConfig();
 
@@ -408,6 +410,7 @@ async function MeshConsultation({
         key={appointment?.id ?? appointment?.leadId ?? appointment?.customerId ?? "brand-new"}
         mode="create"
         meshConfig={meshConfig}
+        installationFlags={installationFlags}
         systemBands={systemBands}
         systemSpecs={systemSpecs}
         promotions={promotions}

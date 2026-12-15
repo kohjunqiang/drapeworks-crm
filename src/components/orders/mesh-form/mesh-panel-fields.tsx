@@ -1,8 +1,10 @@
 "use client";
 
-import { useFormContext, useFormState, useWatch } from "react-hook-form";
+import { Controller, useFormContext, useFormState, useWatch } from "react-hook-form";
 
-import { FormSelect } from "@/components/ui/app-select";
+import { AppSelect, FormSelect } from "@/components/ui/app-select";
+import { MESH_BLIND_CHOICES } from "@/lib/orders/mesh-blind-choices";
+import { meshPanelValues, type MeshInstallationFlags } from "@/lib/orders/mesh-panel-values";
 import { MeshSurchargeBadge } from "@/components/mesh/mesh-surcharge-badge";
 import {
   checkMeshPanelRules,
@@ -29,6 +31,8 @@ import {
 import type { MeshCatalogueOption } from "@/lib/pricing/order-quote";
 import {
   MESH_DRAW_VALUES,
+  meshInstallationSchema,
+  type MeshInstallationInput,
   type MeshOrderEditInput,
 } from "@/lib/validation/mesh";
 
@@ -43,6 +47,7 @@ const INPUT_CLS =
 type Props = {
   roomIndex: number;
   panelIndex: number;
+  installationFlags?: Record<string, MeshInstallationFlags> | null;
   categories: MeshCatalogueOption[];
   colours: MeshCatalogueOption[];
   systemBands: MeshSystemBand[];
@@ -71,6 +76,7 @@ function catalogueOptions(
 export function MeshPanelFields({
   roomIndex,
   panelIndex,
+  installationFlags,
   categories,
   colours,
   systemBands,
@@ -78,7 +84,7 @@ export function MeshPanelFields({
   priceBook,
   panelRuleSnapshots,
 }: Props) {
-  const { control, register } = useFormContext<MeshOrderEditInput>();
+  const { control, register, getValues, setValue } = useFormContext<MeshOrderEditInput>();
   const base = `rooms.${roomIndex}.panels.${panelIndex}` as const;
   const { errors } = useFormState({ control, name: `${base}.label` });
   const labelError =
@@ -98,6 +104,19 @@ export function MeshPanelFields({
   const panelId = useWatch({ control, name: `${base}.id` });
 
   const isDouble = draw === "Double";
+  const flags = installationFlags?.[categoryId ?? ""];
+
+  // Clear only newly hidden answers, on a deliberate change. Running this
+  // on mount or whenever a room index changes could wipe loaded answers.
+  function clearHidden(next: MeshInstallationFlags | undefined) {
+    const panel = getValues(base);
+    const allowed = meshPanelValues(panel, panelIndex, next ?? null);
+    for (const key of meshInstallationSchema.keyof().options) {
+      if (panel[key] != null && allowed[key] == null) {
+        setValue(`${base}.${key}`, null, { shouldDirty: true });
+      }
+    }
+  }
 
   // The split should sum to the total width — but a mismatch is a hint, never
   // a block. A consultant must not be stopped on site by a 1 cm discrepancy,
@@ -219,11 +238,20 @@ export function MeshPanelFields({
         <label className="block text-xs font-medium text-slate-600 mb-1">
           Category
         </label>
-        <FormSelect
+        <Controller
           control={control}
           name={`${base}.category_id`}
-          noneLabel="— Select —"
-          options={catalogueOptions(categories, categoryId)}
+          render={({ field }) => (
+            <AppSelect
+              value={field.value ?? ""}
+              onChange={(id) => {
+                if (installationFlags && id !== field.value) clearHidden(installationFlags[id]);
+                field.onChange(id);
+              }}
+              noneLabel="— Select —"
+              options={catalogueOptions(categories, categoryId)}
+            />
+          )}
         />
       </div>
 
@@ -405,6 +433,10 @@ export function MeshPanelFields({
         </div>
       )}
 
+      {flags && Object.values(flags).some(Boolean) && (
+        <InstallationDetails base={base} flags={flags} />
+      )}
+
       <div className="col-span-2 sm:col-span-6">
         <label className="block text-xs font-medium text-slate-600 mb-1">
           Special Notes
@@ -537,6 +569,118 @@ export function MeshPanelFields({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+const TOP = [["front", "Front"], ["upward", "Upward"]] as const;
+const BOTTOM = [["front", "Front"], ["downward", "Downward"]] as const;
+const BLINDS = MESH_BLIND_CHOICES.map(({ code, labelCn, blackout }) =>
+  [code, `${labelCn} ${code}${blackout ? " (Blackout)" : ""}`] as const,
+);
+
+function InstallationDetails({ base, flags }: {
+  base: `rooms.${number}.panels.${number}`;
+  flags: MeshInstallationFlags;
+}) {
+  const { control, setValue } = useFormContext<MeshOrderEditInput>();
+  // Recovery keeps the original form defaults. Watch the current panel as
+  // a unit so a missing key on a replacement never falls back to an old
+  // panel's answer at the same array index.
+  const panel = useWatch({ control, name: base });
+
+  function choice(
+    key: keyof MeshInstallationInput,
+    label: string,
+    options: readonly (readonly [NonNullable<MeshInstallationInput[keyof MeshInstallationInput]>, string])[],
+  ) {
+    const name = `${base}.${key}` as const;
+    return (
+      <label htmlFor={name} className="block min-w-0 text-xs font-medium text-slate-600">
+        {label}
+        <select
+          id={name}
+          name={name}
+          className={`${INPUT_CLS} mt-1 min-h-11 font-normal`}
+          value={String(panel?.[key] ?? "")}
+          onChange={(event) => {
+            const selected = options.find(([value]) => String(value) === event.target.value);
+            setValue(name, selected?.[0] ?? null, { shouldDirty: true });
+            if (key === "has_support_frame" && selected?.[0] !== true) {
+              for (const direction of ["frame_top_install", "frame_bottom_install", "frame_side_install"] as const) {
+                setValue(`${base}.${direction}`, null, { shouldDirty: true });
+              }
+            }
+          }}
+        >
+          <option value="">— Select —</option>
+          {options.map(([value, text]) => (
+            <option key={String(value)} value={String(value)}>{text}</option>
+          ))}
+        </select>
+      </label>
+    );
+  }
+
+  // A null answer looks unchecked. Keep it null unless the consultant
+  // actually changes the checkbox, so an untouched edit stays lossless.
+  function concrete(key: "top_track_concrete" | "bottom_track_concrete", label: string) {
+    return (
+      <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-slate-600">
+        <input
+          type="checkbox"
+          name={`${base}.${key}`}
+          checked={panel?.[key] === true}
+          onChange={event => setValue(`${base}.${key}`, event.target.checked, { shouldDirty: true })}
+          className="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+        />
+        {label}
+      </label>
+    );
+  }
+
+  return (
+    <div className="col-span-2 min-w-0 space-y-3 rounded-md border border-slate-200 bg-slate-50 p-3 sm:col-span-6">
+      <h4 className="text-xs font-semibold text-slate-700">Installation details</h4>
+      {flags.drill_holes && (
+        <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-2">
+          <div>
+            {choice("top_track_install", "Top track installation", TOP)}
+            {concrete("top_track_concrete", "Top track has concrete")}
+          </div>
+          <div>
+            {choice("bottom_track_install", "Bottom track installation", BOTTOM)}
+            {concrete("bottom_track_concrete", "Bottom track has concrete")}
+          </div>
+        </div>
+      )}
+      {flags.allows_support_frame && (
+        <>
+          {choice("has_support_frame", "Support frame", [[true, "Yes"], [false, "No"]])}
+          {panel?.has_support_frame === true && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {choice("frame_top_install", "Top frame", TOP)}
+              {choice("frame_bottom_install", "Bottom frame", BOTTOM)}
+              {choice("frame_side_install", "Side frames", [["front", "Front"], ["outward", "Outward"]])}
+            </div>
+          )}
+        </>
+      )}
+      {(flags.allows_track_choice || flags.allows_door_choice || flags.allows_invert) && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {flags.allows_track_choice && choice("track_width", "Track", [["narrow", "Thin — 窄边"], ["wide", "Thick — 宽边"]])}
+          {flags.allows_door_choice && choice("door_base", "Door base", [["single", "Single side — 单面"], ["double", "Double side — 双面"]])}
+          {flags.allows_invert && (
+            <div>
+              {choice("is_inverted", "Invert", [[false, "Non-invert"], [true, "Invert"]])}
+              <p className="mt-1 text-xs text-slate-600">
+                Choose Invert to reverse the usual installation orientation of the 2-in-1 panel.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+      {flags.po_requires_blind_choice && choice("blind_code", "Blind", BLINDS)}
     </div>
   );
 }

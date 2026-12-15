@@ -10,6 +10,7 @@ import {
   LineItemRow,
   RoomShell,
 } from "@/components/orders/consultation-form/room-shell";
+import type { MeshInstallationFlags } from "@/lib/orders/mesh-panel-values";
 import type { MeshPanelRuleSnapshot } from "@/lib/orders/mesh-draw-rules";
 import type {
   MeshSystemBand,
@@ -29,6 +30,8 @@ import { MeshPanelFields } from "./mesh-panel-fields";
 
 type Props = {
   roomIndex: number;
+  nameError?: string;
+  installationFlags: Record<string, MeshInstallationFlags> | null;
   onRemove: () => void;
   categories: MeshCatalogueOption[];
   colours: MeshCatalogueOption[];
@@ -45,8 +48,46 @@ type Props = {
   onRemovePendingPhoto?: (photoId: string) => void;
 };
 
+// Explicit nulls keep a replacement panel from inheriting the installation
+// answers of a deleted panel at the same field-array index.
+export function makePanel(position: number, installationEnabled: boolean) {
+  return {
+    position,
+    label: "",
+    category_id: "",
+    colour_id: "",
+    width_cm: null,
+    height_cm: null,
+    has_window: true,
+    has_inset_horizontal: false,
+    has_inset_vertical: false,
+    draw: undefined,
+    split_left_cm: null,
+    split_right_cm: null,
+    opening_type: "window" as const,
+    is_l_shape: false,
+    notes: "",
+    ...(installationEnabled ? {
+      top_track_install: null,
+      bottom_track_install: null,
+      top_track_concrete: null,
+      bottom_track_concrete: null,
+      has_support_frame: null,
+      frame_top_install: null,
+      frame_bottom_install: null,
+      frame_side_install: null,
+      track_width: null,
+      door_base: null,
+      is_inverted: null,
+      blind_code: null,
+    } : {}),
+  };
+}
+
 export function MeshRoomCard({
   roomIndex,
+  nameError,
+  installationFlags,
   onRemove,
   categories,
   colours,
@@ -70,23 +111,7 @@ export function MeshRoomCard({
   });
 
   function addPanel() {
-    append({
-      position: fields.length,
-      label: "",
-      category_id: "",
-      colour_id: "",
-      width_cm: null,
-      height_cm: null,
-      has_window: true,
-      has_inset_horizontal: false,
-      has_inset_vertical: false,
-      draw: undefined,
-      split_left_cm: null,
-      split_right_cm: null,
-      opening_type: "window",
-      is_l_shape: false,
-      notes: "",
-    });
+    append(makePanel(fields.length, installationFlags !== null));
   }
 
   return (
@@ -103,6 +128,7 @@ export function MeshRoomCard({
       onRemovePendingPhoto={onRemovePendingPhoto}
       labelPlaceholder="e.g. Bedroom 1 (window facing corridor)"
     >
+      {nameError && <p role="alert" className="text-sm text-red-700">{nameError}</p>}
       {fields.map((field, pIdx) => (
         <LineItemRow
           key={field.id}
@@ -114,6 +140,7 @@ export function MeshRoomCard({
           <MeshPanelFields
             roomIndex={roomIndex}
             panelIndex={pIdx}
+            installationFlags={installationFlags}
             categories={categories}
             colours={colours}
             systemBands={systemBands}

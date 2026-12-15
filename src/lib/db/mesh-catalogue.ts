@@ -4,6 +4,7 @@ import type { Kysely, Transaction } from "kysely";
 
 import { db } from "@/lib/db/kysely";
 import type { DB } from "@/lib/db/schema";
+import type { MeshInstallationFlags } from "@/lib/orders/mesh-panel-values";
 import {
   meshOverLimitActionOf,
   type MeshDrawRulesByCategory,
@@ -14,6 +15,24 @@ import type {
 } from "@/lib/orders/mesh-system";
 
 type Executor = Kysely<DB> | Transaction<DB>;
+
+// The form needs only capabilities, including those for archived selections
+// on an existing order. No catalogue costs or vendor details cross this boundary.
+export async function loadMeshInstallationFlags(
+  selectedIds: string[] = [],
+): Promise<Record<string, MeshInstallationFlags>> {
+  const rows = await db
+    .selectFrom("mesh_categories")
+    .select([
+      "id", "drill_holes", "allows_support_frame", "allows_track_choice",
+      "allows_door_choice", "allows_invert", "po_requires_blind_choice",
+    ])
+    .where((eb) => selectedIds.length
+      ? eb.or([eb("is_active", "=", true), eb("id", "in", selectedIds)])
+      : eb("is_active", "=", true))
+    .execute();
+  return Object.fromEntries(rows.map(({ id, ...flags }) => [id, flags]));
+}
 
 export type MeshCategoryRow = {
   id: string;

@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { FormProvider, useFieldArray, useForm } from "react-hook-form";
+import { FormProvider, useFieldArray, useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { toast } from "sonner";
 
@@ -51,15 +51,17 @@ import {
   type MeshSystemBand,
   type MeshSystemSpec,
 } from "@/lib/orders/mesh-system";
+import type { MeshInstallationFlags } from "@/lib/orders/mesh-panel-values";
 import type { MeshCalcConfig } from "@/lib/pricing/order-quote";
 import {
   meshOrderCreateSchema,
   meshOrderEditSchema,
+  meshRoomNameErrors,
   type MeshOrderEditInput,
 } from "@/lib/validation/mesh";
 
 import { MeshLiveQuote } from "./mesh-live-quote";
-import { MeshRoomCard } from "./mesh-room-card";
+import { makePanel, MeshRoomCard } from "./mesh-room-card";
 
 // The MESH consultation form. Parallel to ConsultationForm rather than a branch
 // inside it: the schemas, actions, line items and quote engine all differ,
@@ -71,6 +73,8 @@ type Mode = "create" | "edit";
 type Props = {
   mode: Mode;
   meshConfig: MeshCalcConfig;
+  // Only legacy orders receive null. An empty catalogue still requires unique rooms.
+  installationFlags: Record<string, MeshInstallationFlags> | null;
   // The track-system matrix (§5.9). Kept separate from meshConfig because it is
   // a fabrication spec, not a pricing input — nothing here reaches the quote.
   systemBands: MeshSystemBand[];
@@ -93,24 +97,13 @@ type Props = {
   savedNoun?: "Quote" | "Order";
 };
 
-function makePanel(position: number) {
-  return {
-    position,
-    label: "",
-    category_id: "",
-    colour_id: "",
-    width_cm: null,
-    height_cm: null,
-    has_window: true,
-    has_inset_horizontal: false,
-    has_inset_vertical: false,
-    draw: undefined,
-    split_left_cm: null,
-    split_right_cm: null,
-    opening_type: "window" as const,
-    is_l_shape: false,
-    notes: "",
-  };
+// Recovery snapshots and field-array updates can briefly omit a label.
+// Preserve indices and validate an absent name as blank without editing it.
+function roomRoster(rooms: MeshOrderEditInput["rooms"] = []) {
+  return Array.from(rooms, room => ({
+    type: room?.type ?? "Other",
+    label: typeof room?.label === "string" ? room.label : "",
+  }));
 }
 
 const EMPTY_DEFAULTS: MeshOrderEditInput = {
@@ -139,7 +132,7 @@ const EMPTY_DEFAULTS: MeshOrderEditInput = {
       type: "Living Room",
       label: "Living Room",
       position: 0,
-      panels: [makePanel(0)],
+      panels: [makePanel(0, true)],
     },
   ],
 };
@@ -147,6 +140,7 @@ const EMPTY_DEFAULTS: MeshOrderEditInput = {
 export function MeshConsultationForm({
   mode,
   meshConfig,
+  installationFlags,
   systemBands,
   systemSpecs,
   promotions = [],
@@ -271,19 +265,45 @@ export function MeshConsultationForm({
     remove: removeRoom,
   } = useFieldArray({ control, name: "rooms" });
 
+  const nameErrors = useWatch({
+    control,
+    name: "rooms",
+    compute: (values) => installationFlags ? meshRoomNameErrors(roomRoster(values)) : [],
+  });
+
+  // Check raw values before the strict resolver can move focus to a different
+  // field. Draft, link and enquiry retries must check the current roster too.
+  function roomNamesValid() {
+    if (!installationFlags) return true;
+    const [first] = meshRoomNameErrors(roomRoster(getValues("rooms")));
+    if (!first) return true;
+    form.setFocus(first.path);
+    document.activeElement?.scrollIntoView({ block: "center" });
+    return false;
+  }
+
   function handleQuickAdd(template: RoomTemplate) {
     const current = getValues("rooms") ?? [];
-    const sameType = current.filter((r) => r.type === template.type).length;
-    const label =
-      sameType > 0 && template.type === "Bedroom"
-        ? `Bedroom ${sameType + 1}`
-        : template.label;
+    let label = template.label;
+    if (installationFlags) {
+      // Check only the proposed name. An earlier conflict in a restored
+      // draft must not prevent adding another room or renaming it later.
+      const roster = roomRoster(current);
+      let suffix = 2;
+      while (meshRoomNameErrors([...roster, { type: template.type, label }])
+        .some(error => error.path === `rooms.${current.length}.label`)) {
+        label = `${template.label} ${suffix++}`;
+      }
+    } else if (template.type === "Bedroom") {
+      const bedrooms = current.filter(room => room.type === "Bedroom").length;
+      if (bedrooms) label = `Bedroom ${bedrooms + 1}`;
+    }
 
     appendRoom({
       type: template.type,
       label,
       position: current.length,
-      panels: [makePanel(0)],
+      panels: [makePanel(0, installationFlags !== null)],
     });
   }
 
@@ -323,7 +343,12 @@ export function MeshConsultationForm({
 
   // Link re-runs this save with the confirmed customer id; handleSubmit is
   // only invoked from event handlers.
-  const submitFinal = (linkCustomerId?: string) => handleSubmit((values) => {
+  function submitFinal(linkCustomerId?: string) {
+    if (!roomNamesValid()) return;
+    return handleSubmit((values) => submitValues(values, linkCustomerId))();
+  }
+
+  function submitValues(values: MeshOrderEditInput, linkCustomerId?: string) {
     const payload = normalise(asFinalOrder(values));
 
     // An unbuildable panel blocks the save. The server action performs the same
@@ -404,9 +429,10 @@ export function MeshConsultationForm({
         customer_id: appointment?.leadId ? undefined : appointment?.customerId,
       }, false, linkCustomerId);
     }, "Save failed");
-  });
+  }
 
   function saveAsDraft(linkCustomerId?: string) {
+    if (!roomNamesValid()) return;
     // Raw current values — skip the strict resolver so partial input is
     // allowed. The draft action does its own relaxed validation.
     runAction(
@@ -430,7 +456,7 @@ export function MeshConsultationForm({
 
   return (
     <FormProvider {...form}>
-      <form onSubmit={(event) => submitFinal()(event)} inert={pending} aria-busy={pending}>
+      <form onSubmit={(event) => { event.preventDefault(); void submitFinal(); }} inert={pending} aria-busy={pending}>
         {savedWithPhotos && (
           <div role="alert" className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm">
             <p>Your consultation is saved. Retry the remaining photos without creating another order.</p>
@@ -456,7 +482,7 @@ export function MeshConsultationForm({
         <EntryOfferNotice entry={entry} pending={pending} onRetry={(state: EntryOfferState) => {
           router.refresh();
           if (state.draft) saveAsDraft(state.linkCustomerId);
-          else void submitFinal(state.linkCustomerId)();
+          else void submitFinal(state.linkCustomerId);
         }} />
         {collision && (
           <CustomerCollisionNotice
@@ -464,7 +490,7 @@ export function MeshConsultationForm({
             pending={pending}
             onLink={(customerId) => {
               if (collision.draft) saveAsDraft(customerId);
-              else void submitFinal(customerId)();
+              else void submitFinal(customerId);
             }}
           />
         )}
@@ -508,6 +534,8 @@ export function MeshConsultationForm({
                     pendingPhotos.discardRoom(room.id);
                     removeRoom(rIdx);
                   }}
+                  nameError={nameErrors.find(error => error.path === `rooms.${rIdx}.label`)?.message}
+                  installationFlags={installationFlags}
                   categories={meshConfig.categories}
                   colours={meshConfig.colours}
                   systemBands={systemBands}

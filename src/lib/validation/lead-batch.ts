@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CLOSURE_REASONS, CONTACT_CHANNELS, FUNNEL_STAGES, LEAD_DIRECTIONS, LEAD_OUTCOMES, LEAD_SOURCES, PRIMARY_PRODUCTS } from "@/lib/leads/funnel-types";
+import { CLOSURE_REASONS, CONTACT_CHANNELS, FUNNEL_STAGES, LEAD_DIRECTIONS, LEAD_OUTCOMES, LEAD_SOURCES, PRIMARY_PRODUCTS, type FunnelStage } from "@/lib/leads/funnel-types";
 import { BUYING_STAGES, ENGAGEMENT_QUALITIES } from "@/lib/leads/priority";
 import { canonicalizePhone } from "@/lib/phone";
 
@@ -71,3 +71,141 @@ export const leadBatchSaveSchema = z.object({
 export const leadBatchFetchSchema = z.object({
   lead_ids: z.array(z.string().uuid()).min(1).max(50),
 }).strict();
+
+export const LEAD_BULK_MAX = 50;
+export const LEAD_UNDO_TTL_MS = 24 * 60 * 60 * 1000;
+export const leadBulkVersionSchema = z.string().min(1).max(100);
+export type LeadBulkStage = Exclude<FunnelStage, "Won">;
+export type LeadBulkClosureReason = (typeof CLOSURE_REASONS)[number];
+
+export const leadBulkStageSchema = z.enum(FUNNEL_STAGES).refine(
+  (stage): stage is LeadBulkStage => stage !== "Won",
+  "Won is handled one at a time because it opens the order flow",
+);
+
+export const leadBulkTargetSchema = z.object({
+  id: z.string().uuid(),
+  expected_updated_at: leadBulkVersionSchema,
+}).strict();
+
+const leadBulkTargetsSchema = z.array(leadBulkTargetSchema).min(1).max(LEAD_BULK_MAX)
+  .refine(items => new Set(items.map(item => item.id)).size === items.length, "Duplicate lead in batch");
+
+export const leadBulkStageOperationSchema = z.object({
+  kind: z.literal("stage"),
+  funnel_stage: leadBulkStageSchema,
+  closure_reason: nullableEnum(CLOSURE_REASONS).optional(),
+  action_detail: nullableText(2000).optional(),
+}).strict().superRefine((operation, ctx) => {
+  const closing = operation.funnel_stage === "Lost" || operation.funnel_stage === "Not Qualified";
+  if (closing && !operation.closure_reason) {
+    ctx.addIssue({ code: "custom", path: ["closure_reason"], message: "Closure reason is required when closing a lead" });
+  }
+  if (!closing && operation.closure_reason) {
+    ctx.addIssue({ code: "custom", path: ["closure_reason"], message: "Closure reason applies only when closing a lead" });
+  }
+  if (!closing && operation.action_detail) {
+    ctx.addIssue({ code: "custom", path: ["action_detail"], message: "A bulk remark applies only when closing a lead" });
+  }
+});
+
+export const leadBulkNextDateOperationSchema = z.object({
+  kind: z.literal("next_action_date"),
+  next_action_date: calendarDate,
+}).strict();
+
+export const leadBulkOperationSchema = z.discriminatedUnion("kind", [
+  leadBulkStageOperationSchema,
+  leadBulkNextDateOperationSchema,
+]);
+
+export const leadBulkApplySchema = z.object({
+  kind: z.literal("apply"),
+  operation: leadBulkOperationSchema,
+  leads: leadBulkTargetsSchema,
+}).strict();
+
+export const leadBulkUndoTargetSchema = z.object({
+  id: z.string().uuid(),
+  undo_token: z.string().min(1).max(16384),
+}).strict();
+
+export const leadBulkUndoSchema = z.object({
+  kind: z.literal("undo"),
+  leads: z.array(leadBulkUndoTargetSchema).min(1).max(LEAD_BULK_MAX)
+    .refine(items => new Set(items.map(item => item.id)).size === items.length, "Duplicate lead in batch"),
+}).strict();
+
+export const leadBulkActionSchema = z.discriminatedUnion("kind", [
+  leadBulkApplySchema,
+  leadBulkUndoSchema,
+]);
+
+export type LeadBulkApplyInput = z.infer<typeof leadBulkApplySchema>;
+export type LeadBulkUndoInput = z.infer<typeof leadBulkUndoSchema>;
+export type LeadBulkActionInput = z.infer<typeof leadBulkActionSchema>;
+export type LeadBulkOperation = z.infer<typeof leadBulkOperationSchema>;
+
+export const LEAD_BULK_TOUCHED_FIELDS = [
+  "funnel_stage",
+  "closure_reason",
+  "next_action_date",
+  "action_detail",
+  "dismissed_recommendations",
+] as const;
+export type LeadBulkTouchedField = (typeof LEAD_BULK_TOUCHED_FIELDS)[number];
+
+export type LeadBulkJobRef = {
+  id: string;
+  display_id: string;
+  kind: "quote" | "order";
+  can_decline?: boolean;
+};
+
+export type LeadBulkUpdatedRow = {
+  id: string;
+  status: "updated";
+  name: string;
+  lead_ref: string;
+  updated_at: string;
+  undo_token: string | null;
+  undo_expires_at?: number;
+  changed_fields: LeadBulkTouchedField[];
+};
+
+export type LeadBulkSkipReason =
+  | "validation"
+  | "unavailable"
+  | "conflict"
+  | "stage_locked"
+  | "won_locked"
+  | "no_op"
+  | "undo_invalid"
+  | "undo_expired"
+  | "error";
+
+export type LeadBulkSkippedRow = {
+  id: string;
+  status: "skipped";
+  reason: LeadBulkSkipReason;
+  message: string;
+  name?: string;
+  lead_ref?: string;
+  job?: LeadBulkJobRef;
+  updated_at?: string;
+};
+
+export type LeadBulkResultRow = LeadBulkUpdatedRow | LeadBulkSkippedRow;
+
+export type LeadBulkOperationKind = "stage" | "next_action_date" | "undo";
+export type LeadBulkResultStatus = "applied" | "partial" | "no_changes" | "invalid" | "denied" | "failed";
+
+export type LeadBulkActionResult = {
+  ok: boolean;
+  status: LeadBulkResultStatus;
+  operation: LeadBulkOperationKind | "unknown";
+  results: LeadBulkResultRow[];
+  updated_count: number;
+  skipped_count: number;
+  error?: string;
+};

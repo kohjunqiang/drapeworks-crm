@@ -1,9 +1,23 @@
 "use server";
 import "server-only";
 import { revalidatePath } from "next/cache";
-import { sql } from "kysely";
+import { sql, type Kysely, type Transaction } from "kysely";
 import { z } from "zod";
-import { leadBatchFetchSchema, leadBatchPatchSchema, leadBatchSaveSchema } from "@/lib/validation/lead-batch";
+import {
+  LEAD_UNDO_TTL_MS,
+  leadBatchFetchSchema,
+  leadBatchPatchSchema,
+  leadBatchSaveSchema,
+  leadBulkActionSchema,
+  type LeadBulkActionResult,
+  type LeadBulkJobRef,
+  type LeadBulkOperation,
+  type LeadBulkResultRow,
+  type LeadBulkSkippedRow,
+  type LeadBulkStage,
+  type LeadBulkTouchedField,
+  type LeadBulkUpdatedRow,
+} from "@/lib/validation/lead-batch";
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
 import { identityWriteError, mobileEditCollision, setCustomerContact } from "@/lib/customers/identity";
@@ -13,7 +27,22 @@ import type { LeadBatchError, LeadBatchSnapshot } from "@/lib/leads/batch-draft"
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { collisionMessage } from "@/lib/customers/collision";
 import { UserFacingError } from "@/lib/user-facing-error";
-import { bandRefusal, guardErrorMessage, liveLeadWriteError, loadCurrentCycleJobsByLead } from "@/lib/leads/job-band";
+import {
+  bandRefusal,
+  bandRefusalFor,
+  followedJobFor,
+  guardErrorMessage,
+  jobBand,
+  LEAD_STAGE_GUARD_SQLSTATE,
+  liveLeadWriteError,
+  loadCurrentCycleJobs,
+  loadCurrentCycleJobsByLead,
+  type JobBand,
+} from "@/lib/leads/job-band";
+import { liveLeadSql } from "@/lib/leads/live-lead";
+import { openLeadUndoToken, sealLeadUndoToken, type LeadUndoFields } from "@/lib/leads/lead-undo";
+import { canOfferDecline, loadInvoiceFlags } from "@/lib/orders/extend";
+import type { DB, LeadClosureReason, LeadFunnelStage } from "@/lib/db/schema";
 
 const TERMINAL_STAGES = new Set(["Lost", "Not Qualified"]);
 const MAX_BATCH = 50;
@@ -234,4 +263,545 @@ export async function saveLeadBatch(input: unknown): Promise<
   for (const id of outcome.saved) revalidateLead(id);
   for (const customerId of [...new Set(zohoSyncCustomerIds)]) await syncZohoSalutation(customerId);
   return outcome;
+}
+
+type BulkExecutor = Kysely<DB> | Transaction<DB>;
+
+type BulkLeadRow = {
+  id: string;
+  name: string;
+  lead_ref: string;
+  funnel_stage: LeadFunnelStage;
+  closure_reason: LeadClosureReason | null;
+  next_action_date_text: string | null;
+  action_detail: string | null;
+  dismissed_recommendations: string[];
+  updated_at: string;
+};
+
+const bulkLeadSelect = [
+  "leads.id",
+  "customers.name as name",
+  "leads.lead_ref",
+  "leads.funnel_stage",
+  "leads.closure_reason",
+  sql<string | null>`leads.next_action_date::text`.as("next_action_date_text"),
+  "leads.action_detail",
+  "leads.dismissed_recommendations",
+  sql<string>`leads.updated_at::text`.as("updated_at"),
+] as const;
+
+function selectBulkLead(executor: BulkExecutor, id: string) {
+  return executor.selectFrom("leads")
+    .innerJoin("customers", "customers.id", "leads.customer_id")
+    .select(bulkLeadSelect)
+    .where("leads.id", "=", id)
+    .where(liveLeadSql("leads"));
+}
+
+async function lockBulkLead(trx: Transaction<DB>, id: string): Promise<BulkLeadRow | undefined> {
+  return await selectBulkLead(trx, id).forUpdate("leads").executeTakeFirst() as BulkLeadRow | undefined;
+}
+
+function unavailableBulkRow(id: string): LeadBulkSkippedRow {
+  return {
+    id,
+    status: "skipped",
+    reason: "unavailable",
+    message: "This lead is unavailable. It may have been archived, merged, or deleted.",
+  };
+}
+
+function conflictBulkRow(row: BulkLeadRow, undo = false): LeadBulkSkippedRow {
+  return {
+    id: row.id,
+    status: "skipped",
+    reason: "conflict",
+    message: undo
+      ? "This lead changed after the bulk update, so Undo was not applied."
+      : "Someone else saved this lead after you opened it.",
+    name: row.name,
+    lead_ref: row.lead_ref,
+    updated_at: row.updated_at,
+  };
+}
+
+function noOpBulkRow(row: BulkLeadRow): LeadBulkSkippedRow {
+  return {
+    id: row.id,
+    status: "skipped",
+    reason: "no_op",
+    message: "No change was needed on this lead.",
+    name: row.name,
+    lead_ref: row.lead_ref,
+    updated_at: row.updated_at,
+  };
+}
+
+function jobRefForBand(band: JobBand): LeadBulkJobRef | undefined {
+  const followed = followedJobFor(band);
+  return followed ? { id: followed.id, display_id: followed.displayId, kind: followed.kind } : undefined;
+}
+
+function lockedBulkRow(row: BulkLeadRow, band: JobBand, message: string): LeadBulkSkippedRow {
+  const job = jobRefForBand(band);
+  return {
+    id: row.id,
+    status: "skipped",
+    reason: "stage_locked",
+    message,
+    name: row.name,
+    lead_ref: row.lead_ref,
+    updated_at: row.updated_at,
+    ...(job ? { job } : {}),
+  };
+}
+
+function wonLockedBulkRow(row: BulkLeadRow): LeadBulkSkippedRow {
+  return {
+    id: row.id,
+    status: "skipped",
+    reason: "won_locked",
+    message: "Won leads are handled one at a time through the order flow.",
+    name: row.name,
+    lead_ref: row.lead_ref,
+    updated_at: row.updated_at,
+  };
+}
+
+function unexpectedBulkRow(id: string, row?: BulkLeadRow): LeadBulkSkippedRow {
+  return {
+    id,
+    status: "skipped",
+    reason: "error",
+    message: "This lead could not be updated. The rest of the batch was not affected.",
+    ...(row ? { name: row.name, lead_ref: row.lead_ref, updated_at: row.updated_at } : {}),
+  };
+}
+
+type BulkPlan = {
+  set: Record<string, unknown>;
+  undoFields: LeadUndoFields;
+  changedFields: LeadBulkTouchedField[];
+  stageChanged: boolean;
+  eventToStage?: LeadFunnelStage;
+};
+
+function emptyBulkPlan(): BulkPlan {
+  return { set: {}, undoFields: {}, changedFields: [], stageChanged: false };
+}
+
+function touchBulkField(
+  plan: BulkPlan,
+  field: Exclude<LeadBulkTouchedField, "dismissed_recommendations">,
+  oldValue: string | null,
+  newValue: string | null,
+) {
+  if (Object.is(oldValue, newValue)) return;
+  plan.set[field] = newValue;
+  (plan.undoFields as unknown as Record<string, unknown>)[field] = oldValue;
+  plan.changedFields.push(field);
+}
+
+function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function isStageGuardRace(error: unknown, target: string): boolean {
+  const candidate = error as { code?: unknown } | null;
+  return candidate?.code === LEAD_STAGE_GUARD_SQLSTATE || guardErrorMessage(error, target) !== null;
+}
+
+async function writeBulkAudit(
+  trx: Transaction<DB>,
+  leadId: string,
+  actorId: string,
+  fromStage: LeadFunnelStage,
+  toStage: LeadFunnelStage | undefined,
+) {
+  await trx.insertInto("lead_interactions").values({
+    lead_id: leadId,
+    occurred_at: new Date(),
+    direction: null,
+    interaction_type: "Note",
+    note: "Lead details saved",
+    created_by: actorId,
+  }).execute();
+  if (toStage !== undefined) {
+    await trx.insertInto("lead_stage_events").values({
+      lead_id: leadId,
+      from_stage: fromStage,
+      to_stage: toStage,
+      changed_at: new Date(),
+      changed_by: actorId,
+      source: "user",
+    }).execute();
+  }
+}
+
+async function postAuditVersion(trx: Transaction<DB>, leadId: string): Promise<string> {
+  const row = await trx.selectFrom("leads")
+    .select(sql<string>`leads.updated_at::text`.as("updated_at"))
+    .where("id", "=", leadId)
+    .executeTakeFirst();
+  if (!row) throw new Error("Lead missing after update");
+  return row.updated_at;
+}
+
+async function stageGuardRaceSkip(id: string, target: string, error: unknown): Promise<LeadBulkSkippedRow> {
+  let row: BulkLeadRow | undefined;
+  let jobs: Awaited<ReturnType<typeof loadCurrentCycleJobs>> = [];
+  try {
+    [row, jobs] = await Promise.all([
+      selectBulkLead(db, id).executeTakeFirst() as Promise<BulkLeadRow | undefined>,
+      loadCurrentCycleJobs(db, id),
+    ]);
+  } catch {
+    row = undefined;
+    jobs = [];
+  }
+  const band = jobBand(jobs);
+  const message = bandRefusalFor(band, target)
+    ?? guardErrorMessage(error, target)
+    ?? "This lead's stage is now owned by a quote or order.";
+  if (!row) return { ...unavailableBulkRow(id), reason: "stage_locked", message };
+  return lockedBulkRow(row, band, message);
+}
+
+async function applyBulkTarget(
+  target: { id: string; expected_updated_at: string },
+  operation: LeadBulkOperation,
+  actorId: string,
+): Promise<LeadBulkResultRow> {
+  let lockedRow: BulkLeadRow | undefined;
+  try {
+    return await db.transaction().execute(async (trx) => {
+      const row = await lockBulkLead(trx, target.id);
+      lockedRow = row;
+      if (!row) return unavailableBulkRow(target.id);
+      if (row.updated_at !== target.expected_updated_at) return conflictBulkRow(row);
+
+      const plan = emptyBulkPlan();
+      if (operation.kind === "next_action_date") {
+        touchBulkField(plan, "next_action_date", row.next_action_date_text, operation.next_action_date);
+      } else {
+        const targetStage = operation.funnel_stage as LeadBulkStage;
+        if (row.funnel_stage === "Won") return wonLockedBulkRow(row);
+        if (targetStage !== row.funnel_stage) {
+          const jobs = await loadCurrentCycleJobs(trx, target.id);
+          const band = jobBand(jobs);
+          const refusal = bandRefusalFor(band, targetStage);
+          if (refusal) return lockedBulkRow(row, band, refusal);
+          touchBulkField(plan, "funnel_stage", row.funnel_stage, targetStage);
+          plan.stageChanged = true;
+          plan.eventToStage = targetStage;
+        }
+
+        if (targetStage === "Lost" || targetStage === "Not Qualified") {
+          touchBulkField(plan, "closure_reason", row.closure_reason, operation.closure_reason ?? null);
+          if (row.next_action_date_text !== null) touchBulkField(plan, "next_action_date", row.next_action_date_text, null);
+          if (operation.action_detail && (row.action_detail === null || row.action_detail === "")) {
+            touchBulkField(plan, "action_detail", row.action_detail, operation.action_detail);
+          }
+        } else if (row.funnel_stage === "Lost" || row.funnel_stage === "Not Qualified") {
+          touchBulkField(plan, "closure_reason", row.closure_reason, null);
+        }
+      }
+
+      if (!Object.keys(plan.set).length) return noOpBulkRow(row);
+      if (plan.stageChanged) {
+        plan.set.dismissed_recommendations = sql`'{}'::text[]`;
+        const dismissed = row.dismissed_recommendations ?? [];
+        if (dismissed.length) {
+          plan.undoFields.dismissed_recommendations = [...dismissed];
+          plan.changedFields.push("dismissed_recommendations");
+        }
+      }
+
+      const updated = await trx.updateTable("leads")
+        .set({ ...plan.set, updated_at: sql`clock_timestamp()` })
+        .where("id", "=", target.id)
+        .where(sql<boolean>`updated_at::text = ${target.expected_updated_at}`)
+        .returning("id")
+        .executeTakeFirst();
+      if (!updated) return conflictBulkRow(row);
+
+      await writeBulkAudit(trx, target.id, actorId, row.funnel_stage, plan.eventToStage);
+      const finalVersion = await postAuditVersion(trx, target.id);
+      const issuedAt = Date.now();
+      const undoToken = sealLeadUndoToken({
+        actor_id: actorId,
+        lead_id: target.id,
+        operation: operation.kind === "stage" ? `bulk:stage:${operation.funnel_stage}` : "bulk:next_action_date",
+        fields: plan.undoFields,
+        post_version: finalVersion,
+        now: issuedAt,
+      });
+      return {
+        id: target.id,
+        status: "updated",
+        name: row.name,
+        lead_ref: row.lead_ref,
+        updated_at: finalVersion,
+        undo_token: undoToken,
+        undo_expires_at: issuedAt + LEAD_UNDO_TTL_MS,
+        changed_fields: plan.changedFields,
+      } satisfies LeadBulkUpdatedRow;
+    });
+  } catch (error) {
+    if (operation.kind === "stage" && isStageGuardRace(error, operation.funnel_stage)) {
+      return stageGuardRaceSkip(target.id, operation.funnel_stage, error);
+    }
+    return unexpectedBulkRow(target.id, lockedRow);
+  }
+}
+
+async function undoBulkTarget(
+  target: { id: string; undo_token: string },
+  actorId: string,
+): Promise<LeadBulkResultRow> {
+  const opened = openLeadUndoToken(target.undo_token, { actor_id: actorId, lead_id: target.id });
+  if (!opened.ok) {
+    return {
+      id: target.id,
+      status: "skipped",
+      reason: opened.reason === "expired" ? "undo_expired" : "undo_invalid",
+      message: opened.reason === "expired"
+        ? "This Undo link has expired."
+        : "This Undo link is invalid or was not created for you.",
+    };
+  }
+  const payload = opened.payload;
+  if (payload.operation !== "bulk:next_action_date" && !payload.operation.startsWith("bulk:stage:")) {
+    return {
+      id: target.id,
+      status: "skipped",
+      reason: "undo_invalid",
+      message: "This Undo link is invalid or was not created for you.",
+    };
+  }
+  let lockedRow: BulkLeadRow | undefined;
+  try {
+    return await db.transaction().execute(async (trx) => {
+      const row = await lockBulkLead(trx, target.id);
+      lockedRow = row;
+      if (!row) return unavailableBulkRow(target.id);
+      if (row.updated_at !== payload.post_version) return conflictBulkRow(row, true);
+
+      const fields = payload.fields;
+      const restoreStage = fields.funnel_stage;
+      if (restoreStage !== undefined) {
+        if (restoreStage === "Won" || row.funnel_stage === "Won") return wonLockedBulkRow(row);
+        if (restoreStage !== row.funnel_stage) {
+          const jobs = await loadCurrentCycleJobs(trx, target.id);
+          const band = jobBand(jobs);
+          const refusal = bandRefusalFor(band, restoreStage);
+          if (refusal) return lockedBulkRow(row, band, refusal);
+        }
+      }
+      const effectiveStage = restoreStage ?? row.funnel_stage;
+      const effectiveReason = fields.closure_reason !== undefined ? fields.closure_reason : row.closure_reason;
+      // Older closed leads may already have no reason. A date-only Undo can
+      // restore their date, but the database won't let Undo clear a valid reason
+      // or re-enter a closed stage without one.
+      if (TERMINAL_STAGES.has(effectiveStage) && !effectiveReason && (effectiveStage !== row.funnel_stage || row.closure_reason !== null)) {
+        return {
+          id: row.id,
+          status: "skipped",
+          reason: "validation",
+          message: "Closure reason is required when closing a lead.",
+          name: row.name,
+          lead_ref: row.lead_ref,
+          updated_at: row.updated_at,
+        };
+      }
+
+      const set: Record<string, unknown> = {};
+      const changedFields: LeadBulkTouchedField[] = [];
+      if (restoreStage !== undefined && restoreStage !== row.funnel_stage) {
+        set.funnel_stage = restoreStage;
+        changedFields.push("funnel_stage");
+      }
+      if (fields.closure_reason !== undefined && fields.closure_reason !== row.closure_reason) {
+        set.closure_reason = fields.closure_reason;
+        changedFields.push("closure_reason");
+      }
+      if (fields.next_action_date !== undefined && fields.next_action_date !== row.next_action_date_text) {
+        set.next_action_date = fields.next_action_date;
+        changedFields.push("next_action_date");
+      }
+      if (fields.action_detail !== undefined && fields.action_detail !== row.action_detail) {
+        set.action_detail = fields.action_detail;
+        changedFields.push("action_detail");
+      }
+      const rowDismissed = row.dismissed_recommendations ?? [];
+      if (fields.dismissed_recommendations !== undefined && !sameStringArray(rowDismissed, fields.dismissed_recommendations)) {
+        set.dismissed_recommendations = fields.dismissed_recommendations;
+        changedFields.push("dismissed_recommendations");
+      }
+      if (!Object.keys(set).length) return noOpBulkRow(row);
+
+      const updated = await trx.updateTable("leads")
+        .set({ ...set, updated_at: sql`clock_timestamp()` })
+        .where("id", "=", target.id)
+        .where(sql<boolean>`updated_at::text = ${payload.post_version}`)
+        .returning("id")
+        .executeTakeFirst();
+      if (!updated) return conflictBulkRow(row, true);
+
+      const eventToStage = restoreStage !== undefined && restoreStage !== row.funnel_stage ? restoreStage : undefined;
+      await writeBulkAudit(trx, target.id, actorId, row.funnel_stage, eventToStage);
+      const finalVersion = await postAuditVersion(trx, target.id);
+      return {
+        id: target.id,
+        status: "updated",
+        name: row.name,
+        lead_ref: row.lead_ref,
+        updated_at: finalVersion,
+        undo_token: null,
+        changed_fields: changedFields,
+      } satisfies LeadBulkUpdatedRow;
+    });
+  } catch (error) {
+    const restoreStage = payload.fields.funnel_stage;
+    if (restoreStage !== undefined && isStageGuardRace(error, restoreStage)) {
+      return stageGuardRaceSkip(target.id, restoreStage, error);
+    }
+    return unexpectedBulkRow(target.id, lockedRow);
+  }
+}
+
+function summarizeBulkResults(
+  operation: LeadBulkActionResult["operation"],
+  results: LeadBulkResultRow[],
+): LeadBulkActionResult {
+  const updatedCount = results.filter(row => row.status === "updated").length;
+  const skippedCount = results.length - updatedCount;
+  const status = updatedCount > 0 && skippedCount > 0
+    ? "partial"
+    : updatedCount > 0
+      ? "applied"
+      : "no_changes";
+  return { ok: true, status, operation, results, updated_count: updatedCount, skipped_count: skippedCount };
+}
+
+function operationFromUnknownInput(input: unknown): LeadBulkActionResult["operation"] {
+  if (!input || typeof input !== "object") return "unknown";
+  const kind = (input as { kind?: unknown }).kind;
+  if (kind === "undo") return "undo";
+  if (kind !== "apply") return "unknown";
+  const operation = (input as { operation?: unknown }).operation;
+  if (!operation || typeof operation !== "object") return "unknown";
+  const operationKind = (operation as { kind?: unknown }).kind;
+  return operationKind === "stage" || operationKind === "next_action_date" ? operationKind : "unknown";
+}
+
+function looseLeadIds(input: unknown): string[] {
+  if (!input || typeof input !== "object") return [];
+  const leads = (input as { leads?: unknown }).leads;
+  if (!Array.isArray(leads)) return [];
+  return leads.slice(0, MAX_BATCH).flatMap(item => {
+    if (!item || typeof item !== "object") return [];
+    const id = (item as { id?: unknown }).id;
+    return typeof id === "string" ? [id] : [];
+  });
+}
+
+function revalidateCommittedLead(id: string) {
+  try {
+    revalidateLead(id);
+  } catch {
+    return;
+  }
+}
+
+function invalidBulkResult(input: unknown, error: z.ZodError): LeadBulkActionResult {
+  const message = error.issues[0]?.message ?? "Invalid bulk update.";
+  const results: LeadBulkResultRow[] = looseLeadIds(input).map(id => ({
+    id,
+    status: "skipped",
+    reason: "validation",
+    message,
+  }));
+  return {
+    ok: false,
+    status: "invalid",
+    operation: operationFromUnknownInput(input),
+    results,
+    updated_count: 0,
+    skipped_count: results.length,
+    error: message,
+  };
+}
+
+async function addQuoteDeclineAvailability(results: LeadBulkResultRow[], role: string, actorId: string) {
+  const quoteSkips = results.flatMap(row => row.status === "skipped" && row.job?.kind === "quote" ? [row.job] : []);
+  if (!quoteSkips.length) return;
+
+  const ids = [...new Set(quoteSkips.map(job => job.id))];
+  try {
+    const [quotes, invoiceFlags] = await Promise.all([
+      db.selectFrom("orders").select(["id", "consultant_id", "stage", "is_draft", "declined_at"]).where("id", "in", ids).execute(),
+      loadInvoiceFlags(db, ids),
+    ]);
+    const byId = new Map(quotes.map(quote => [quote.id, quote]));
+    for (const job of quoteSkips) {
+      const quote = byId.get(job.id);
+      job.can_decline = Boolean(quote && canOfferDecline(role, actorId, quote, invoiceFlags.get(job.id)));
+    }
+  } catch {
+    // Quote navigation is still available. Eligibility lookup never changes the result of a lead write.
+  }
+}
+
+export async function bulkUpdateLeads(input: unknown): Promise<LeadBulkActionResult> {
+  let session: Awaited<ReturnType<typeof requireRole>>;
+  try {
+    session = await requireRole(["consultant", "admin"]);
+  } catch {
+    return {
+      ok: false,
+      status: "denied",
+      operation: "unknown",
+      results: [],
+      updated_count: 0,
+      skipped_count: 0,
+      error: "You do not have access to bulk edit leads.",
+    };
+  }
+
+  const parsed = leadBulkActionSchema.safeParse(input);
+  if (!parsed.success) return invalidBulkResult(input, parsed.error);
+
+  const data = parsed.data;
+  const operation = data.kind === "undo" ? "undo" : data.operation.kind;
+  const results: LeadBulkResultRow[] = [];
+  try {
+    if (data.kind === "apply") {
+      for (const target of data.leads) {
+        const result = await applyBulkTarget(target, data.operation, session.user.id);
+        results.push(result);
+        if (result.status === "updated") revalidateCommittedLead(result.id);
+      }
+    } else {
+      for (const target of data.leads) {
+        const result = await undoBulkTarget(target, session.user.id);
+        results.push(result);
+        if (result.status === "updated") revalidateCommittedLead(result.id);
+      }
+    }
+    await addQuoteDeclineAvailability(results, session.profile.role, session.user.id);
+    return summarizeBulkResults(operation, results);
+  } catch {
+    const updatedCount = results.filter(row => row.status === "updated").length;
+    return {
+      ok: false,
+      status: "failed",
+      operation,
+      results,
+      updated_count: updatedCount,
+      skipped_count: results.length - updatedCount,
+      error: "The bulk update could not be completed. Rows already reported as updated were written.",
+    };
+  }
 }

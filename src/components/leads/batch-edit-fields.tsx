@@ -2,6 +2,7 @@
 
 import { PhoneInput } from "@/components/forms/phone-input";
 import { useBatchEdit, batchFieldDomId, type BatchVariant } from "@/components/leads/batch-edit-context";
+import { useLeadBulkSelection } from "@/components/leads/bulk-selection";
 import { BATCH_EDITABLE_FIELDS, BATCH_FIELD_LABELS, EXPANDED_FIELDS, TERMINAL_BATCH_STAGES, TEXTAREA_FIELDS, valuesFromSnapshot, type BatchEditableField } from "@/lib/leads/batch-draft";
 import {
   CLOSURE_REASONS, CONTACT_CHANNELS, FUNNEL_STAGES, LEAD_DIRECTIONS, LEAD_OUTCOMES,
@@ -17,17 +18,19 @@ const optionList = (values: readonly string[]) => values.map(value => <option ke
 
 export function LeadSelectCheckbox({ lead, className = "" }: { lead: { id: string; name: string }; className?: string }) {
   const ctx = useBatchEdit();
+  const bulk = useLeadBulkSelection();
   if (!ctx) return null;
   const entry = ctx.entries[lead.id];
-  return <label className={`inline-flex h-11 w-11 shrink-0 items-center justify-center ${ctx.saving ? "cursor-not-allowed" : "cursor-pointer"} ${className}`}>
+  const disabled = Boolean(entry?.loading || ctx.saving || bulk?.busy || (!entry && bulk?.selectedCount));
+  return <label title={bulk?.selectedCount ? "Clear your bulk selection to edit in the grid" : undefined} className={`inline-flex h-11 w-11 shrink-0 items-center justify-center ${disabled ? "cursor-not-allowed" : "cursor-pointer"} ${className}`}>
     <input
       type="checkbox"
       className="h-5 w-5 accent-teal-600"
       checked={!!entry}
-      disabled={entry?.loading || ctx.saving}
+      disabled={disabled}
       aria-busy={entry?.loading || undefined}
       onChange={() => ctx.toggle(lead)}
-      aria-label={`Select ${lead.name} for batch editing`}
+      aria-label={`Select ${lead.name} for grid editing`}
     />
   </label>;
 }

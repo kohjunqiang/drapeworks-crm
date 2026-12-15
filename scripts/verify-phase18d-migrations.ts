@@ -16,6 +16,10 @@ import {
   down as leadsContractExpandDown,
   up as leadsContractExpandUp,
 } from "../data/migrations/20261215120000_leads_contract_expand";
+import {
+  down as leadsContractDropDown,
+  up as leadsContractDropUp,
+} from "../data/migrations/20261215140000_leads_contract_drop";
 
 const USAGE = `Usage:
   node --import tsx scripts/verify-phase18d-migrations.ts --db-url <url>
@@ -43,6 +47,7 @@ const RELAXED_COLUMNS: ReadonlySet<RetiredColumn> = new Set(["name", "quote_vali
 const QUOTE_VALID_DAYS_CHECK = "leads_quote_valid_days_check";
 const ORIGINAL_QUOTE_VALID_DAYS_DEFAULT = "7";
 const FIXTURE_PREFIX = "VERIFY-18D";
+const GENERATED_PRIORITY_COLUMNS = ["commercial_value_score", "priority_score", "priority_class"] as const;
 
 interface ColumnState {
   defaultValue: string | null;
@@ -66,6 +71,8 @@ type RetiredRow = Record<RetiredColumn, unknown>;
 interface Context {
   fixtureCustomer: FixtureCustomer | null;
   leadCountBefore: number | null;
+  retiredHashesBefore: Map<string, string> | null;
+  generatedExpressionsBefore: Map<string, string | null> | null;
 }
 
 interface Gate {
@@ -318,6 +325,141 @@ async function readRetiredValues(db: Kysely<unknown>, leadId: string): Promise<R
   return row;
 }
 
+async function readLeadsColumnNames(db: Kysely<unknown>): Promise<Set<string>> {
+  const rows = (await sql<{ column_name: string }>`
+    select column_name
+      from information_schema.columns
+     where table_schema = 'public'
+       and table_name = 'leads'
+  `.execute(db)).rows;
+  return new Set(rows.map((row) => row.column_name));
+}
+
+async function expectContractedShape(db: Kysely<unknown>): Promise<void> {
+  const columns = await readLeadsColumnNames(db);
+  for (const column of RETIRED_COLUMNS) {
+    requireCondition(!columns.has(column), `leads.${column} still exists after contract up()`);
+  }
+  for (const column of GENERATED_PRIORITY_COLUMNS) {
+    requireCondition(!columns.has(column), `leads.${column} still exists after contract up()`);
+  }
+  requireCondition(columns.has("readiness_score"), "leads.readiness_score was dropped");
+  requireCondition(columns.has("engagement_quality_score"), "leads.engagement_quality_score was dropped");
+}
+
+async function readLeadRetiredHashes(db: Kysely<unknown>): Promise<Map<string, string>> {
+  const rows = (await sql<{ lead_id: string; value_hash: string }>`
+    select lead_row.id::text as lead_id,
+           md5(jsonb_build_object(
+             'name', lead_row.name,
+             'mobile', lead_row.mobile,
+             'telegram_chat_id', lead_row.telegram_chat_id,
+             'latest_quote_cents', lead_row.latest_quote_cents,
+             'quotation_sent_at', lead_row.quotation_sent_at,
+             'quotation_breakdown', lead_row.quotation_breakdown,
+             'quote_valid_days', lead_row.quote_valid_days,
+             'latest_quote_note', lead_row.latest_quote_note
+           )::text) as value_hash
+      from public.leads lead_row
+  `.execute(db)).rows;
+  return new Map(rows.map((row) => [row.lead_id, row.value_hash]));
+}
+
+async function readArchiveRetiredHashes(db: Kysely<unknown>): Promise<Map<string, string>> {
+  const rows = (await sql<{ lead_id: string; value_hash: string }>`
+    select archive_row.lead_id::text as lead_id,
+           md5(jsonb_build_object(
+             'name', archive_row.name,
+             'mobile', archive_row.mobile,
+             'telegram_chat_id', archive_row.telegram_chat_id,
+             'latest_quote_cents', archive_row.latest_quote_cents,
+             'quotation_sent_at', archive_row.quotation_sent_at,
+             'quotation_breakdown', archive_row.quotation_breakdown,
+             'quote_valid_days', archive_row.quote_valid_days,
+             'latest_quote_note', archive_row.latest_quote_note
+           )::text) as value_hash
+      from public.leads_legacy_archive archive_row
+  `.execute(db)).rows;
+  return new Map(rows.map((row) => [row.lead_id, row.value_hash]));
+}
+
+function expectSameHashes(expected: Map<string, string>, actual: Map<string, string>, label: string): void {
+  requireCondition(
+    expected.size === actual.size,
+    `${label}: row count differs (${expected.size} expected, ${actual.size} actual)`,
+  );
+  let missing = 0;
+  let changed = 0;
+  for (const [leadId, expectedHash] of expected) {
+    const actualHash = actual.get(leadId);
+    if (actualHash === undefined) missing += 1;
+    else if (actualHash !== expectedHash) changed += 1;
+  }
+  requireCondition(missing === 0 && changed === 0, `${label}: missing=${missing}, changed=${changed}`);
+}
+
+async function readGeneratedPriorityExpressions(db: Kysely<unknown>): Promise<Map<string, string | null>> {
+  const rows = (await sql<{ column_name: string; expression: string | null }>`
+    select attribute.attname as column_name,
+           pg_get_expr(attribute_default.adbin, attribute_default.adrelid) as expression
+      from pg_attrdef attribute_default
+      join pg_attribute attribute
+        on attribute.attrelid = attribute_default.adrelid
+       and attribute.attnum = attribute_default.adnum
+     where attribute_default.adrelid = 'public.leads'::regclass
+       and attribute.attname in ('commercial_value_score', 'priority_score', 'priority_class')
+  `.execute(db)).rows;
+  return new Map(rows.map((row) => [row.column_name, row.expression]));
+}
+
+function requireGeneratedExpressions(
+  expressions: Map<string, string | null>,
+  label: string,
+): asserts expressions is Map<string, string> {
+  requireCondition(expressions.size === GENERATED_PRIORITY_COLUMNS.length, `${label}: generated column count is ${expressions.size}`);
+  for (const column of GENERATED_PRIORITY_COLUMNS) {
+    requireCondition(typeof expressions.get(column) === "string", `${label}: leads.${column} expression is missing`);
+  }
+}
+
+async function countArchiveRows(db: Kysely<unknown>): Promise<number> {
+  const row = (await sql<{ count: number }>`
+    select count(*)::integer as count from public.leads_legacy_archive
+  `.execute(db)).rows[0];
+  requireCondition(row, "could not count leads_legacy_archive");
+  return row.count;
+}
+
+async function expectArchiveSecurity(db: Kysely<unknown>): Promise<void> {
+  const table = (await sql<{ relrowsecurity: boolean }>`
+    select relrowsecurity
+      from pg_class
+     where oid = 'public.leads_legacy_archive'::regclass
+  `.execute(db)).rows[0];
+  requireCondition(table, "leads_legacy_archive is missing");
+  requireCondition(table.relrowsecurity, "leads_legacy_archive does not have row level security enabled");
+
+  const privilegeCount = (await sql<{ count: number }>`
+    select count(*)::integer as count
+      from pg_class class_row
+      cross join lateral aclexplode(coalesce(class_row.relacl, '{}'::aclitem[])) acl
+      join pg_roles grantee on grantee.oid = acl.grantee
+     where class_row.oid = 'public.leads_legacy_archive'::regclass
+       and grantee.rolname in ('anon', 'authenticated')
+  `.execute(db)).rows[0];
+  requireCondition(privilegeCount?.count === 0, `anon/authenticated archive privilege count is ${String(privilegeCount?.count)}`);
+}
+
+function requireRetiredHashesBefore(ctx: Context): Map<string, string> {
+  requireCondition(ctx.retiredHashesBefore, "retired-column hashes were not captured before contract up()");
+  return ctx.retiredHashesBefore;
+}
+
+function requireGeneratedExpressionsBefore(ctx: Context): Map<string, string | null> {
+  requireCondition(ctx.generatedExpressionsBefore, "generated expressions were not captured before contract up()");
+  return ctx.generatedExpressionsBefore;
+}
+
 const EXPAND_GATES: Gate[] = [
   {
     name: "before-retired-columns-present",
@@ -375,10 +517,7 @@ const EXPAND_GATES: Gate[] = [
 
         await leadsContractExpandDown(db);
         const backfilled = await readRetiredValues(db, leadId);
-        requireCondition(
-          backfilled.name === customer.name,
-          `down() set name to ${JSON.stringify(backfilled.name)}; expected the customer's ${JSON.stringify(customer.name)}`,
-        );
+        requireCondition(backfilled.name === customer.name, "down() did not backfill name from the customer");
         requireCondition(
           backfilled.quote_valid_days === 7,
           `down() set quote_valid_days to ${String(backfilled.quote_valid_days)}; expected 7`,
@@ -388,6 +527,140 @@ const EXPAND_GATES: Gate[] = [
       // Rolling back to the savepoint leaves the expand applied, which is the
       // state the contract-migration gates start from.
       await expectExpandedShape(db);
+    },
+  },
+];
+
+const CONTRACT_GATES: Gate[] = [
+  {
+    name: "contract-up",
+    async run(db, ctx) {
+      ctx.retiredHashesBefore = await readLeadRetiredHashes(db);
+      ctx.generatedExpressionsBefore = await readGeneratedPriorityExpressions(db);
+      requireGeneratedExpressions(ctx.generatedExpressionsBefore, "before contract up()");
+
+      await leadsContractDropUp(db);
+      await expectContractedShape(db);
+
+      requireCondition(ctx.leadCountBefore !== null, "lead count was not recorded by the before gate");
+      const archiveCount = await countArchiveRows(db);
+      requireCondition(
+        archiveCount === ctx.leadCountBefore,
+        `archive row count is ${archiveCount}; expected ${ctx.leadCountBefore}`,
+      );
+      await expectArchiveSecurity(db);
+      console.log(`  archive rows: ${archiveCount}`);
+    },
+  },
+  {
+    name: "contract-archive-values",
+    async run(db, ctx) {
+      const before = requireRetiredHashesBefore(ctx);
+      const archived = await readArchiveRetiredHashes(db);
+      expectSameHashes(before, archived, "contract archive values");
+      console.log(`  archive hashes compared: ${before.size}`);
+    },
+  },
+  {
+    name: "contract-down-restores",
+    async run(db, ctx) {
+      const beforeHashes = requireRetiredHashesBefore(ctx);
+      const beforeExpressions = requireGeneratedExpressionsBefore(ctx);
+
+      await leadsContractDropDown(db);
+      await expectExpandedShape(db);
+      expectSameHashes(beforeHashes, await readLeadRetiredHashes(db), "restored retired values");
+
+      const restoredExpressions = await readGeneratedPriorityExpressions(db);
+      requireGeneratedExpressions(restoredExpressions, "after contract down()");
+      for (const column of GENERATED_PRIORITY_COLUMNS) {
+        requireCondition(
+          restoredExpressions.get(column) === beforeExpressions.get(column),
+          `leads.${column} generation expression changed across contract down()`,
+        );
+      }
+      await expectQuoteValidDaysCheck(db);
+      console.log(`  restored hashes compared: ${beforeHashes.size}`);
+    },
+  },
+  {
+    name: "contract-up-again",
+    async run(db, ctx) {
+      const beforeHashes = requireRetiredHashesBefore(ctx);
+      await leadsContractDropUp(db);
+      await expectContractedShape(db);
+
+      requireCondition(ctx.leadCountBefore !== null, "lead count was not recorded by the before gate");
+      const archiveCount = await countArchiveRows(db);
+      requireCondition(
+        archiveCount === ctx.leadCountBefore,
+        `archive row count after repeated up() is ${archiveCount}; expected ${ctx.leadCountBefore}`,
+      );
+      expectSameHashes(beforeHashes, await readArchiveRetiredHashes(db), "archive values after repeated up()");
+      console.log(`  repeated-up archive rows: ${archiveCount}`);
+    },
+  },
+  {
+    name: "contract-preflight-refuses",
+    async run(db) {
+      await inRolledBackSavepoint(db, "contract_preflight_refuses", async () => {
+        await leadsContractDropDown(db);
+        await expectExpandedShape(db);
+        await sql`create view public.verify_18d_preflight_refuses as select name from public.leads`.execute(db);
+        await sql`savepoint contract_preflight_attempt`.execute(db);
+
+        let refusal: string | null = null;
+        try {
+          await leadsContractDropUp(db);
+        } catch (error) {
+          refusal = error instanceof Error ? error.message : String(error);
+        }
+        requireCondition(refusal !== null, "contract up() did not refuse a view dependent on leads.name");
+        await sql`rollback to savepoint contract_preflight_attempt`.execute(db);
+        requireCondition(
+          refusal.includes("verify_18d_preflight_refuses"),
+          `preflight refusal did not name the dependent view: ${refusal}`,
+        );
+        requireCondition(refusal.includes("leads.name"), `preflight refusal did not name leads.name: ${refusal}`);
+      });
+    },
+  },
+  {
+    name: "contract-delete-cascades",
+    async run(db) {
+      await inRolledBackSavepoint(db, "contract_delete_cascades", async () => {
+        const candidate = (await sql<{ lead_id: string }>`
+          select lead_row.id::text as lead_id
+            from public.leads lead_row
+            join public.leads_legacy_archive archive_row on archive_row.lead_id = lead_row.id
+           where not exists (
+             select 1
+               from public.orders order_row
+              where order_row.lead_id = lead_row.id
+           )
+             and not exists (
+               select 1
+                 from public.appointments appointment_row
+                where appointment_row.lead_id = lead_row.id
+             )
+           order by lead_row.created_at desc, lead_row.id desc
+           limit 1
+        `.execute(db)).rows[0];
+
+        if (!candidate) {
+          console.log("  note: no lead without orders/appointments; cascade delete not exercised");
+          return;
+        }
+
+        await sql`delete from public.leads where id = ${candidate.lead_id}::uuid`.execute(db);
+        const remaining = (await sql<{ count: number }>`
+          select count(*)::integer as count
+            from public.leads_legacy_archive
+           where lead_id = ${candidate.lead_id}::uuid
+        `.execute(db)).rows[0];
+        requireCondition(remaining?.count === 0, "archive row remained after deleting its lead");
+        console.log("  cascade archive rows checked: 1");
+      });
     },
   },
 ];
@@ -403,12 +676,15 @@ const CLOSING_GATES: Gate[] = [
   },
 ];
 
-// Later Phase 18D runs append the contract-migration gates between the expand
-// gates and the closing count check.
-const GATES: readonly Gate[] = [...EXPAND_GATES, ...CLOSING_GATES];
+const GATES: readonly Gate[] = [...EXPAND_GATES, ...CONTRACT_GATES, ...CLOSING_GATES];
 
 async function verify(db: Kysely<unknown>): Promise<void> {
-  const ctx: Context = { fixtureCustomer: null, leadCountBefore: null };
+  const ctx: Context = {
+    fixtureCustomer: null,
+    leadCountBefore: null,
+    retiredHashesBefore: null,
+    generatedExpressionsBefore: null,
+  };
   for (const gate of GATES) {
     currentGate = gate.name;
     await gate.run(db, ctx);

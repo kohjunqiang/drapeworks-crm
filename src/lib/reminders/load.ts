@@ -5,7 +5,6 @@ import { sql } from "kysely";
 import type { Role } from "@/lib/auth/get-session";
 import { db } from "@/lib/db/kysely";
 import { liveLeadSql } from "@/lib/leads/live-lead";
-import type { FulfilmentStatus } from "@/lib/db/schema";
 import { todayInSingapore, type SgDate } from "@/lib/leads/sg-date";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
 
@@ -28,39 +27,60 @@ import {
   ruleKeyForOrderStatus,
   type ReminderRuleKey,
 } from "./rules";
+import { loadReminderWorkReadModel } from "./work-load";
+import {
+  HANDOVER_STATUSES,
+  type ReminderWorkExecutor,
+  type ReminderWorkSession,
+} from "./work-source";
 
 export type { LoadedReminder, RemindersPayload, ReminderRuleView };
 export type LoadedReminderRule = ReminderRuleView;
 
-// Statuses at or past the deposit handover — a lead already carried by such an
-// order is post-sales work, not a pre-sales follow-up.
-const HANDOVER_STATUSES: readonly FulfilmentStatus[] = [
-  "deposit_received",
-  "po_ready",
-  "sent_to_vendor",
-  "sent_logistic",
-  "shipping_sg",
-  "delivered_checked",
-  "fulfilment",
-  "installation_completed",
-  "completed",
-];
-
-/**
- * Derives every reminder occurrence the session role may see and joins the
- * user's receipts. Ops never queries lead rows — there is nothing for a
- * forged or stale lead key to match on the write path either.
- */
+/** Back-compatible shared-connection wrapper around the transactional loader. */
 export async function loadReminders(args: {
   userId: string;
   role: Role;
   today?: SgDate;
+  /** Admin-only replacement-work preview; normal readers omit this. */
+  previewWork?: boolean;
+  /** Transactional action readers can opt into completed replacement history. */
+  includeCompletedWork?: boolean;
 }): Promise<RemindersPayload> {
-  const today = args.today ?? todayInSingapore();
-  const canSeePreSales =
-    args.role === "consultant" || args.role === "admin";
+  return loadRemindersForSession(db, {
+    session: {
+      user: { id: args.userId },
+      profile: { id: args.userId, role: args.role },
+    },
+    today: args.today,
+    previewWork: args.previewWork,
+    includeCompletedWork: args.includeCompletedWork,
+  });
+}
 
-  const ruleRows = await db
+/**
+ * Derives every reminder occurrence the session role may see and joins the
+ * user's receipts. Ops never queries lead rows — there is nothing for a
+ * forged or stale lead key to match on the write path either. Accepting the
+ * executor lets subsequent actions re-derive inside their own transaction.
+ */
+export async function loadRemindersForSession(
+  executor: ReminderWorkExecutor,
+  args: {
+    session: ReminderWorkSession;
+    today?: SgDate;
+    /** Admin-only replacement-work preview; normal readers omit this. */
+    previewWork?: boolean;
+    /** Transactional action readers can opt into completed replacement history. */
+    includeCompletedWork?: boolean;
+  },
+): Promise<RemindersPayload> {
+  const today = args.today ?? todayInSingapore();
+  const userId = args.session.user.id;
+  const role = args.session.profile.role;
+  const canSeePreSales = role === "consultant" || role === "admin";
+
+  const ruleRows = await executor
     .selectFrom("reminder_rules")
     .select([
       "key",
@@ -90,7 +110,7 @@ export async function loadReminders(args: {
 
   if (canSeePreSales) {
     const leadConfig = rules.get(PRE_SALES_RULE_KEY);
-    const leadRows = await db
+    const leadRows = await executor
       .selectFrom("leads")
       // Phase 18D: the customer is the lead's identity.
       .innerJoin("customers", "customers.id", "leads.customer_id")
@@ -133,7 +153,7 @@ export async function loadReminders(args: {
     }
   }
 
-  const orderRows = await db
+  const orderRows = await executor
     .selectFrom("orders")
     .innerJoin("customers", "customers.id", "orders.customer_id")
     .select([
@@ -153,14 +173,14 @@ export async function loadReminders(args: {
   if (orderRows.length > 0) {
     const orderIds = orderRows.map((row) => row.id);
     const [eventRows, fulfilmentRows] = await Promise.all([
-      db
+      executor
         .selectFrom("order_status_events")
         .select(["order_id", "id", "status", "created_at"])
         .where("order_id", "in", orderIds)
         .orderBy("created_at", "asc")
         .orderBy("id", "asc")
         .execute(),
-      db
+      executor
         .selectFrom("fulfilment_arrangements")
         .select("order_id")
         .where("order_id", "in", orderIds)
@@ -208,7 +228,7 @@ export async function loadReminders(args: {
   // (old anchor, old occurrence boundary) simply never matches.
   const entityIds = occurrences.map((o) => o.entityId);
   const receiptRows = entityIds.length
-    ? await db
+    ? await executor
         .selectFrom("reminder_read_receipts")
         .select([
           "rule_key",
@@ -217,7 +237,7 @@ export async function loadReminders(args: {
           sql<string>`occurrence_due::text`.as("occurrence_due"),
           "is_read",
         ])
-        .where("user_id", "=", args.userId)
+        .where("user_id", "=", userId)
         .where("entity_id", "in", entityIds)
         .execute()
     : [];
@@ -239,13 +259,41 @@ export async function loadReminders(args: {
     read: readKeys.has(o.key),
   }));
 
+  const workResult = await loadReminderWorkReadModel(executor, {
+    session: args.session,
+    today,
+    preview: args.previewWork,
+    includeCompleted: args.includeCompletedWork,
+  });
+  const liveWork = workResult?.work.pilotEnabled === true;
+  const replacementKeys = new Set(
+    liveWork
+      ? workResult.legacyReplacements.map(
+          (replacement) =>
+            `${replacement.ruleKey}|${replacement.entityKind}|${replacement.entityId}`,
+        )
+      : [],
+  );
+  const visibleLegacy = liveWork
+    ? withRead.filter(
+        (occurrence) =>
+          !replacementKeys.has(
+            `${occurrence.ruleKey}|${occurrence.entityKind}|${occurrence.entityId}`,
+          ),
+      )
+    : withRead;
+  const unreadDueCount =
+    visibleLegacy.filter((occurrence) => occurrence.isDue && !occurrence.read)
+      .length + (liveWork && workResult ? workResult.work.unreadDueCount : 0);
+
   return {
     today,
     generatedAt: new Date().toISOString(),
     rules: [...rules.values()],
-    occurrences: withRead,
-    unreadDueCount: withRead.filter((o) => o.isDue && !o.read).length,
+    occurrences: visibleLegacy,
+    unreadDueCount,
     canSeePreSales,
+    ...(workResult ? { work: workResult.work } : {}),
   };
 }
 

@@ -113,6 +113,20 @@ export type QuotationStatus = "conflict" | "local_draft" | "sending" | "sent" | 
 
 export type ReminderRuleKey = "delivered_checked" | "lead_next_action" | "po_ready" | "sent_logistic" | "sent_to_vendor" | "shipping_sg";
 
+export type ReminderWorkAssignmentMode = "auto" | "manual" | "shared";
+
+export type ReminderWorkAuditEventKind = "deposit_date_recorded" | "evidence_recorded" | "evidence_voided" | "responsibility_coverage_changed" | "settings_changed" | "shipment_departure_recorded" | "stream_assignment_changed" | "task_assignment_changed" | "task_claimed" | "task_completion_changed";
+
+export type ReminderWorkEntityKind = "appointment" | "lead" | "order";
+
+export type ReminderWorkEvidenceKind = "followup_logged" | "manual_completion" | "po_handed_over" | "shipping_arranged" | "shipping_handed_over" | "vendor_checked";
+
+export type ReminderWorkMilestone = "appointment_followup" | "appointment_prepare" | "arrival_inspection" | "deposit_po_handover" | "final_collection" | "installation_booking" | "lead_scheduled_action" | "shipping_arrangement" | "shipping_handover" | "vendor_check" | "vendor_send";
+
+export type ReminderWorkResponsibility = "consultation_sales" | "final_collection" | "installation" | "lead_intake" | "logistics" | "vendor_management";
+
+export type ReminderWorkStage = "post_appointment" | "post_sales" | "pre_appointment";
+
 export type RoomType = "Balcony" | "Bedroom" | "Common Toilet" | "Kitchen" | "Living Room" | "Master Bedroom" | "Master Toilet" | "Other" | "Service Yard" | "Study Room";
 
 export type SalesChannel = "carousell" | "standard";
@@ -1549,6 +1563,148 @@ export interface ReminderRules {
   updated_by: string | null;
 }
 
+export interface ReminderWorkAuditEvents {
+  actor_id: string | null;
+  after: Json | null;
+  before: Json | null;
+  created_at: Generated<Timestamp>;
+  dedupe_key: string | null;
+  entity_id: string | null;
+  entity_kind: ReminderWorkEntityKind | null;
+  episode_key: string | null;
+  event_kind: ReminderWorkAuditEventKind;
+  id: Generated<string>;
+  milestone: ReminderWorkMilestone | null;
+  occurred_at: Generated<Timestamp>;
+  subject_key: string;
+}
+
+export interface ReminderWorkEvidence {
+  actor_id: string;
+  created_at: Generated<Timestamp>;
+  entity_id: string;
+  entity_kind: ReminderWorkEntityKind;
+  episode_key: string;
+  evidence_kind: ReminderWorkEvidenceKind;
+  handover_to_profile_id: string | null;
+  handover_to_shared_queue: Generated<boolean>;
+  id: Generated<string>;
+  milestone: ReminderWorkMilestone;
+  note: string | null;
+  occurred_at: Timestamp;
+  outcome: string | null;
+  updated_at: Generated<Timestamp>;
+  void_reason: string | null;
+  voided_at: Timestamp | null;
+  voided_by: string | null;
+}
+
+export interface ReminderWorkMilestoneDefs {
+  created_at: Generated<Timestamp>;
+  description: string;
+  label: string;
+  legacy_rule_key: ReminderRuleKey | null;
+  milestone: ReminderWorkMilestone;
+  offset_days: number | null;
+  replacement_enabled: Generated<boolean>;
+  responsibility: ReminderWorkResponsibility | null;
+  sort_position: number;
+  stage: ReminderWorkStage;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
+}
+
+export interface ReminderWorkOrderDepositDates {
+  actual_received_on: Timestamp;
+  created_at: Generated<Timestamp>;
+  episode_key: string;
+  id: Generated<string>;
+  order_id: string;
+  order_payment_id: string | null;
+  recorded_by: string;
+  supersede_reason: string | null;
+  superseded_at: Timestamp | null;
+  superseded_by: string | null;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface ReminderWorkProfileResponsibilities {
+  created_at: Generated<Timestamp>;
+  created_by: string | null;
+  deactivated_at: Timestamp | null;
+  deactivated_by: string | null;
+  id: Generated<string>;
+  is_active: Generated<boolean>;
+  profile_id: string;
+  responsibility: ReminderWorkResponsibility;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface ReminderWorkSettings {
+  created_at: Generated<Timestamp>;
+  escalation_recipient_profile_id: string | null;
+  pilot_enabled: Generated<boolean>;
+  singleton: Generated<boolean>;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
+  version: Generated<number>;
+}
+
+export interface ReminderWorkShipmentDepartures {
+  actual_departed_on: Timestamp;
+  category: string;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  order_id: string;
+  recorded_by: string;
+  supersede_reason: string | null;
+  superseded_at: Timestamp | null;
+  superseded_by: string | null;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface ReminderWorkStreams {
+  assigned_at: Timestamp | null;
+  assigned_by: string | null;
+  assignee_profile_id: string | null;
+  assignment_mode: Generated<ReminderWorkAssignmentMode>;
+  created_at: Generated<Timestamp>;
+  entity_id: string;
+  entity_kind: ReminderWorkEntityKind;
+  episode_key: string;
+  id: Generated<string>;
+  ownership_version: Generated<number>;
+  responsibility: ReminderWorkResponsibility;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface ReminderWorkTaskReads {
+  id: Generated<string>;
+  read_at: Generated<Timestamp>;
+  read_on: Timestamp;
+  task_state_id: string;
+  user_id: string;
+}
+
+export interface ReminderWorkTaskStates {
+  assigned_at: Timestamp | null;
+  assigned_by: string | null;
+  assignee_profile_id: string | null;
+  assignment_mode: Generated<ReminderWorkAssignmentMode>;
+  created_at: Generated<Timestamp>;
+  entity_id: string;
+  entity_kind: ReminderWorkEntityKind;
+  episode_key: string;
+  id: Generated<string>;
+  manual_completed_at: Timestamp | null;
+  manual_completed_by: string | null;
+  manual_completion_note: string | null;
+  milestone: ReminderWorkMilestone;
+  ownership_version: Generated<number>;
+  responsibility: ReminderWorkResponsibility;
+  updated_at: Generated<Timestamp>;
+}
+
 export interface RoomPhotos {
   created_at: Generated<Timestamp>;
   id: Generated<string>;
@@ -1973,6 +2129,16 @@ export interface DB {
   "realtime.subscription": RealtimeSubscription;
   reminder_read_receipts: ReminderReadReceipts;
   reminder_rules: ReminderRules;
+  reminder_work_audit_events: ReminderWorkAuditEvents;
+  reminder_work_evidence: ReminderWorkEvidence;
+  reminder_work_milestone_defs: ReminderWorkMilestoneDefs;
+  reminder_work_order_deposit_dates: ReminderWorkOrderDepositDates;
+  reminder_work_profile_responsibilities: ReminderWorkProfileResponsibilities;
+  reminder_work_settings: ReminderWorkSettings;
+  reminder_work_shipment_departures: ReminderWorkShipmentDepartures;
+  reminder_work_streams: ReminderWorkStreams;
+  reminder_work_task_reads: ReminderWorkTaskReads;
+  reminder_work_task_states: ReminderWorkTaskStates;
   room_photos: RoomPhotos;
   room_type_labels: RoomTypeLabels;
   rooms: Rooms;

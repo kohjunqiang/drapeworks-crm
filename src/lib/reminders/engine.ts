@@ -8,6 +8,7 @@ import {
   type ReminderFunction,
   type ReminderRuleKey,
 } from "./rules";
+import type { ReminderWorkReadModel } from "./work-types";
 
 // Pure derivation for the reminders feature. Nothing here touches the
 // database — the loader feeds rows in, tests feed fixtures in, and both get
@@ -312,10 +313,12 @@ export type RemindersPayload = {
   generatedAt: string;
   rules: ReminderRuleView[];
   occurrences: LoadedReminder[];
-  /** Due occurrences with no read receipt — the bell badge number. */
+  /** Due legacy occurrences plus unique alerting replacement tasks. */
   unreadDueCount: number;
   /** Pre-sales rows are never loaded for ops: no identities, no counts. */
   canSeePreSales: boolean;
+  /** Present only when the additive pilot is live (or an explicit admin preview). */
+  work?: ReminderWorkReadModel;
 };
 
 const GROUP_RANK: Record<ReminderGroup, number> = {

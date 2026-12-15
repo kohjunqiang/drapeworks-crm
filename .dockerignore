@@ -31,6 +31,7 @@ scripts/seed-day-labels-local.ts
 scripts/seed-payments-local.ts
 scripts/start-reminders-local.mjs
 scripts/qa-reminders-local.ts
+scripts/qa-reminder-work-local.ts
 
 # Isolated Zoho QA tools and output never enter the production image.
 scripts/fake-zoho-provider.mjs

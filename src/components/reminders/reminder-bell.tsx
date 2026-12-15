@@ -10,8 +10,10 @@ import type {
   RemindersPayload,
 } from "@/lib/reminders/engine";
 import { REMINDERS_CHANGED_EVENT } from "@/lib/reminders/rules";
+import type { ReminderWorkLoadedTask } from "@/lib/reminders/work-types";
 
 import { ReminderReadToggle } from "./read-toggle";
+import { WorkTaskReadToggle } from "./work-read-toggle";
 
 type BellState =
   | { kind: "loading" }
@@ -19,7 +21,21 @@ type BellState =
   | { kind: "ok"; data: RemindersPayload };
 
 const POLL_MS = 60_000;
-const MAX_ITEMS = 8;
+
+function workTaskHref(task: ReminderWorkLoadedTask): string {
+  const params = new URLSearchParams({
+    view: "team",
+    stage: "all",
+    task: task.stateKey,
+  });
+  return `/reminders?${params.toString()}`;
+}
+
+function workStageLabel(task: ReminderWorkLoadedTask): string {
+  if (task.stage === "pre_appointment") return "Pre-appointment";
+  if (task.stage === "post_appointment") return "Post-appointment";
+  return "Post-sales";
+}
 
 /**
  * The in-app notification bell. All reminders are derived server-side; this
@@ -104,10 +120,20 @@ export function ReminderBell() {
   const unread =
     state.kind === "ok" ? state.data.unreadDueCount : null;
 
-  const due: LoadedReminder[] =
+  const dueLegacy: LoadedReminder[] =
     state.kind === "ok"
       ? state.data.occurrences.filter((o) => o.isDue)
       : [];
+  const work = state.kind === "ok" ? state.data.work : undefined;
+  const dueWork =
+    work?.tasks.filter(
+      (task) =>
+        task.completion.status === "open" &&
+        task.isDue &&
+        (task.alert.ownershipRelevantToViewer || task.alert.escalationRelevantToViewer),
+    ) ?? [];
+  const itemCount = dueLegacy.length + dueWork.length;
+  const viewAllHref = work ? "/reminders?view=team&stage=all" : "/reminders";
 
   const remindersActive =
     pathname === "/reminders" || pathname.startsWith("/admin/reminders");
@@ -168,7 +194,7 @@ export function ReminderBell() {
           id="reminder-preview"
           role="dialog"
           aria-label="Notifications"
-          className="absolute right-0 top-full z-50 mt-1 w-80 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg max-xl:fixed max-xl:left-3 max-xl:right-3 max-xl:top-16 max-xl:w-auto"
+          className="absolute right-0 top-full z-50 mt-1 w-96 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg max-xl:fixed max-xl:left-3 max-xl:right-3 max-xl:top-16 max-xl:w-auto"
         >
           <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
             <span className="text-sm font-semibold text-slate-900">
@@ -183,7 +209,7 @@ export function ReminderBell() {
               <RefreshCw className="h-4 w-4" />
             </button>
           </div>
-          <div className="max-h-80 overflow-y-auto">
+          <div className="max-h-96 overflow-y-auto">
             {state.kind === "loading" && (
               <p className="px-4 py-6 text-center text-sm text-slate-500">
                 Loading…
@@ -191,7 +217,7 @@ export function ReminderBell() {
             )}
             {state.kind === "error" && (
               <div className="px-4 py-6 text-center">
-                <p className="text-sm text-red-700">
+                <p className="text-sm font-medium text-slate-900">
                   Reminders could not be loaded
                 </p>
                 <button
@@ -203,51 +229,110 @@ export function ReminderBell() {
                 </button>
               </div>
             )}
-            {state.kind === "ok" && due.length === 0 && (
+            {state.kind === "ok" && itemCount === 0 && (
               <p className="px-4 py-6 text-center text-sm text-slate-500">
                 Nothing due right now
               </p>
             )}
-            {state.kind === "ok" &&
-              due.slice(0, MAX_ITEMS).map((r) => (
-                <div
-                  key={r.key}
-                  className={`flex items-start gap-2 border-b border-slate-100 px-4 py-3 last:border-0 ${
-                    r.read ? "" : "bg-teal-50/40"
-                  }`}
-                >
-                  {!r.read && (
-                    <span
-                      aria-hidden
-                      className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-teal-500"
-                    />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <span className="mb-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
-                      {r.fn === "presales" ? "Pre-sales" : "Post-sales"}
-                    </span>
-                    <Link
-                      href={r.href}
-                      onClick={() => setOpen(false)}
-                      className="block truncate text-sm font-medium text-slate-900 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+            {state.kind === "ok" && dueWork.length > 0 && work && (
+              <>
+                <p className="border-b border-slate-100 bg-slate-50 px-4 py-1.5 text-xs font-medium text-slate-500">
+                  Work queue
+                </p>
+                {dueWork.map((task) => {
+                  const unreadForViewer = task.alert.unreadDue || task.alert.escalationRelevantToViewer;
+                  return (
+                    <div
+                      key={task.stateKey}
+                      className={`flex items-start gap-2 border-b border-slate-100 px-4 py-3 ${
+                        unreadForViewer ? "bg-teal-50/40" : ""
+                      }`}
                     >
-                      {r.action}
-                    </Link>
-                    <p className="truncate text-xs text-slate-500">
-                      {r.customerName} · {r.reference} · due {r.initialDue}
-                    </p>
+                      {unreadForViewer && (
+                        <span
+                          aria-hidden
+                          className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-teal-500"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="mb-0.5 text-xs font-medium text-slate-500">
+                          {workStageLabel(task)}
+                          {task.assignment.assigneeProfileId === null ? " · Shared" : ""}
+                          {task.alert.escalationRelevantToViewer ? " · Needs admin attention" : ""}
+                        </p>
+                        <Link
+                          href={workTaskHref(task)}
+                          scroll={false}
+                          onClick={() => setOpen(false)}
+                          className="block truncate text-sm font-medium text-slate-900 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                        >
+                          {task.action}
+                        </Link>
+                        <p className="truncate text-xs text-slate-500">
+                          {task.customerName} · {task.reference} · due {task.dueOn}
+                        </p>
+                      </div>
+                      <WorkTaskReadToggle
+                        compact
+                        stateKey={task.stateKey}
+                        expectedTaskVersion={task.assignment.ownershipVersion}
+                        expectedStreamVersion={task.assignment.streamOwnershipVersion}
+                        settingsVersion={work.settings.version}
+                        readOn={task.alert.readOn}
+                        today={work.today}
+                      />
+                    </div>
+                  );
+                })}
+              </>
+            )}
+            {state.kind === "ok" && dueLegacy.length > 0 && (
+              <>
+                <p className="border-b border-slate-100 bg-slate-50 px-4 py-1.5 text-xs font-medium text-slate-500">
+                  Other reminders
+                </p>
+                {dueLegacy.map((r) => (
+                  <div
+                    key={r.key}
+                    className={`flex items-start gap-2 border-b border-slate-100 px-4 py-3 last:border-0 ${
+                      r.read ? "" : "bg-teal-50/40"
+                    }`}
+                  >
+                    {!r.read && (
+                      <span
+                        aria-hidden
+                        className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-teal-500"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <span className="mb-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
+                        {r.fn === "presales" ? "Pre-sales" : "Post-sales"}
+                      </span>
+                      <Link
+                        href={r.href}
+                        onClick={() => setOpen(false)}
+                        className="block truncate text-sm font-medium text-slate-900 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+                      >
+                        {r.action}
+                      </Link>
+                      <p className="truncate text-xs text-slate-500">
+                        {r.customerName} · {r.reference} · due {r.initialDue}
+                      </p>
+                    </div>
+                    <ReminderReadToggle
+                      compact
+                      reminderKey={r.key}
+                      read={r.read}
+                    />
                   </div>
-                  <ReminderReadToggle
-                    compact
-                    reminderKey={r.key}
-                    read={r.read}
-                  />
-                </div>
-              ))}
+                ))}
+              </>
+            )}
           </div>
           <div className="border-t border-slate-100 px-4 py-2.5">
             <Link
-              href="/reminders"
+              href={viewAllHref}
+              scroll={false}
               onClick={() => setOpen(false)}
               className="flex min-h-11 items-center justify-center text-center text-sm font-medium text-teal-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
             >

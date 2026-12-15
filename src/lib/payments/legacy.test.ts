@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from "kysely";
 import { describe, expect, it, vi } from "vitest";
 
@@ -34,6 +36,17 @@ describe("legacyOrderSql", () => {
       "completed",
       PAYMENTS_GO_LIVE,
     ]);
+  });
+});
+
+describe("the enforce migration cutoff", () => {
+  it("uses the exact PAYMENTS_GO_LIVE literal so the SQL twin cannot drift", () => {
+    const migration = readFileSync(
+      new URL("../../../data/migrations/20261215100000_order_payments_enforce.ts", import.meta.url),
+      "utf8",
+    );
+
+    expect(migration).toContain(`'${PAYMENTS_GO_LIVE}'::timestamptz`);
   });
 });
 

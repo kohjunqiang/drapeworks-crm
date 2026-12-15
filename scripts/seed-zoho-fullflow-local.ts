@@ -160,6 +160,7 @@ async function main() {
       if (existing && !reset && !cleanup) throw new Error("Fixture exists; use --reset explicitly to restart its synthetic journey");
       if (reset || cleanup) {
         await sql`select set_config('app.allow_locked_order_delete','on',true)`.execute(trx);
+        await sql`delete from public.order_payments where order_id=${ORDER_ID}::uuid`.execute(trx);
         await sql`delete from public.orders where id=${ORDER_ID}::uuid and customer_id=${CUSTOMER_ID}::uuid`.execute(trx);
         await sql`delete from public.lead_stage_events where lead_id=${LEAD_ID}::uuid`.execute(trx);
         await sql`delete from public.lead_interactions where lead_id=${LEAD_ID}::uuid`.execute(trx);

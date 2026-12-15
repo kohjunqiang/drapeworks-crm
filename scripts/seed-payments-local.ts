@@ -45,7 +45,10 @@ function localUrl(argv: string[]): URL {
 const id = (n: number) => `18c60000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const CUSTOMER_ID = id(1);
 const DAY_MS = 86_400_000;
-const daysAgo = (days: number) => new Date(Date.now() - days * DAY_MS);
+// These are pre-go-live legacy fixtures forever, not rows that gradually turn
+// into post-go-live orders as wall-clock time passes.
+const LEGACY_EVENT_CLOCK_MS = Date.parse("2026-12-01T12:00:00+08:00");
+const legacyEventAt = (daysBefore: number) => new Date(LEGACY_EVENT_CLOCK_MS - daysBefore * DAY_MS);
 
 const FLOW = [
   "order_recorded",
@@ -131,13 +134,13 @@ async function main() {
           const note = status === "completed" ? (fixture.completedNote ?? "PAY18C-QA") : "PAY18C-QA";
           await sql`
             insert into public.order_status_events(order_id, status, note, created_by, created_at)
-            values (${orderId}::uuid, ${status}::public.fulfilment_status, ${note}, ${admin.id}::uuid, ${daysAgo(start - index)})
+            values (${orderId}::uuid, ${status}::public.fulfilment_status, ${note}, ${admin.id}::uuid, ${legacyEventAt(start - index)})
           `.execute(trx);
         }
         if (fixture.laterCompletedNote) {
           await sql`
             insert into public.order_status_events(order_id, status, note, created_by, created_at)
-            values (${orderId}::uuid, 'completed'::public.fulfilment_status, ${fixture.laterCompletedNote}, ${admin.id}::uuid, ${daysAgo(1)})
+            values (${orderId}::uuid, 'completed'::public.fulfilment_status, ${fixture.laterCompletedNote}, ${admin.id}::uuid, ${legacyEventAt(1)})
           `.execute(trx);
         }
 

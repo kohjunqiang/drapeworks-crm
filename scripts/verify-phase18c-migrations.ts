@@ -15,6 +15,10 @@ import {
   down as orderPaymentsDown,
   up as orderPaymentsUp,
 } from "../data/migrations/20261214120000_order_payments";
+import {
+  down as orderPaymentsEnforceDown,
+  up as orderPaymentsEnforceUp,
+} from "../data/migrations/20261215100000_order_payments_enforce";
 
 const USAGE = `Usage:
   node --import tsx scripts/verify-phase18c-migrations.ts --db-url <url>
@@ -73,6 +77,7 @@ async function expectSqlViolation(
   savepoint: string,
   run: () => Promise<void>,
   expectedMessage: string,
+  expectedCode?: string,
 ): Promise<void> {
   await sql.raw(`savepoint ${savepoint}`).execute(db);
   let error: unknown;
@@ -89,23 +94,198 @@ async function expectSqlViolation(
   if (!message.includes(expectedMessage)) {
     throw new Error(`expected violation containing ${JSON.stringify(expectedMessage)}, got ${JSON.stringify(message)}`);
   }
+  if (expectedCode) {
+    const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+    if (code !== expectedCode) {
+      throw new Error(`expected SQLSTATE ${expectedCode}, got ${String(code)} (${JSON.stringify(message)})`);
+    }
+  }
+}
+
+const FLOW = [
+  "order_recorded",
+  "quotation_sent",
+  "deposit_received",
+  "po_ready",
+  "sent_to_vendor",
+  "sent_logistic",
+  "shipping_sg",
+  "delivered_checked",
+  "fulfilment",
+  "installation_completed",
+  "completed",
+] as const;
+type Status = (typeof FLOW)[number];
+
+const CHECKBOX_NOTE = "Confirmed remaining balance received in full.";
+const fixtureUuid = (n: number) => `18c80000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const FIXTURE_CUSTOMER_ID = fixtureUuid(1);
+
+function plusMinutes(iso: string, minutes: number): string {
+  return new Date(Date.parse(iso) + minutes * 60_000).toISOString();
+}
+
+async function insertStatusEvent(
+  db: Kysely<unknown>,
+  input: {
+    orderId: string;
+    status: Status;
+    note: string | null;
+    createdBy: string;
+    createdAt?: string;
+  },
+): Promise<void> {
+  if (input.createdAt) {
+    await sql`
+      insert into public.order_status_events(order_id, status, note, created_by, created_at)
+      values (
+        ${input.orderId}::uuid,
+        ${input.status}::public.fulfilment_status,
+        ${input.note},
+        ${input.createdBy}::uuid,
+        ${input.createdAt}::timestamptz
+      )
+    `.execute(db);
+    return;
+  }
+  await sql`
+    insert into public.order_status_events(order_id, status, note, created_by)
+    values (
+      ${input.orderId}::uuid,
+      ${input.status}::public.fulfilment_status,
+      ${input.note},
+      ${input.createdBy}::uuid
+    )
+  `.execute(db);
+}
+
+async function createFixtureOrderAt(
+  db: Kysely<unknown>,
+  input: {
+    key: number;
+    adminId: string;
+    targetStatus: Status;
+    timing: "legacy" | "nonlegacy";
+    quotedCents: number;
+    depositCents: number;
+    label: string;
+  },
+): Promise<string> {
+  const orderId = fixtureUuid(input.key);
+  await sql`
+    insert into public.customers(id, name)
+    values (${FIXTURE_CUSTOMER_ID}::uuid, 'PAY18C-ENFORCE-QA fixture customer')
+    on conflict (id) do nothing
+  `.execute(db);
+  await sql`
+    insert into public.orders(
+      id, customer_id, consultant_id, development, general_notes, is_draft,
+      price_quoted_cents, deposit_cents, display_id, seq_year, seq_num
+    ) values (
+      ${orderId}::uuid, ${FIXTURE_CUSTOMER_ID}::uuid, ${input.adminId}::uuid,
+      'PAY18C-ENFORCE-QA Residences', ${`PAY18C-ENFORCE-QA: ${input.label}`}, false,
+      ${input.quotedCents}, ${input.depositCents}, '', 2099, ${input.key}
+    )
+  `.execute(db);
+
+  const base = input.timing === "legacy"
+    ? "2026-12-14T20:00:00+08:00"
+    : "2026-12-15T08:00:00+08:00";
+  const steps = FLOW.slice(0, FLOW.indexOf(input.targetStatus) + 1);
+  for (const [index, status] of steps.entries()) {
+    await insertStatusEvent(db, {
+      orderId,
+      status,
+      note: "PAY18C-ENFORCE-QA",
+      createdBy: input.adminId,
+      createdAt: plusMinutes(base, index),
+    });
+  }
+  return orderId;
+}
+
+async function insertLinkedPayment(
+  db: Kysely<unknown>,
+  input: {
+    orderId: string;
+    kind: "deposit" | "balance" | "other";
+    amountCents: number;
+    adminId: string;
+  },
+): Promise<string> {
+  const rows = await sql<{ id: string }>`
+    insert into public.order_payments(order_id, kind, amount_cents, received_on, source, state, recorded_by)
+    values (
+      ${input.orderId}::uuid,
+      ${input.kind},
+      ${input.amountCents},
+      current_date,
+      'crm_recorded',
+      'linked',
+      ${input.adminId}::uuid
+    )
+    returning id
+  `.execute(db);
+  const id = rows.rows[0]?.id;
+  if (!id) throw new Error("linked payment insert returned no id");
+  return id;
+}
+
+async function insertInFlightPayment(
+  db: Kysely<unknown>,
+  input: {
+    orderId: string;
+    state: "pending" | "uncertain";
+    reference: string;
+    adminId: string;
+  },
+): Promise<void> {
+  await sql`
+    insert into public.order_payments(
+      order_id, kind, amount_cents, received_on, source, state,
+      claim_token, reference, recorded_by
+    ) values (
+      ${input.orderId}::uuid,
+      'other',
+      1,
+      current_date,
+      'crm_recorded',
+      ${input.state},
+      gen_random_uuid(),
+      ${input.reference},
+      ${input.adminId}::uuid
+    )
+  `.execute(db);
 }
 
 async function verify(db: Kysely<unknown>): Promise<void> {
-  currentGate = "migration-rehearsal";
+  currentGate = "enforce-preflight";
   const existing = await sql<{ exists: boolean }>`
     select exists (
       select 1 from information_schema.tables
        where table_schema = 'public' and table_name = 'order_payments'
     ) as exists
   `.execute(db);
-  if (existing.rows[0]?.exists) await orderPaymentsDown(db);
+  // Run the enforce preflight before the destructive base-migration rehearsal:
+  // the rehearsal drops and recreates order_payments, while the real enforce
+  // migration must judge the target's existing payment rows. Everything is
+  // still inside the outer transaction and rolled back.
+  if (!existing.rows[0]?.exists) await orderPaymentsUp(db);
+  await orderPaymentsEnforceDown(db);
+  await orderPaymentsEnforceUp(db);
+  console.log("ok enforce-preflight");
+
+  currentGate = "migration-rehearsal";
+  await orderPaymentsDown(db);
   await orderPaymentsUp(db);
   console.log("ok migration-rehearsal");
 
   currentGate = "objects";
   const objects = await sql<{
     amend_has_refusals: boolean;
+    before_insert_triggers: string[] | null;
+    enforce_function_exists: boolean;
+    enforce_trigger_exists: boolean;
     index_count: number;
     table_exists: boolean;
     validator_lacks_note: boolean;
@@ -150,7 +330,35 @@ async function verify(db: Kysely<unknown>): Promise<void> {
            and p.prosrc like '%go below what has been paid (S$%'
            and p.prosrc like '%Correct it in Zoho Books%'
            and p.prosrc like '%Void the deposit instead of setting it to S$0.%'
-      ) as amend_has_refusals
+      ) as amend_has_refusals,
+      exists (
+        select 1
+          from pg_catalog.pg_proc p
+          join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+         where n.nspname = 'public'
+           and p.proname = 'order_payments_guard_completion'
+      ) as enforce_function_exists,
+      exists (
+        select 1
+          from pg_catalog.pg_trigger t
+          join pg_catalog.pg_class c on c.oid = t.tgrelid
+          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = 'public'
+           and c.relname = 'order_status_events'
+           and t.tgname = 'order_payments_completion_guard'
+           and not t.tgisinternal
+      ) as enforce_trigger_exists,
+      (
+        select array_agg(t.tgname::text order by t.tgname)
+          from pg_catalog.pg_trigger t
+          join pg_catalog.pg_class c on c.oid = t.tgrelid
+          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+         where n.nspname = 'public'
+           and c.relname = 'order_status_events'
+           and not t.tgisinternal
+           and (t.tgtype::integer & 2) <> 0
+           and (t.tgtype::integer & 4) <> 0
+      ) as before_insert_triggers
   `.execute(db);
   const objectRow = objects.rows[0];
   requireCondition(Boolean(objectRow?.table_exists), "public.order_payments is missing");
@@ -158,6 +366,12 @@ async function verify(db: Kysely<unknown>): Promise<void> {
   requireCondition(Boolean(objectRow.view_exists), "public.order_money is missing");
   requireCondition(Boolean(objectRow.validator_lacks_note), "validator still contains the balance-note shortcut");
   requireCondition(Boolean(objectRow.amend_has_refusals), "amend_order_payment lacks the new refusals");
+  requireCondition(Boolean(objectRow.enforce_function_exists), "order_payments_guard_completion is missing");
+  requireCondition(Boolean(objectRow.enforce_trigger_exists), "order_payments_completion_guard is missing");
+  requireCondition(
+    objectRow.before_insert_triggers?.[0] === "order_payments_completion_guard",
+    `order_payments_completion_guard is not the first BEFORE INSERT trigger: ${objectRow.before_insert_triggers?.join(", ") ?? "none"}`,
+  );
   console.log("ok objects");
 
   currentGate = "old-code-compatibility";
@@ -266,35 +480,190 @@ async function verify(db: Kysely<unknown>): Promise<void> {
   console.log("ok amend-refusal");
 
   currentGate = "fulfilment-completion-guard";
-  const fulfilmentOrders = await sql<{ id: string }>`
-    select o.id
-      from public.orders o
-     where o.current_status = 'fulfilment'::public.fulfilment_status
-     order by o.id
-     limit 1
+  const legacyFulfilmentOrder = await createFixtureOrderAt(db, {
+    key: 205,
+    adminId: admin.id,
+    targetStatus: "fulfilment",
+    timing: "legacy",
+    quotedCents: 100_000,
+    depositCents: 50_000,
+    label: "legacy fulfilment validator fixture",
+  });
+  await expectSqlViolation(
+    db,
+    "sp18c_fulfilment_completion",
+    async () => {
+      await insertStatusEvent(db, {
+        orderId: legacyFulfilmentOrder,
+        status: "completed",
+        note: CHECKBOX_NOTE,
+        createdBy: admin.id,
+      });
+    },
+    "invalid status transition",
+  );
+  console.log("ok fulfilment-completion-guard");
+
+  currentGate = "completion-outstanding-refusal";
+  const outstandingOrder = await createFixtureOrderAt(db, {
+    key: 201,
+    adminId: admin.id,
+    targetStatus: "installation_completed",
+    timing: "nonlegacy",
+    quotedCents: 400_000,
+    depositCents: 200_000,
+    label: "non-legacy outstanding completion refusal",
+  });
+  await insertLinkedPayment(db, {
+    orderId: outstandingOrder,
+    kind: "deposit",
+    amountCents: 200_000,
+    adminId: admin.id,
+  });
+  await expectSqlViolation(
+    db,
+    "sp18c_completion_outstanding",
+    async () => {
+      await insertStatusEvent(db, {
+        orderId: outstandingOrder,
+        status: "completed",
+        note: null,
+        createdBy: admin.id,
+      });
+    },
+    "payment_outstanding:",
+    "P18CP",
+  );
+  console.log("ok completion-outstanding-refusal");
+
+  currentGate = "completion-uncertain-refusal";
+  const uncertainOrder = await createFixtureOrderAt(db, {
+    key: 202,
+    adminId: admin.id,
+    targetStatus: "installation_completed",
+    timing: "nonlegacy",
+    quotedCents: 300_000,
+    depositCents: 150_000,
+    label: "non-legacy uncertain completion refusal",
+  });
+  await insertLinkedPayment(db, {
+    orderId: uncertainOrder,
+    kind: "balance",
+    amountCents: 300_000,
+    adminId: admin.id,
+  });
+  await insertInFlightPayment(db, {
+    orderId: uncertainOrder,
+    state: "uncertain",
+    reference: "PAY18C-ENFORCE-QA-UNCERTAIN",
+    adminId: admin.id,
+  });
+  const uncertainMoney = (await sql<{ outstanding_cents: number; in_flight: boolean }>`
+    select outstanding_cents, in_flight from public.order_money where order_id = ${uncertainOrder}::uuid
+  `.execute(db)).rows[0];
+  requireCondition(uncertainMoney?.outstanding_cents === 0, "uncertain fixture must have zero outstanding");
+  requireCondition(uncertainMoney?.in_flight === true, "uncertain fixture must be in flight");
+  await expectSqlViolation(
+    db,
+    "sp18c_completion_uncertain",
+    async () => {
+      await insertStatusEvent(db, {
+        orderId: uncertainOrder,
+        status: "completed",
+        note: null,
+        createdBy: admin.id,
+      });
+    },
+    "payment_outstanding:",
+    "P18CP",
+  );
+  console.log("ok completion-uncertain-refusal");
+
+  currentGate = "completion-zero-outstanding";
+  const payableOrder = await createFixtureOrderAt(db, {
+    key: 203,
+    adminId: admin.id,
+    targetStatus: "installation_completed",
+    timing: "nonlegacy",
+    quotedCents: 400_000,
+    depositCents: 200_000,
+    label: "non-legacy paid completion fixture",
+  });
+  const completedDepositPayment = await insertLinkedPayment(db, {
+    orderId: payableOrder,
+    kind: "deposit",
+    amountCents: 200_000,
+    adminId: admin.id,
+  });
+  const completedBalancePayment = await insertLinkedPayment(db, {
+    orderId: payableOrder,
+    kind: "balance",
+    amountCents: 200_000,
+    adminId: admin.id,
+  });
+  const payableMoney = (await sql<{ outstanding_cents: number; in_flight: boolean }>`
+    select outstanding_cents, in_flight from public.order_money where order_id = ${payableOrder}::uuid
+  `.execute(db)).rows[0];
+  requireCondition(payableMoney?.outstanding_cents === 0, "paid fixture must have zero outstanding");
+  requireCondition(payableMoney?.in_flight === false, "paid fixture must not be in flight");
+  await insertStatusEvent(db, {
+    orderId: payableOrder,
+    status: "completed",
+    note: null,
+    createdBy: admin.id,
+  });
+  const completedStatus = (await sql<{ current_status: string }>`
+    select current_status::text from public.orders where id = ${payableOrder}::uuid
+  `.execute(db)).rows[0];
+  requireCondition(completedStatus?.current_status === "completed", "zero-outstanding non-legacy order did not complete");
+
+  await sql`
+    update public.order_payments
+       set voided_at = now(), voided_by = ${admin.id}::uuid, void_reason = 'PAY18C-ENFORCE-QA post-completion void'
+     where id = ${completedDepositPayment}::uuid
   `.execute(db);
-  const fulfilmentOrder = fulfilmentOrders.rows[0];
-  if (!fulfilmentOrder) {
-    console.log("skip fulfilment-completion-guard");
-  } else {
-    await expectSqlViolation(
-      db,
-      "sp18c_fulfilment_completion",
-      async () => {
-        await sql`
-          insert into public.order_status_events(order_id, status, note, created_by)
-          values (
-            ${fulfilmentOrder.id}::uuid,
-            'completed'::public.fulfilment_status,
-            'Confirmed remaining balance received in full.',
-            ${admin.id}::uuid
-          )
-        `.execute(db);
-      },
-      "invalid status transition",
-    );
-    console.log("ok fulfilment-completion-guard");
-  }
+  const postVoidMoney = (await sql<{ outstanding_cents: number }>`
+    select outstanding_cents from public.order_money where order_id = ${payableOrder}::uuid
+  `.execute(db)).rows[0];
+  requireCondition((postVoidMoney?.outstanding_cents ?? 0) > 0, "post-completion void did not create outstanding money");
+  await insertStatusEvent(db, {
+    orderId: payableOrder,
+    status: "completed",
+    note: "PAY18C-ENFORCE-QA same-status note after completion",
+    createdBy: admin.id,
+  });
+  await sql`
+    update public.order_payments
+       set voided_at = now(), voided_by = ${admin.id}::uuid, void_reason = 'PAY18C-ENFORCE-QA second post-completion void'
+     where id = ${completedBalancePayment}::uuid
+  `.execute(db);
+  console.log("ok completion-zero-outstanding-and-post-completion-actions");
+
+  currentGate = "completion-legacy-checkbox";
+  const legacyOrder = await createFixtureOrderAt(db, {
+    key: 204,
+    adminId: admin.id,
+    targetStatus: "installation_completed",
+    timing: "legacy",
+    quotedCents: 350_000,
+    depositCents: 100_000,
+    label: "legacy tick-box completion fixture",
+  });
+  await insertStatusEvent(db, {
+    orderId: legacyOrder,
+    status: "completed",
+    note: CHECKBOX_NOTE,
+    createdBy: admin.id,
+  });
+  const legacyStatus = (await sql<{ current_status: string; payment_count: number }>`
+    select o.current_status::text,
+      (select count(*)::integer from public.order_payments op where op.order_id = o.id) as payment_count
+      from public.orders o
+     where o.id = ${legacyOrder}::uuid
+  `.execute(db)).rows[0];
+  requireCondition(legacyStatus?.current_status === "completed", "legacy order did not complete through the tick-box path");
+  requireCondition(legacyStatus?.payment_count === 0, "legacy tick-box completion unexpectedly wrote payment rows");
+  console.log("ok completion-legacy-checkbox");
 }
 
 async function main(): Promise<void> {

@@ -68,7 +68,7 @@ type RawShipmentRow = {
 
 function setupOrder(
   currentStatus = "installation_completed",
-  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number; paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null }; declinedAt?: Date | null } = {},
+  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number; paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null }; declinedAt?: Date | null; insertError?: unknown; insertErrorStatus?: string } = {},
 ) {
   const state = { status: currentStatus };
   const values = vi.fn();
@@ -118,7 +118,16 @@ function setupOrder(
           state.status = value.status;
         }
         return {
-          execute: async () => [],
+          execute: async () => {
+            if (
+              table === "order_status_events"
+              && opts.insertError
+              && value.status === (opts.insertErrorStatus ?? "completed")
+            ) {
+              throw opts.insertError;
+            }
+            return [];
+          },
           onConflict: (
             callback: (conflict: {
               columns: () => {
@@ -219,6 +228,35 @@ describe("order completion payment gate", () => {
     await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed" }))
       .rejects.toThrow("S$1,234 outstanding. Record the balance or a settlement first.");
     expect(trx.insertInto).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ops", "ops-user", "S$1,234 outstanding — an admin must record the balance before completion."],
+    ["admin", "admin-user", "S$1,234 outstanding. Record the balance or a settlement first."],
+  ])("returns the %s completion wording when the database guard refuses", async (role, userId, expected) => {
+    mocks.requireRole.mockResolvedValue({ user: { id: userId }, profile: { role } });
+    const insertError = Object.assign(
+      new Error("payment_outstanding: outstanding_cents=123400, payment_in_flight=false"),
+      { code: "P18CP" },
+    );
+    setupOrder("installation_completed", { insertError });
+
+    await expect(advanceOrderStatusUi({ orderId, expectedStatus: "installation_completed" }))
+      .resolves.toEqual({ ok: false, error: expected });
+  });
+
+  it("returns the in-flight wording when the database guard reports an unconfirmed payment", async () => {
+    const insertError = Object.assign(
+      new Error("payment_outstanding: outstanding_cents=0, payment_in_flight=true"),
+      { code: "P18CP" },
+    );
+    setupOrder("installation_completed", { insertError });
+
+    await expect(advanceOrderStatusUi({ orderId, expectedStatus: "installation_completed" }))
+      .resolves.toEqual({
+        ok: false,
+        error: "A payment is still being confirmed with Zoho. An admin must finish it before this order can be completed.",
+      });
   });
 
   it("refuses completion while a payment is in flight", async () => {

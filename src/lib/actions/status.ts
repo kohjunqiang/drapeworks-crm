@@ -21,8 +21,13 @@ import { normalizeFreightNumber } from "@/lib/logistics/freight";
 import { loadOrderShipmentState } from "@/lib/logistics/load";
 import { reconcileFulfilmentStatus } from "@/lib/logistics/reconcile";
 import { todayInSingapore } from "@/lib/leads/sg-date";
+import {
+  COMPLETION_IN_FLIGHT_MESSAGE,
+  completionGuardErrorMessage,
+  completionOutstandingMessage,
+} from "@/lib/payments/completion-guard";
 import { loadIsLegacyOrder } from "@/lib/payments/legacy";
-import { formatSgd, loadOrderMoney } from "@/lib/payments/money";
+import { loadOrderMoney } from "@/lib/payments/money";
 
 import {
   requiresLocalDelivery,
@@ -111,13 +116,13 @@ export async function advanceOrderStatus(input: unknown) {
         const money = await loadOrderMoney(trx, parsed.orderId);
         if (!money) throw new UserFacingError("Order payment details are unavailable. Refresh.");
         if (money.inFlight) {
-          throw new UserFacingError("A payment is still being confirmed with Zoho. An admin must finish it before this order can be completed.");
+          throw new UserFacingError(COMPLETION_IN_FLIGHT_MESSAGE);
         }
         if (money.outstandingCents > 0) {
-          const outstanding = formatSgd(money.outstandingCents);
-          throw new UserFacingError(session.profile.role === "admin"
-            ? `${outstanding} outstanding. Record the balance or a settlement first.`
-            : `${outstanding} outstanding — an admin must record the balance before completion.`);
+          throw new UserFacingError(completionOutstandingMessage(
+            money.outstandingCents,
+            session.profile.role,
+          ));
         }
       }
     }
@@ -253,18 +258,26 @@ export async function advanceOrderStatus(input: unknown) {
       if (arrivalError) throw new UserFacingError(arrivalError);
     }
 
-    await trx.insertInto("order_status_events").values({
-      order_id: parsed.orderId,
-      status: next,
-      note: next === "completed" && legacyOrder
-        ? ["Confirmed remaining balance received in full.", parsed.note?.trim()].filter(Boolean).join("\n\n")
-        : parsed.note?.trim() || (
-        directOnlyLocalTransition
-          ? "Not applicable — shipments sent directly"
-          : null
-      ),
-      created_by: session.user.id,
-    }).execute();
+    try {
+      await trx.insertInto("order_status_events").values({
+        order_id: parsed.orderId,
+        status: next,
+        note: next === "completed" && legacyOrder
+          ? ["Confirmed remaining balance received in full.", parsed.note?.trim()].filter(Boolean).join("\n\n")
+          : parsed.note?.trim() || (
+          directOnlyLocalTransition
+            ? "Not applicable — shipments sent directly"
+            : null
+        ),
+        created_by: session.user.id,
+      }).execute();
+    } catch (error) {
+      const guardMessage = next === "completed"
+        ? completionGuardErrorMessage(error, session.profile.role)
+        : null;
+      if (guardMessage) throw new UserFacingError(guardMessage);
+      throw error;
+    }
     // When the manifest already shows every required shipment arrived (and an
     // installation is booked), one manual advance finishes the catch-up rather
     // than making the operator click through stale milestones.

@@ -900,6 +900,7 @@ export interface LeadStageEvents {
 
 export interface ManufactureAllowances {
   height_delta_cm: number | null;
+  mfg_inset_deduction_cm: number | null;
   product_line: string;
   updated_at: Generated<Timestamp>;
   updated_by: string | null;
@@ -944,8 +945,12 @@ export interface ManufacturePos {
 }
 
 export interface MeshCategories {
+  allows_door_choice: Generated<boolean>;
+  allows_invert: Generated<boolean>;
   allows_l_shape: Generated<boolean>;
   allows_sliding_door: Generated<boolean>;
+  allows_support_frame: Generated<boolean>;
+  allows_track_choice: Generated<boolean>;
   cost_rmb_cents_per_sqm: number | null;
   created_at: Generated<Timestamp>;
   created_by: string | null;
@@ -956,10 +961,17 @@ export interface MeshCategories {
   double_draw_min_surcharge_bps: Generated<number>;
   double_draw_surcharge_bps: Generated<number>;
   double_draw_uplift: Generated<boolean>;
+  drill_holes: Generated<boolean>;
   id: Generated<string>;
   is_active: Generated<boolean>;
   name: string;
   over_limit_action: Generated<string>;
+  po_blinds_cn: string | null;
+  po_door_cn: string | null;
+  po_mesh_type_cn: string | null;
+  po_model_code: string | null;
+  po_product_label: string | null;
+  po_track_cn: string | null;
   position: Generated<number>;
   sale_sgd_cents_per_sqm: number | null;
   single_draw_max_cm: number | null;
@@ -972,6 +984,7 @@ export interface MeshColours {
   created_by: string | null;
   id: Generated<string>;
   is_active: Generated<boolean>;
+  label_cn: string | null;
   name: string;
   position: Generated<number>;
   surcharge_rmb_cents: number | null;
@@ -989,16 +1002,24 @@ export interface MeshMinimumAreas {
 }
 
 export interface MeshPanels {
+  bottom_track_concrete: boolean | null;
+  bottom_track_install: string | null;
   category_id: string | null;
   colour_id: string | null;
   created_at: Generated<Timestamp>;
+  door_base: string | null;
   draw: MeshDrawDirection | null;
   draw_rules_exempt: Generated<boolean>;
+  frame_bottom_install: string | null;
+  frame_side_install: string | null;
+  frame_top_install: string | null;
   has_inset_horizontal: Generated<boolean>;
   has_inset_vertical: Generated<boolean>;
+  has_support_frame: boolean | null;
   has_window: Generated<boolean>;
   height_cm: number | null;
   id: Generated<string>;
+  is_inverted: boolean | null;
   is_l_shape: Generated<boolean>;
   label: string | null;
   notes: string | null;
@@ -1007,7 +1028,16 @@ export interface MeshPanels {
   room_id: string;
   split_left_cm: number | null;
   split_right_cm: number | null;
+  top_track_concrete: boolean | null;
+  top_track_install: string | null;
+  track_width: string | null;
   width_cm: number | null;
+}
+
+export interface MeshPoLabels {
+  key: string;
+  label_cn: string;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface MeshSystemBands {
@@ -1215,6 +1245,7 @@ export interface Orders {
   is_draft: Generated<boolean>;
   lead_cycle: number | null;
   lead_id: string | null;
+  mesh_po_enabled: Generated<boolean>;
   move_in_date: Timestamp | null;
   order_reference: string | null;
   po_customer_reference: string | null;
@@ -1226,7 +1257,7 @@ export interface Orders {
   seq_num: number;
   seq_year: number;
   site_address: string | null;
-  stage: Generated<string>;
+  stage: Generated<"quote" | "order" | "declined">;
   submission_key: string | null;
   track_local_delivery_number: string | null;
   track_overseas_tracking_number: string | null;
@@ -1359,6 +1390,8 @@ export interface ProcurementSettings {
   delivery_phone: string | null;
   floor_clearance_cm: number | null;
   heat_setting_cn: string | null;
+  mesh_drill_edge_mm: Generated<number>;
+  mesh_drill_spacing_mm: Generated<number>;
   phone: string;
   recipient_cn: string | null;
   singleton: Generated<boolean>;
@@ -1832,6 +1865,7 @@ export interface DB {
   mesh_colours: MeshColours;
   mesh_minimum_areas: MeshMinimumAreas;
   mesh_panels: MeshPanels;
+  mesh_po_labels: MeshPoLabels;
   mesh_system_bands: MeshSystemBands;
   mesh_systems: MeshSystems;
   migration_20260902_advanced_draft_orders: Migration20260902AdvancedDraftOrders;

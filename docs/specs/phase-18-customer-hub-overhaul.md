@@ -4,8 +4,10 @@
 should-fix findings folded in). Jason approved it and delegated every remaining decision so the slices run end to end
 without waiting on him: see **Delivery without sign-off**.
 
-**Delivery:** 18A, 18B and 18C are live (18C enforce applied 2026-12-15 08:27 SGT). 18D is pending, earliest
-2026-12-22 08:28 SGT.
+**Delivery:** Done. All four slices are live: 18A and 18B on 2026-12-14, 18C on 2026-12-15 (payments go-live 07:46
+SGT, enforce 08:27 SGT), 18D on 2026-12-15 (Jason waived the 7-day wait). 18D archived the eight retired lead fields
+for all 599 leads in `leads_legacy_archive`; no leads were deleted. Still unproven: recording a balance against real
+Zoho, which is first exercised by the first order deposited after 18C's go-live.
 
 ### Decisions made during delivery (Jason, 2026-12-14 and 2026-12-15)
 

@@ -69,6 +69,11 @@ import {
   loadManufactureLines,
   type ManufactureLine,
 } from "@/lib/manufacture/load";
+import {
+  meshPoBlockerPresentation,
+  meshPoReadinessForLine,
+  type MeshPoBlockerPresentation,
+} from "@/lib/manufacture/preconditions";
 import type { FreightMode, FulfilmentStatus, ProductLine } from "@/lib/db/schema";
 import { isLocked, statusIndex } from "@/lib/status-flow";
 import { orderVisibleTo } from "@/lib/orders/visibility";
@@ -154,6 +159,7 @@ export default async function ManufacturePage({
   const order = await db
     .selectFrom("orders")
     .innerJoin("customers", "customers.id", "orders.customer_id")
+    .leftJoin("profiles", "profiles.id", "orders.consultant_id")
     .select([
       "orders.id as id",
       "orders.display_id as display_id",
@@ -168,6 +174,7 @@ export default async function ManufacturePage({
       "orders.product_line as product_line",
       "orders.mesh_po_enabled as mesh_po_enabled",
       "customers.name as customer_name",
+      "profiles.full_name as consultant_name",
       "orders.stage as stage",
     ])
     .where("orders.id", "=", orderId)
@@ -457,6 +464,7 @@ type OrderHeader = {
   freight_mode: FreightMode;
   delivery_vendor_id: string | null;
   customer_name: string;
+  consultant_name: string | null;
   product_line: ProductLine;
   mesh_po_enabled: boolean;
 };
@@ -509,6 +517,24 @@ function Shell({
 }
 
 // ── before confirmation ────────────────────────────────────────────────────
+type ManufactureBlocker = {
+  message: string;
+  guidance?: string | null;
+  href?: string;
+  hrefLabel?: string;
+};
+
+function addBlocker(
+  blockers: ManufactureBlocker[],
+  blocker: MeshPoBlockerPresentation | ManufactureBlocker,
+) {
+  if (
+    !blockers.some((existing) => existing.message === blocker.message)
+  ) {
+    blockers.push(blocker);
+  }
+}
+
 async function EditableView({
   order,
   lines,
@@ -531,10 +557,10 @@ async function EditableView({
   // is built. The confirm action refuses these too; showing them here instead
   // of a grid of half-numbers means nobody types an override against a line
   // that could never have been sent anyway.
-  const blockers: { message: string; href?: string; hrefLabel?: string }[] = [];
+  const blockers: ManufactureBlocker[] = [];
 
   if (lines.length === 0) {
-    blockers.push({ message: "This order has nothing to manufacture." });
+    addBlocker(blockers, { message: "This order has nothing to manufacture." });
   }
 
   const unconfigured = [
@@ -543,10 +569,9 @@ async function EditableView({
     ),
   ];
   for (const line of unconfigured) {
-    blockers.push({
-      message: isAdmin
-        ? `${LINE_LABELS[line]} have no manufacturing allowance configured, so there is no way to work out what to build.`
-        : `${LINE_LABELS[line]} have no manufacturing allowance configured, so there is no way to work out what to build. Ask an admin to set it under Product → Allowances.`,
+    addBlocker(blockers, {
+      message: `${LINE_LABELS[line]} have no manufacturing allowance configured, so there is no way to work out what to build.`,
+      guidance: isAdmin ? null : "Ask an admin to set it under Product → Allowances.",
       href: isAdmin ? "/admin/product/allowances" : undefined,
       hrefLabel: isAdmin ? "Set the allowance" : undefined,
     });
@@ -560,7 +585,19 @@ async function EditableView({
 
   for (const line of lines) {
     const allowance = resolveAllowance(book, line.line);
-    if (!allowance) continue;
+    if (!allowance) {
+      for (const problem of meshPoReadinessForLine(line, null, null)) {
+        addBlocker(
+          blockers,
+          meshPoBlockerPresentation(problem, {
+            orderId: order.id,
+            isAdmin,
+            consultantName: order.consultant_name,
+          }),
+        );
+      }
+      continue;
+    }
     // A track-only rail confirms on width alone — the same rule the confirm
     // action enforces in preconditions.ts — and no curtain drop applies to a
     // window with no fabric. Every other line derives its height from the
@@ -582,13 +619,22 @@ async function EditableView({
       const axes = effective.missingInsetDeductionAxes;
       const axisText = axes.length === 2 ? "width and height" : axes[0];
       const problem = `${line.roomLabel} — ${labelOf(line)} has an inset affecting the ${axisText}, but the mesh inset deduction is not configured.`;
-      blockers.push({
-        message: isAdmin
-          ? problem
-          : `${problem} Ask an admin to set it under Product → Allowances.`,
+      addBlocker(blockers, {
+        message: problem,
+        guidance: isAdmin ? null : "Ask an admin to set it under Product → Allowances.",
         href: isAdmin ? "/admin/product/allowances" : undefined,
         hrefLabel: isAdmin ? "Set the inset deduction" : undefined,
       });
+      for (const readiness of meshPoReadinessForLine(line, null, null)) {
+        addBlocker(
+          blockers,
+          meshPoBlockerPresentation(readiness, {
+            orderId: order.id,
+            isAdmin,
+            consultantName: order.consultant_name,
+          }),
+        );
+      }
       continue;
     }
     const applied = line.trackOnly
@@ -601,14 +647,39 @@ async function EditableView({
           effective.allowance,
         );
     if (!applied) {
-      blockers.push({
-        message: isAdmin
-          ? `${line.roomLabel} — ${labelOf(line)} has no measured ${line.trackOnly ? "width" : "width and height"} to work from.`
-          : `${line.roomLabel} — ${labelOf(line)} has no measured ${line.trackOnly ? "width" : "width and height"} to work from. Ask the consultant or an admin to add them.`,
+      addBlocker(blockers, {
+        message: `${line.roomLabel} — ${labelOf(line)} has no measured ${line.trackOnly ? "width" : "width and height"} to work from.`,
+        guidance: isAdmin
+          ? null
+          : `Ask ${order.consultant_name?.trim() || "the consultant"} or an admin to add them.`,
         href: isAdmin ? `/orders/${order.id}/edit` : undefined,
         hrefLabel: isAdmin ? "Fix the measurement" : undefined,
       });
+      for (const problem of meshPoReadinessForLine(line, null, null)) {
+        addBlocker(
+          blockers,
+          meshPoBlockerPresentation(problem, {
+            orderId: order.id,
+            isAdmin,
+            consultantName: order.consultant_name,
+          }),
+        );
+      }
       continue;
+    }
+    for (const problem of meshPoReadinessForLine(
+      line,
+      applied.mfgWidthCm,
+      applied.mfgHeightCm,
+    )) {
+      addBlocker(
+        blockers,
+        meshPoBlockerPresentation(problem, {
+          orderId: order.id,
+          isAdmin,
+          consultantName: order.consultant_name,
+        }),
+      );
     }
     kept.push(line);
     candidates.set(line.lineId, {
@@ -635,6 +706,29 @@ async function EditableView({
       hasInsetHorizontal: line.hasInsetHorizontal === true,
       hasInsetVertical: line.hasInsetVertical === true,
       insetDeductionCm: allowance.mfgInsetDeductionCm ?? null,
+      meshPo: line.meshPo == null
+        ? undefined
+        : {
+            drill: line.meshPo.panel.category?.drill === true,
+            drillEdgeMm: line.meshPo.context.drillEdgeMm,
+            supportFrameInput: line.meshPo.panel.category?.supportFrameInput === true,
+            trackInput: line.meshPo.panel.category?.trackInput === true,
+            doorInput: line.meshPo.panel.category?.doorInput === true,
+            requiresBlindChoice: line.meshPo.panel.category?.requiresBlindChoice === true,
+            allowsInvert: line.meshPo.allowsInvert,
+            topTrackInstall: line.meshPo.panel.topTrackInstall,
+            bottomTrackInstall: line.meshPo.panel.bottomTrackInstall,
+            topTrackConcrete: line.meshPo.topTrackConcrete,
+            bottomTrackConcrete: line.meshPo.bottomTrackConcrete,
+            hasSupportFrame: line.meshPo.panel.hasSupportFrame,
+            topFrameInstall: line.meshPo.panel.topFrameInstall,
+            bottomFrameInstall: line.meshPo.panel.bottomFrameInstall,
+            sideFrameInstall: line.meshPo.panel.sideFrameInstall,
+            trackWidth: line.meshPo.panel.trackWidth,
+            doorBase: line.meshPo.panel.doorBase,
+            blindCode: line.meshPo.panel.blindCode,
+            isInverted: line.meshPo.isInverted,
+          },
       sFold: line.sFold,
       draw: line.draw,
       // What produced the height delta — the saved drop, or the configured
@@ -657,8 +751,9 @@ async function EditableView({
         </h2>
         <ul className="mt-3 space-y-2 text-sm text-amber-900">
           {blockers.map((b) => (
-            <li key={b.message} className="flex flex-wrap items-baseline gap-2">
+            <li key={`${b.message}:${b.guidance ?? ""}`} className="flex flex-wrap items-baseline gap-2">
               <span>⚠ {b.message}</span>
+              {b.guidance && <span className="text-amber-800">{b.guidance}</span>}
               {b.href && (
                 <Link
                   href={b.href}

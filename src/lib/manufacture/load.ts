@@ -15,6 +15,12 @@ import { db } from "@/lib/db/kysely";
 import type { DB, DrawDirection } from "@/lib/db/schema";
 import type { AllowanceBook, AllowanceLine } from "@/lib/manufacture/allowance";
 import { meshOpeningTypeOf } from "@/lib/orders/mesh-draw-rules";
+import { meshPanelLabel } from "@/lib/orders/window-label";
+import type { PoRoom, PoRoomLabel } from "@/lib/po/build";
+import type {
+  MeshPoReadinessContext,
+  MeshPoReadinessPanel,
+} from "@/lib/po/mesh-readiness";
 import { resolveTrackOptions } from "@/lib/po/track-options";
 import { ALLOWANCE_LINES } from "@/lib/validation/manufacture";
 import type { MeshDraw, MeshOpeningType } from "@/lib/validation/mesh";
@@ -23,6 +29,22 @@ import type { MeshDraw, MeshOpeningType } from "@/lib/validation/mesh";
 // pooled db or an open transaction, so the confirm action can read the same
 // snapshot it is about to write into.
 type Executor = Transaction<DB> | Kysely<DB>;
+
+export type ManufactureMeshPoContext = Omit<
+  MeshPoReadinessContext,
+  "drillEdgeMm"
+> & {
+  drillEdgeMm: number | null;
+};
+
+export type ManufactureMeshPo = {
+  panel: MeshPoReadinessPanel;
+  context: ManufactureMeshPoContext;
+  topTrackConcrete: boolean | null;
+  bottomTrackConcrete: boolean | null;
+  isInverted: boolean | null;
+  allowsInvert: boolean;
+};
 
 export type ManufactureLine = {
   /** Stable id for the row: the window id or the mesh panel id. */
@@ -61,6 +83,7 @@ export type ManufactureLine = {
   /** Physical inset flags measured on the panel; they only deduct on a Phase 19 order. */
   hasInsetHorizontal?: boolean;
   hasInsetVertical?: boolean;
+  meshPo?: ManufactureMeshPo;
   /**
    * windows.draw — authoritative. The confirm action decides the bead shape
    * (single count, or left/right per leaf) from this, not from the payload.
@@ -125,6 +148,7 @@ export async function loadManufactureLines(
         "mesh_panels.width_cm as width_cm",
         "mesh_panels.height_cm as height_cm",
         "mesh_panels.category_id as category_id",
+        "mesh_panels.colour_id as colour_id",
         "mesh_panels.draw as draw",
         "mesh_panels.split_left_cm as split_left_cm",
         "mesh_panels.split_right_cm as split_right_cm",
@@ -133,15 +157,78 @@ export async function loadManufactureLines(
         "mesh_panels.draw_rules_exempt as draw_rules_exempt",
         "mesh_panels.has_inset_horizontal as has_inset_horizontal",
         "mesh_panels.has_inset_vertical as has_inset_vertical",
+        "mesh_panels.top_track_install as top_track_install",
+        "mesh_panels.bottom_track_install as bottom_track_install",
+        "mesh_panels.top_track_concrete as top_track_concrete",
+        "mesh_panels.bottom_track_concrete as bottom_track_concrete",
+        "mesh_panels.has_support_frame as has_support_frame",
+        "mesh_panels.frame_top_install as frame_top_install",
+        "mesh_panels.frame_bottom_install as frame_bottom_install",
+        "mesh_panels.frame_side_install as frame_side_install",
+        "mesh_panels.track_width as track_width",
+        "mesh_panels.door_base as door_base",
+        "mesh_panels.blind_code as blind_code",
+        "mesh_panels.is_inverted as is_inverted",
+        "rooms.id as room_id",
         "rooms.label as room_label",
         "rooms.position as room_position",
+        "mc.id as category_config_id",
         "mc.name as category_name",
+        "mc.vendor_id as category_vendor_id",
+        "mc.po_product_label as category_po_product_label",
+        "mc.po_model_code as category_po_model_code",
+        "mc.po_mesh_type_cn as category_po_mesh_type_cn",
+        "mc.po_blinds_cn as category_po_blinds_cn",
+        "mc.po_requires_blind_choice as category_po_requires_blind_choice",
+        "mc.po_track_cn as category_po_track_cn",
+        "mc.po_door_cn as category_po_door_cn",
+        "mc.drill_holes as category_drill_holes",
+        "mc.allows_support_frame as category_allows_support_frame",
+        "mc.allows_track_choice as category_allows_track_choice",
+        "mc.allows_door_choice as category_allows_door_choice",
+        "mc.allows_invert as category_allows_invert",
+        "mcol.id as colour_config_id",
         "mcol.name as colour_name",
+        "mcol.label_cn as colour_label_cn",
       ])
       .where("rooms.order_id", "=", orderId)
       .orderBy("rooms.position", "asc")
       .orderBy("mesh_panels.position", "asc")
       .execute();
+
+    const meshPoEnabled = order.mesh_po_enabled === true;
+    const poRooms: PoRoom[] = meshPoEnabled
+      ? await executor
+          .selectFrom("rooms")
+          .select(["id", "type", "position", "label"])
+          .where("order_id", "=", orderId)
+          .orderBy("position", "asc")
+          .execute()
+      : [];
+    const roomLabelRows = meshPoEnabled
+      ? await executor
+          .selectFrom("room_type_labels")
+          .select(["room_type", "name_cn", "code"])
+          .execute()
+      : [];
+    const drillSettings = meshPoEnabled
+      ? await executor
+          .selectFrom("procurement_settings")
+          .select("mesh_drill_edge_mm")
+          .where("singleton", "=", true)
+          .executeTakeFirst()
+      : undefined;
+    const roomLabels = new Map<string, PoRoomLabel>(
+      roomLabelRows.map((row) => [
+        row.room_type,
+        { nameCn: row.name_cn, code: row.code },
+      ]),
+    );
+    const meshPoContext: ManufactureMeshPoContext = {
+      rooms: poRooms,
+      roomLabels,
+      drillEdgeMm: drillSettings?.mesh_drill_edge_mm ?? null,
+    };
 
     return panels.map((p) => ({
       lineId: p.id,
@@ -165,9 +252,69 @@ export async function loadManufactureLines(
       openingType: meshOpeningTypeOf(p.opening_type),
       isLShape: p.is_l_shape,
       drawRulesExempt: p.draw_rules_exempt,
-      meshPoEnabled: order.mesh_po_enabled === true,
+      meshPoEnabled,
       hasInsetHorizontal: p.has_inset_horizontal,
       hasInsetVertical: p.has_inset_vertical,
+      meshPo: meshPoEnabled
+        ? {
+            panel: {
+              id: p.id,
+              displayLabel: `${p.room_label} ${meshPanelLabel(p.position, p.label)}`,
+              roomId: p.room_id,
+              position: p.position,
+              draw: p.draw as MeshPoReadinessPanel["draw"],
+              categoryId: p.category_id,
+              colourId: p.colour_id,
+              category: p.category_config_id == null
+                ? null
+                : {
+                    id: p.category_config_id,
+                    name: p.category_name ?? "",
+                    vendorId: p.category_vendor_id ?? null,
+                    poProductLabel: p.category_po_product_label ?? null,
+                    poModelCode: p.category_po_model_code ?? null,
+                    poMeshTypeCn: p.category_po_mesh_type_cn ?? null,
+                    poBlindsCn: p.category_po_blinds_cn ?? null,
+                    requiresBlindChoice: p.category_po_requires_blind_choice === true,
+                    poTrackCn: p.category_po_track_cn ?? null,
+                    poDoorCn: p.category_po_door_cn ?? null,
+                    drill: p.category_drill_holes === true,
+                    supportFrameInput: p.category_allows_support_frame === true,
+                    trackInput: p.category_allows_track_choice === true,
+                    doorInput: p.category_allows_door_choice === true,
+                  },
+              colour: p.colour_config_id == null
+                ? null
+                : {
+                    id: p.colour_config_id,
+                    name: p.colour_name ?? "",
+                    labelCn: p.colour_label_cn ?? null,
+                  },
+              mfgWidthCm: null,
+              mfgHeightCm: null,
+              widthCm: p.width_cm,
+              heightCm: p.height_cm,
+              splitLeftCm: p.split_left_cm,
+              splitRightCm: p.split_right_cm,
+              hasInsetHorizontal: p.has_inset_horizontal,
+              hasInsetVertical: p.has_inset_vertical,
+              topTrackInstall: p.top_track_install as MeshPoReadinessPanel["topTrackInstall"],
+              bottomTrackInstall: p.bottom_track_install as MeshPoReadinessPanel["bottomTrackInstall"],
+              hasSupportFrame: p.has_support_frame,
+              topFrameInstall: p.frame_top_install as MeshPoReadinessPanel["topFrameInstall"],
+              bottomFrameInstall: p.frame_bottom_install as MeshPoReadinessPanel["bottomFrameInstall"],
+              sideFrameInstall: p.frame_side_install as MeshPoReadinessPanel["sideFrameInstall"],
+              blindCode: p.blind_code ?? null,
+              trackWidth: p.track_width as MeshPoReadinessPanel["trackWidth"],
+              doorBase: p.door_base as MeshPoReadinessPanel["doorBase"],
+            },
+            context: meshPoContext,
+            topTrackConcrete: p.top_track_concrete,
+            bottomTrackConcrete: p.bottom_track_concrete,
+            isInverted: p.is_inverted,
+            allowsInvert: p.category_allows_invert === true,
+          }
+        : undefined,
       draw: null,
       sFold: false,
       curtainHeightPreference: null,

@@ -25,10 +25,37 @@ import {
 } from "@/lib/manufacture/sfold-beads";
 import type { DrawDirection } from "@/lib/db/schema";
 import {
+  meshBlindChoiceByCode,
+  meshBlindChoicePoText,
+} from "@/lib/orders/mesh-blind-choices";
+import {
   checkMeshPanelRules,
   type MeshDrawRulesByCategory,
 } from "@/lib/orders/mesh-draw-rules";
+import { meshCmToMm } from "@/lib/po/mesh-drill";
 import type { MeshDraw, MeshOpeningType } from "@/lib/validation/mesh";
+
+export type ReconMeshPo = {
+  drill: boolean;
+  drillEdgeMm: number | null;
+  supportFrameInput: boolean;
+  trackInput: boolean;
+  doorInput: boolean;
+  requiresBlindChoice: boolean;
+  allowsInvert: boolean;
+  topTrackInstall: "front" | "upward" | null;
+  bottomTrackInstall: "front" | "downward" | null;
+  topTrackConcrete: boolean | null;
+  bottomTrackConcrete: boolean | null;
+  hasSupportFrame: boolean | null;
+  topFrameInstall: "front" | "upward" | null;
+  bottomFrameInstall: "front" | "downward" | null;
+  sideFrameInstall: "front" | "outward" | null;
+  trackWidth: "narrow" | "wide" | null;
+  doorBase: "single" | "double" | null;
+  blindCode: string | null;
+  isInverted: boolean | null;
+};
 
 /** A line item with its computed manufacturing candidate, from the server. */
 export type ReconLine = {
@@ -65,6 +92,7 @@ export type ReconLine = {
   hasInsetVertical?: boolean;
   /** The admin-configured manufacturing inset deduction, for the caption only. */
   insetDeductionCm?: number | null;
+  meshPo?: ReconMeshPo;
   /** Whether this curtain takes S-fold runners — false on blinds and panels. */
   sFold: boolean;
   /** The window's draw direction; decides one bead count or a left/right pair. */
@@ -386,6 +414,33 @@ export function evaluateRow(
       if (issue.level === "block") errors.push(issue.message);
       else warnings.push(issue.message);
     }
+
+    const meshPo = line.meshPoEnabled === true ? line.meshPo : undefined;
+    const drillEdgeMm = meshPo?.drillEdgeMm;
+    const validDrillEdge =
+      typeof drillEdgeMm === "number" &&
+      Number.isInteger(drillEdgeMm) &&
+      drillEdgeMm > 0;
+    if (meshPo?.drill === true && validDrillEdge) {
+      if (
+        widthCm != null &&
+        meshCmToMm(widthCm) <= drillEdgeMm * 2
+      ) {
+        errors.push(
+          "manufacturing width is too short for drilling at the configured edge distance; the measurement needs checking.",
+        );
+      }
+      if (
+        meshPo.supportFrameInput &&
+        meshPo.hasSupportFrame === true &&
+        heightCm != null &&
+        meshCmToMm(heightCm) <= drillEdgeMm * 2
+      ) {
+        errors.push(
+          "manufacturing height is too short for drilling the side frames at the configured edge distance; the measurement needs checking.",
+        );
+      }
+    }
   }
 
   if (expectsSplit && (splitLeftCm == null || splitRightCm == null)) {
@@ -619,6 +674,97 @@ function AxisRow({
   );
 }
 
+export type MeshPoInputItem = {
+  label: string;
+  value: string;
+  note?: string;
+};
+
+function installLabel(value: string | null): string {
+  if (value == null) return "Not set";
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+function yesNo(value: boolean | null): string {
+  if (value == null) return "Not set";
+  return value ? "Yes" : "No";
+}
+
+export function meshPoInputItems(line: ReconLine): MeshPoInputItem[] {
+  const po = line.meshPoEnabled === true ? line.meshPo : undefined;
+  if (line.kind !== "mesh_panel" || po == null) return [];
+
+  const items: MeshPoInputItem[] = [
+    { label: "Draw", value: line.meshDraw ?? "Not set" },
+  ];
+  if (
+    line.meshDraw === "Double" &&
+    line.meshSplitLeftCm != null &&
+    line.meshSplitRightCm != null
+  ) {
+    items.push({
+      label: "Measured split",
+      value: `Left ${line.meshSplitLeftCm} cm / Right ${line.meshSplitRightCm} cm`,
+    });
+  }
+  if (po.drill) {
+    items.push(
+      { label: "Top track installation", value: installLabel(po.topTrackInstall) },
+      { label: "Bottom track installation", value: installLabel(po.bottomTrackInstall) },
+    );
+    if (po.topTrackConcrete != null) {
+      items.push({ label: "Top track concrete", value: yesNo(po.topTrackConcrete) });
+    }
+    if (po.bottomTrackConcrete != null) {
+      items.push({ label: "Bottom track concrete", value: yesNo(po.bottomTrackConcrete) });
+    }
+  }
+
+  if (po.supportFrameInput) {
+    items.push({ label: "Support frame", value: yesNo(po.hasSupportFrame) });
+    if (po.hasSupportFrame === true) {
+      items.push(
+        { label: "Top frame installation", value: installLabel(po.topFrameInstall) },
+        { label: "Bottom frame installation", value: installLabel(po.bottomFrameInstall) },
+        { label: "Side frame installation", value: installLabel(po.sideFrameInstall) },
+      );
+    }
+  }
+
+  if (po.trackInput) {
+    items.push({
+      label: "Track width",
+      value: po.trackWidth == null
+        ? "Not set"
+        : po.trackWidth === "narrow"
+          ? "窄边 thin"
+          : "宽边 thick",
+    });
+  }
+  if (po.doorInput) {
+    items.push({
+      label: "Door base",
+      value: po.doorBase == null
+        ? "Not set"
+        : po.doorBase === "single"
+          ? "单面 single-sided"
+          : "双面 double-sided",
+    });
+  }
+  if (po.requiresBlindChoice) {
+    const choice = meshBlindChoiceByCode(po.blindCode);
+    items.push({
+      label: "Blind",
+      value: choice == null ? po.blindCode ?? "Not set" : meshBlindChoicePoText(choice),
+      note: choice?.blackout === true ? "Blackout — CRM only" : undefined,
+    });
+  }
+  if (po.allowsInvert && po.isInverted != null) {
+    items.push({ label: "Inverted", value: yesNo(po.isInverted) });
+  }
+  return items;
+}
+
 export function ReconciliationRow({
   line,
   roomLabel,
@@ -651,6 +797,7 @@ export function ReconciliationRow({
     : null;
   const splitValid = splitTotal != null && state.widthCm != null && Math.abs(splitTotal - state.widthCm) < 0.000001;
   const decimalDeltas = allowsDecimalDeltas(line);
+  const meshPoItems = meshPoInputItems(line);
 
   return (
     <div className={`border-t border-slate-100 px-4 py-3 ${tone}`}>
@@ -804,6 +951,30 @@ export function ReconciliationRow({
           />
         )}
       </div>
+
+      {meshPoItems.length > 0 && (
+        <div className="mt-3 rounded-md bg-slate-50 px-3 py-3 ring-1 ring-inset ring-slate-200">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <div className="text-xs font-semibold text-slate-700">PO inputs</div>
+            <div className="text-[11px] text-slate-500">Read only — ask the consultant or an admin to correct them</div>
+          </div>
+          <div className="mt-2 grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+            {meshPoItems.map((item) => (
+              <div key={item.label}>
+                <div className="text-[11px] font-medium text-slate-500">{item.label}</div>
+                <div className="mt-0.5 text-sm font-medium text-slate-700">
+                  {item.value}
+                </div>
+                {item.note && (
+                  <div className="mt-0.5 text-[11px] font-medium text-amber-700">
+                    {item.note}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {line.sFold && (
         <fieldset className="mt-3 rounded-md bg-slate-50 px-3 py-3 ring-1 ring-inset ring-slate-200">

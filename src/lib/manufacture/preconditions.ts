@@ -17,6 +17,10 @@ import {
   type MeshDrawRulesByCategory,
 } from "@/lib/orders/mesh-draw-rules";
 import { meshPanelLabel, windowLabel } from "@/lib/orders/window-label";
+import {
+  meshPoReadiness,
+  type MeshPoReadinessProblem,
+} from "@/lib/po/mesh-readiness";
 import { STATUS_LABELS } from "@/lib/status-flow";
 
 import { mfgConstrainingLeaf } from "./double-draw-split";
@@ -68,6 +72,142 @@ function locate(line: ManufactureLine): string {
     : `${line.roomLabel} ${meshPanelLabel(line.position, line.windowName)}`;
 }
 
+export type ManufactureMeshPoProblemCode =
+  | MeshPoReadinessProblem["code"]
+  | "missing-readiness-context"
+  | "invalid-drill-edge";
+
+export type ManufactureMeshPoProblem = Omit<MeshPoReadinessProblem, "code"> & {
+  code: ManufactureMeshPoProblemCode;
+};
+
+function manufactureMeshPoProblem(
+  line: ManufactureLine,
+  code: "missing-readiness-context" | "invalid-drill-edge",
+  detail: string,
+): ManufactureMeshPoProblem {
+  return {
+    group: "B",
+    code,
+    panelId: line.lineId,
+    panelLabel: locate(line),
+    message: `${locate(line)}: ${detail}`,
+  };
+}
+
+export function meshPoReadinessForLine(
+  line: ManufactureLine,
+  effectiveWidthCm: number | null,
+  effectiveHeightCm: number | null,
+): ManufactureMeshPoProblem[] {
+  if (line.kind !== "mesh_panel" || line.meshPoEnabled !== true) {
+    return [];
+  }
+  if (line.meshPo == null) {
+    return [manufactureMeshPoProblem(
+      line,
+      "missing-readiness-context",
+      "mesh PO readiness inputs are missing, so confirmation cannot be checked.",
+    )];
+  }
+
+  const panel = {
+    ...line.meshPo.panel,
+    id: line.lineId,
+    displayLabel: locate(line),
+    position: line.position,
+    mfgWidthCm: effectiveWidthCm,
+    mfgHeightCm: effectiveHeightCm,
+  };
+  const edgeMm = line.meshPo.context.drillEdgeMm;
+  const validEdge =
+    typeof edgeMm === "number" &&
+    Number.isInteger(edgeMm) &&
+    edgeMm > 0;
+  const drilled = panel.category?.drill === true;
+  const problems: ManufactureMeshPoProblem[] = meshPoReadiness(
+    panel,
+    {
+      ...line.meshPo.context,
+      drillEdgeMm: edgeMm ?? 0,
+    },
+  ).filter((problem) =>
+    validEdge || !drilled ||
+    (problem.code !== "drill-width-too-short" &&
+      problem.code !== "drill-height-too-short")
+  );
+
+  if (drilled && !validEdge) {
+    problems.push(manufactureMeshPoProblem(
+      line,
+      "invalid-drill-edge",
+      "mesh drill edge distance is missing or invalid; set a positive whole number of millimetres before confirming.",
+    ));
+  }
+  return problems;
+}
+
+export type MeshPoBlockerPresentation = {
+  message: string;
+  guidance: string | null;
+  href?: string;
+  hrefLabel?: string;
+};
+
+export function meshPoBlockerPresentation(
+  problem: ManufactureMeshPoProblem,
+  options: {
+    orderId: string;
+    isAdmin: boolean;
+    consultantName?: string | null;
+  },
+): MeshPoBlockerPresentation {
+  if (problem.group === "A") {
+    if (options.isAdmin) {
+      return {
+        message: problem.message,
+        guidance: null,
+        href: `/orders/${options.orderId}/edit`,
+        hrefLabel: "Fix on the order",
+      };
+    }
+    const consultant = options.consultantName?.trim() || "the consultant";
+    return {
+      message: problem.message,
+      guidance: `Ask ${consultant} or an admin to fix it on the order.`,
+    };
+  }
+
+  if (problem.code === "missing-readiness-context") {
+    return {
+      message: problem.message,
+      guidance: options.isAdmin
+        ? "Reload the page; if it persists, inspect the order's mesh PO data."
+        : "Ask an admin to inspect the order's mesh PO data.",
+    };
+  }
+
+  const href = problem.code === "category-missing-po-config"
+    ? "/admin/product/mesh"
+    : "/admin/procurement";
+  if (options.isAdmin) {
+    return {
+      message: problem.message,
+      guidance: null,
+      href,
+      hrefLabel: problem.code === "category-missing-po-config"
+        ? "Fix mesh PO configuration"
+        : problem.code === "invalid-drill-edge"
+          ? "Fix drill settings"
+          : "Fix procurement labels",
+    };
+  }
+  return {
+    message: problem.message,
+    guidance: "Ask an admin to fix the mesh purchase-order configuration.",
+  };
+}
+
 export function checkConfirmPreconditions(
   lines: ManufactureLine[],
   book: AllowanceBook,
@@ -99,6 +239,9 @@ export function checkConfirmPreconditions(
       reasons.push(
         `${LINE_LABELS[line.line]} allowance is not configured. Set it under Product → Allowances before confirming.`,
       );
+      for (const readiness of meshPoReadinessForLine(line, null, null)) {
+        reasons.push(readiness.message);
+      }
       continue;
     }
 
@@ -148,6 +291,10 @@ export function checkConfirmPreconditions(
       reasons.push(
         `${locate(line)} has an inset affecting the ${axes.length === 2 ? "width and height" : axes[0]}, but the mesh inset deduction is not configured. Set it under Product → Allowances before confirming.`,
       );
+      for (const readiness of meshPoReadinessForLine(line, null, null)) {
+        reasons.push(readiness.message);
+      }
+      continue;
     }
     const applied = applyAllowance(
       { widthCm: line.widthCm, heightCm: line.heightCm },
@@ -157,6 +304,9 @@ export function checkConfirmPreconditions(
       reasons.push(
         `${locate(line)} has no measured width and height to work from.`,
       );
+      for (const readiness of meshPoReadinessForLine(line, null, null)) {
+        reasons.push(readiness.message);
+      }
       continue;
     }
 
@@ -164,6 +314,14 @@ export function checkConfirmPreconditions(
     // has to be buildable — but only for the dimension it actually covers.
     const effectiveWidth = override?.overrideWidthCm ?? applied.mfgWidthCm;
     const effectiveHeight = override?.overrideHeightCm ?? applied.mfgHeightCm;
+
+    for (const readiness of meshPoReadinessForLine(
+      line,
+      effectiveWidth,
+      effectiveHeight,
+    )) {
+      reasons.push(readiness.message);
+    }
 
     if (effectiveWidth <= 0 || effectiveHeight <= 0) {
       reasons.push(

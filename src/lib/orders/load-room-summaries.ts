@@ -135,6 +135,8 @@ export async function loadRoomSummaries(order: {
       ? []
       : await db
           .selectFrom("mesh_panels")
+          .innerJoin("rooms", "rooms.id", "mesh_panels.room_id")
+          .innerJoin("orders", "orders.id", "rooms.order_id")
           .leftJoin(
             "mesh_categories as mc",
             "mc.id",
@@ -160,6 +162,25 @@ export async function loadRoomSummaries(order: {
             "mesh_panels.is_l_shape as is_l_shape",
             "mesh_panels.draw_rules_exempt as draw_rules_exempt",
             "mesh_panels.notes as notes",
+            "mesh_panels.top_track_install as top_track_install",
+            "mesh_panels.bottom_track_install as bottom_track_install",
+            "mesh_panels.top_track_concrete as top_track_concrete",
+            "mesh_panels.bottom_track_concrete as bottom_track_concrete",
+            "mesh_panels.has_support_frame as has_support_frame",
+            "mesh_panels.frame_top_install as frame_top_install",
+            "mesh_panels.frame_bottom_install as frame_bottom_install",
+            "mesh_panels.frame_side_install as frame_side_install",
+            "mesh_panels.track_width as track_width",
+            "mesh_panels.door_base as door_base",
+            "mesh_panels.is_inverted as is_inverted",
+            "mesh_panels.blind_code as blind_code",
+            "orders.mesh_po_enabled as mesh_po_enabled",
+            "mc.drill_holes as category_drill_holes",
+            "mc.allows_support_frame as category_allows_support_frame",
+            "mc.allows_track_choice as category_allows_track_choice",
+            "mc.allows_door_choice as category_allows_door_choice",
+            "mc.allows_invert as category_allows_invert",
+            "mc.po_requires_blind_choice as category_po_requires_blind_choice",
             "mc.name as category_name",
             "mcol.name as colour_name",
           ])

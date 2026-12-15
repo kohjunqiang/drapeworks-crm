@@ -1,5 +1,9 @@
 import { Fragment, type ReactNode } from "react";
 
+import {
+  meshBlindChoiceByCode,
+  meshBlindChoicePoText,
+} from "@/lib/orders/mesh-blind-choices";
 import { meshMountSurface } from "@/lib/orders/mesh-panel-values";
 import type { RoomType } from "@/lib/db/schema";
 
@@ -42,6 +46,25 @@ export type MeshPanelSummary = {
   split_left_cm: number | null;
   split_right_cm: number | null;
   notes: string | null;
+  mesh_po_enabled?: boolean;
+  category_drill_holes?: boolean | null;
+  category_allows_support_frame?: boolean | null;
+  category_allows_track_choice?: boolean | null;
+  category_allows_door_choice?: boolean | null;
+  category_allows_invert?: boolean | null;
+  category_po_requires_blind_choice?: boolean | null;
+  top_track_install?: string | null;
+  bottom_track_install?: string | null;
+  top_track_concrete?: boolean | null;
+  bottom_track_concrete?: boolean | null;
+  has_support_frame?: boolean | null;
+  frame_top_install?: string | null;
+  frame_bottom_install?: string | null;
+  frame_side_install?: string | null;
+  track_width?: string | null;
+  door_base?: string | null;
+  is_inverted?: boolean | null;
+  blind_code?: string | null;
 };
 
 type Props = {
@@ -52,7 +75,7 @@ type Props = {
   /** Ops room-level installation note saved on the booking. */
   roomNote?: string | null;
   orderControls?: ReactNode;
-  /** Internal pages show priced-range/grandfather notices; installer output does not. */
+  /** Internal pages show priced-range/grandfather notices and CRM-only PO inputs; installer output does not. */
   showRuleNotices?: boolean;
   /**
    * Order page only: an editable room-photo section (OrderRoomPhotos), shown
@@ -99,6 +122,146 @@ function insetLabel(p: MeshPanelSummary): string | null {
 function split(p: MeshPanelSummary): string {
   if (p.split_left_cm == null && p.split_right_cm == null) return "—";
   return `${cm(p.split_left_cm)} + ${cm(p.split_right_cm)}`;
+}
+
+const MISSING_PO_INPUT = "Not set — needed before manufacture";
+
+type PoInputItem = {
+  label: string;
+  value: string | null;
+  missing?: boolean;
+  blackout?: boolean;
+};
+
+function installLabel(value: string | null): string | null {
+  if (value == null) return null;
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+function yesNo(value: boolean | null): string | null {
+  if (value == null) return null;
+  return value ? "Yes" : "No";
+}
+
+function optionalYesNo(value: boolean | null): string {
+  return yesNo(value) ?? "—";
+}
+
+function trackWidthLabel(value: string | null): string | null {
+  if (value == null) return null;
+  if (value === "narrow") return "窄边 thin";
+  if (value === "wide") return "宽边 thick";
+  return value;
+}
+
+function doorBaseLabel(value: string | null): string | null {
+  if (value == null) return null;
+  if (value === "single") return "单面 single-sided";
+  if (value === "double") return "双面 double-sided";
+  return value;
+}
+
+function meshPoInputItems(p: MeshPanelSummary): PoInputItem[] {
+  const items: PoInputItem[] = [];
+
+  if (p.category_drill_holes === true) {
+    items.push(
+      {
+        label: "Top track installation",
+        value: installLabel(p.top_track_install ?? null),
+        missing: p.top_track_install == null,
+      },
+      {
+        label: "Bottom track installation",
+        value: installLabel(p.bottom_track_install ?? null),
+        missing: p.bottom_track_install == null,
+      },
+      {
+        label: "Top track concrete",
+        value: optionalYesNo(p.top_track_concrete ?? null),
+      },
+      {
+        label: "Bottom track concrete",
+        value: optionalYesNo(p.bottom_track_concrete ?? null),
+      },
+    );
+  }
+
+  if (p.category_allows_support_frame === true) {
+    items.push({
+      label: "Support frame",
+      value: yesNo(p.has_support_frame ?? null),
+      missing: p.has_support_frame == null,
+    });
+    if (p.has_support_frame === true) {
+      items.push(
+        {
+          label: "Top frame installation",
+          value: installLabel(p.frame_top_install ?? null),
+          missing: p.frame_top_install == null,
+        },
+        {
+          label: "Bottom frame installation",
+          value: installLabel(p.frame_bottom_install ?? null),
+          missing: p.frame_bottom_install == null,
+        },
+        {
+          label: "Side frame installation",
+          value: installLabel(p.frame_side_install ?? null),
+          missing: p.frame_side_install == null,
+        },
+      );
+    }
+  }
+
+  if (p.category_allows_track_choice === true) {
+    items.push({
+      label: "Track width",
+      value: trackWidthLabel(p.track_width ?? null),
+      missing: p.track_width == null,
+    });
+  }
+
+  if (p.category_allows_door_choice === true) {
+    items.push({
+      label: "Door base",
+      value: doorBaseLabel(p.door_base ?? null),
+      missing: p.door_base == null,
+    });
+  }
+
+  if (p.category_po_requires_blind_choice === true) {
+    const choice = meshBlindChoiceByCode(p.blind_code);
+    items.push({
+      label: "Blind",
+      value: choice == null ? (p.blind_code ?? null) : meshBlindChoicePoText(choice),
+      missing: p.blind_code == null,
+      blackout: choice?.blackout === true,
+    });
+  }
+
+  if (p.category_allows_invert === true) {
+    items.push({
+      label: "Inverted",
+      value: optionalYesNo(p.is_inverted ?? null),
+    });
+  }
+
+  return items;
+}
+
+function MissingPoInputWarning({ block = false }: { block?: boolean }) {
+  return (
+    <span
+      className={
+        block
+          ? "mt-1 block text-[11px] font-medium text-amber-700"
+          : "font-medium text-amber-700"
+      }
+    >
+      {MISSING_PO_INPUT}
+    </span>
+  );
 }
 
 export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, orderControls, showRuleNotices = true, photoManager }: Props) {
@@ -151,7 +314,13 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {panels.map((p, i) => (
+            {panels.map((p, i) => {
+              const showPoDetails =
+                showRuleNotices && p.mesh_po_enabled === true;
+              const poInputItems = showPoDetails ? meshPoInputItems(p) : [];
+              const unsupportedPoDraw =
+                p.draw === "Single Top" || p.draw === "Single Bottom";
+              return (
               <Fragment key={p.id}>
               <tr>
                 <td className="px-4 py-2 text-slate-500">
@@ -178,9 +347,15 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                       )}
                     </span>
                   )}
+                  {showPoDetails && p.category_name == null && (
+                    <MissingPoInputWarning block />
+                  )}
                 </td>
                 <td className="px-4 py-2 text-slate-600">
                   {p.colour_name ?? "—"}
+                  {showPoDetails && p.colour_name == null && (
+                    <MissingPoInputWarning block />
+                  )}
                 </td>
                 <td className="px-4 py-2 text-slate-600">
                   <span className="inline-flex items-center gap-1.5">
@@ -223,7 +398,17 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                     </span>
                   )}
                 </td>
-                <td className="px-4 py-2 text-slate-600">{p.draw ?? "—"}</td>
+                <td className="px-4 py-2 text-slate-600">
+                  {p.draw ?? "—"}
+                  {showPoDetails && p.draw == null && (
+                    <MissingPoInputWarning block />
+                  )}
+                  {showPoDetails && unsupportedPoDraw && (
+                    <span className="mt-1 block text-[11px] font-medium text-amber-700">
+                      {p.draw} is not supported for a mesh PO
+                    </span>
+                  )}
+                </td>
                 <td className="px-4 py-2 font-medium text-slate-900">
                   {p.system_vendor_decides ? (
                     <span className="inline-block rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
@@ -244,6 +429,34 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                 <td className="px-4 py-2 text-slate-600">{split(p)}</td>
                 <td className="px-4 py-2 text-slate-500">{p.notes ?? "—"}</td>
               </tr>
+              {showPoDetails && poInputItems.length > 0 && (
+                <tr className="bg-slate-50/80">
+                  <td colSpan={hasInstallation ? 12 : 11} className="px-4 py-2">
+                    <div className="mb-1 text-xs font-medium text-slate-600">
+                      PO installation inputs
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                      {poInputItems.map((item) => (
+                        <span key={item.label} className="inline-flex items-baseline gap-1">
+                          <span className="text-slate-500">{item.label}:</span>
+                          {item.missing === true ? (
+                            <MissingPoInputWarning />
+                          ) : (
+                            <span className="font-medium text-slate-700">
+                              {item.value ?? "—"}
+                            </span>
+                          )}
+                          {item.blackout === true && (
+                            <span className="rounded bg-slate-200 px-1 py-0.5 text-[10px] font-medium text-slate-700">
+                              Blackout
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              )}
               {showRuleNotices && (p.rule_notices?.length ?? 0) > 0 && (
                 <tr className="bg-amber-50/70">
                   <td colSpan={hasInstallation ? 12 : 11} className="px-4 py-2">
@@ -256,7 +469,8 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                 </tr>
               )}
               </Fragment>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>

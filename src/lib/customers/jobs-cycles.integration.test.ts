@@ -82,7 +82,9 @@ async function customer(name: string, values: { mobile?: string | null; telegram
   return id;
 }
 
-async function lead(customerId: string, label: string, values: {
+// Phase 18D: the customer is the lead's identity, so a fixture lead names only
+// its customer; it carries no name, mobile or Telegram chat of its own.
+async function lead(customerId: string, values: {
   stage?: string;
   closure?: string | null;
   cycle?: number;
@@ -94,8 +96,8 @@ async function lead(customerId: string, label: string, values: {
   const id = randomUUID();
   const stage = values.stage ?? "Qualify Lead";
   await sql`
-    insert into public.leads(id,lead_ref,contact_channel,name,mobile,lead_status,funnel_stage,closure_reason,customer_id,owner_id,assigned_consultant_id,first_initiated_at,is_archived)
-    values (${id}::uuid,${`JCT-${RUN}-${seq++}`},'Other',${`Fixture ${label} ${RUN}`},null,'Active',${stage},${values.closure ?? null},${customerId}::uuid,${values.owner ?? consultant}::uuid,${values.owner ?? consultant}::uuid,now() - interval '30 days',${values.archived ?? false})
+    insert into public.leads(id,lead_ref,contact_channel,lead_status,funnel_stage,closure_reason,customer_id,owner_id,assigned_consultant_id,first_initiated_at,is_archived)
+    values (${id}::uuid,${`JCT-${RUN}-${seq++}`},'Other','Active',${stage},${values.closure ?? null},${customerId}::uuid,${values.owner ?? consultant}::uuid,${values.owner ?? consultant}::uuid,now() - interval '30 days',${values.archived ?? false})
   `.execute(db);
   if ((values.cycle ?? 1) !== 1) {
     await sql`update public.leads set cycle=${values.cycle} where id=${id}::uuid`.execute(db);
@@ -232,7 +234,8 @@ function preEnforceWindow() {
 }
 
 function repair(args: string[], reportDir: string): string {
-  return execFileSync("npx", ["tsx", "scripts/phase18-repair.ts", ...args, "--db-url", url!, "--report-dir", reportDir], {
+  const dbUrl = args.includes("--db-url") ? [] : ["--db-url", url!];
+  return execFileSync("npx", ["tsx", "scripts/phase18-repair.ts", ...args, ...dbUrl, "--report-dir", reportDir], {
     cwd: repoRoot,
     encoding: "utf8",
     env: { ...process.env, DATABASE_URL: "" },
@@ -287,7 +290,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
   describe("cycle stamping", () => {
     it("stamps all five child tables and orders, and never overwrites an explicit cycle", async () => {
       const c = await customer("Stamping");
-      const l = await lead(c, "Stamping", { cycle: 2 });
+      const l = await lead(c, { cycle: 2 });
 
       const stageEvent = await sql<{ cycle: number | null; kind: string }>`
         insert into public.lead_stage_events(lead_id,from_stage,to_stage,changed_at,source)
@@ -341,7 +344,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("links a locked order under the lead-link actor without tripping the lock trigger", async () => {
       const c = await customer("Locked Link");
-      const l = await lead(c, "Locked Link");
+      const l = await lead(c);
       const locked = await order(c, null, { status: "po_ready" });
       await db.transaction().execute(async (trx) => {
         await sql`select set_config('app.lead_link_actor', ${consultant}, true)`.execute(trx);
@@ -355,10 +358,10 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("restamps a normal lead move and accepts a same-cycle-number move", async () => {
       const c = await customer("Move Stamping");
-      const first = await lead(c, "Move First");
+      const first = await lead(c);
       // One live lead per customer: the move targets are archived leads.
-      const second = await lead(c, "Move Second", { cycle: 2, archived: true });
-      const alsoSecondCycle = await lead(c, "Move Same Number", { cycle: 2, archived: true });
+      const second = await lead(c, { cycle: 2, archived: true });
+      const alsoSecondCycle = await lead(c, { cycle: 2, archived: true });
       const job = await order(c, first);
       await sql`update public.orders set lead_id=${second}::uuid where id=${job.id}::uuid`.execute(db);
       let row = await sql<{ lead_cycle: number | null }>`select lead_cycle from public.orders where id=${job.id}::uuid`.execute(db);
@@ -374,7 +377,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("covers the sent-quote, manual Collect Deposit, deposit, revert, and no-op note bands", async () => {
       const c = await customer("Band Flow");
-      const l = await lead(c, "Band Flow");
+      const l = await lead(c);
       const job = await order(c, l);
 
       let state = await leadState(l);
@@ -414,7 +417,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("gives an order-stage job priority over a declined companion quote in the same cycle", async () => {
       const c = await customer("Mixed Jobs");
-      const l = await lead(c, "Mixed Jobs");
+      const l = await lead(c);
       const curtain = await order(c, l);
       const mesh = await order(c, l);
       await statusEvent(curtain.id, "quotation_sent", "curtain quote");
@@ -427,7 +430,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("derives Lost only when every current-cycle quote job is declined, using the latest decline reason", async () => {
       const c = await customer("All Declined");
-      const l = await lead(c, "All Declined");
+      const l = await lead(c);
       const first = await order(c, l);
       const second = await order(c, l);
       await statusEvent(first.id, "quotation_sent", "first quote");
@@ -448,7 +451,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("ignores jobs outside the current cycle and is_draft jobs", async () => {
       const c = await customer("Cycle Scope");
-      const l = await lead(c, "Cycle Scope", { cycle: 2 });
+      const l = await lead(c, { cycle: 2 });
       const before = await leadState(l);
       const past = await order(c, l, { leadCycle: 1 });
       expect((await leadState(l)).funnel_stage).toBe(before.funnel_stage);
@@ -464,7 +467,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("E-S1: a draft insert leaves a lead moved on from an all-declined enquiry alone", async () => {
       const c = await customer("Draft Scope");
-      const l = await lead(c, "Draft Scope");
+      const l = await lead(c);
       const job = await order(c, l);
       await statusEvent(job.id, "quotation_sent", "draft-scope quote");
       await declineOrder(job.id, "quotation_sent", "Price / Budget");
@@ -480,7 +483,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("E-S1: a status change on an earlier enquiry's job leaves a manually moved lead alone", async () => {
       const c = await customer("Other Cycle Status");
-      const l = await lead(c, "Other Cycle Status");
+      const l = await lead(c);
       const earlier = await order(c, l);
       await statusEvent(earlier.id, "quotation_sent", "earlier enquiry quote");
       await statusEvent(earlier.id, "deposit_received", "earlier enquiry deposit");
@@ -512,7 +515,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
       }
       try {
         const c = await customer("Guarded Quote");
-        const l = await lead(c, "Guarded Quote");
+        const l = await lead(c);
         const job = await order(c, l);
         expect((await leadState(l)).funnel_stage).toBe("Send Quotation");
         await statusEvent(job.id, "quotation_sent", "guarded quote sent");
@@ -523,7 +526,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
         })()).rejects.toThrow(new RegExp(`lead_stage_owned_by_job[\\s\\S]*${job.display}`));
 
         const freeCustomer = await customer("Manual Won");
-        const freeLead = await lead(freeCustomer, "Manual Won");
+        const freeLead = await lead(freeCustomer);
         await sql`update public.leads set funnel_stage='Won' where id=${freeLead}::uuid`.execute(db);
         expect((await leadState(freeLead)).funnel_stage).toBe("Won");
       } finally {
@@ -537,7 +540,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     beforeEach(async () => expect(await deriveEnabled()).toBe(true));
 
     async function wonLoser(c: string, label: string) {
-      const loser = await lead(c, label);
+      const loser = await lead(c);
       const job = await order(c, loser);
       await statusEvent(job.id, "quotation_sent", `${label} quote`);
       await statusEvent(job.id, "deposit_received", `${label} deposit`);
@@ -548,7 +551,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     it("a job-less open survivor keeps its manual stage when a Won loser with an order folds in", async () => {
       const c = await customer("EB1 Won Loser");
       const loser = await wonLoser(c, "EB1 Won Loser");
-      const survivor = await lead(c, "EB1 Survivor A", { stage: "Book Appointment" });
+      const survivor = await lead(c, { stage: "Book Appointment" });
       const before = await stageEventCount(survivor, "stage") + await stageEventCount(loser, "stage");
 
       const merged = await mergeInto(survivor, loser);
@@ -560,12 +563,12 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("a job-less open survivor keeps its manual stage when a Lost loser with a declined quote folds in", async () => {
       const c = await customer("EB1 Lost Loser");
-      const loser = await lead(c, "EB1 Lost Loser");
+      const loser = await lead(c);
       const job = await order(c, loser);
       await statusEvent(job.id, "quotation_sent", "lost loser quote");
       await declineOrder(job.id, "quotation_sent", "Price / Budget");
       expect((await leadState(loser)).funnel_stage).toBe("Lost");
-      const survivor = await lead(c, "EB1 Survivor B", { stage: "Book Appointment" });
+      const survivor = await lead(c, { stage: "Book Appointment" });
 
       await mergeInto(survivor, loser);
       expect(await leadState(survivor)).toMatchObject({ funnel_stage: "Book Appointment", closure_reason: null, cycle: 2 });
@@ -574,7 +577,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     it("a survivor with a live sent quote stays Decision Pending when a loser with an order folds in", async () => {
       const c = await customer("EB1 Live Survivor");
       const loser = await wonLoser(c, "EB1 Order Loser");
-      const survivor = await lead(c, "EB1 Survivor C");
+      const survivor = await lead(c);
       const quote = await order(c, survivor);
       await statusEvent(quote.id, "quotation_sent", "survivor live quote");
       expect((await leadState(survivor)).funnel_stage).toBe("Decision Pending");
@@ -594,11 +597,11 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("an open loser's live quote carries in and the survivor moves into the quote's band with exactly one event", async () => {
       const c = await customer("EB1 Open Loser");
-      const loser = await lead(c, "EB1 Open Loser");
+      const loser = await lead(c);
       const quote = await order(c, loser);
       await statusEvent(quote.id, "quotation_sent", "open loser quote");
       expect((await leadState(loser)).funnel_stage).toBe("Decision Pending");
-      const survivor = await lead(c, "EB1 Survivor D", { stage: "Book Appointment" });
+      const survivor = await lead(c, { stage: "Book Appointment" });
       const mergeStarted = await dbNow();
 
       await mergeInto(survivor, loser);
@@ -622,7 +625,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
       const loser = await wonLoser(c, "EB1 Quiet Loser");
       const extra = await order(c, loser);
       await statusEvent(extra.id, "quotation_sent", "second loser quote");
-      const survivor = await lead(c, "EB1 Survivor E", { stage: "Book Appointment" });
+      const survivor = await lead(c, { stage: "Book Appointment" });
       const mergeStarted = await dbNow();
 
       await mergeInto(survivor, loser);
@@ -637,7 +640,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
   it("UI-B1: the Quotes tab, lead jobs and current quotes share one sent date / valid-until source", async () => {
     const c = await customer("Quote Facts");
-    const l = await lead(c, "Quote Facts");
+    const l = await lead(c);
     const job = await order(c, l, { price: 318000 });
     await statusEvent(job.id, "quotation_sent", "sent before the quotation recorded it");
     // The quotation row exists but never recorded sent_at (local draft revision).
@@ -730,7 +733,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
   it("refresh counts only current-cycle interactions and the matching baseline", async () => {
     const c = await customer("Cycle Refresh");
-    const l = await lead(c, "Cycle Refresh", { cycle: 2 });
+    const l = await lead(c, { cycle: 2 });
     await sql`
       insert into public.lead_import_baselines(lead_id,as_of,unanswered_followups,last_contact_at,last_customer_response_at,last_message_by,cycle)
       values (${l}::uuid,timestamptz '2026-01-01 00:00:00+00',5,timestamptz '2026-01-02 00:00:00+00',timestamptz '2026-01-03 00:00:00+00','Inbound',1)
@@ -763,7 +766,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     expect(row.rows[0]?.by).toBe("Inbound");
   });
 
-  describe("repair steps 3/4/5/7", () => {
+  describe("repair steps 3/4/5 (step 7 retired)", () => {
     preEnforceWindow();
     const reportDir = path.join(os.tmpdir(), `phase18b-repair-test-${RUN}`);
     const fixture: Record<string, string> = {};
@@ -780,8 +783,8 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
       // Step 3: survivor is the open lead; loser is already on cycle two and
       // has rows in both cycles so renumbering is observable after the merge.
       fixture.mergeCustomer = await customer("Merge");
-      fixture.mergeSurvivor = await lead(fixture.mergeCustomer, "Merge Survivor", { stage: "Send Quotation" });
-      fixture.mergeLoser = await lead(fixture.mergeCustomer, "Merge Loser", { stage: "Lost", closure: "Other", cycle: 2 });
+      fixture.mergeSurvivor = await lead(fixture.mergeCustomer, { stage: "Send Quotation" });
+      fixture.mergeLoser = await lead(fixture.mergeCustomer, { stage: "Lost", closure: "Other", cycle: 2 });
       fixture.mergePastJob = (await order(fixture.mergeCustomer, fixture.mergeLoser, { leadCycle: 1 })).id;
       fixture.mergeCurrentJob = (await order(fixture.mergeCustomer, fixture.mergeLoser)).id;
       await sql`
@@ -807,7 +810,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
       // Step 4/existing lead: the leadless January job files into cycle one;
       // the existing lead and its current-cycle rows are renumbered upward.
       fixture.renumberCustomer = await customer("Renumber");
-      fixture.renumberLead = await lead(fixture.renumberCustomer, "Renumber", { stage: "Decision Pending" });
+      fixture.renumberLead = await lead(fixture.renumberCustomer, { stage: "Decision Pending" });
       fixture.renumberOldJob = (await order(fixture.renumberCustomer, null, { createdAt: new Date("2026-01-01T00:00:00Z") })).id;
       fixture.renumberCurrentJob = (await order(fixture.renumberCustomer, fixture.renumberLead, { createdAt: new Date("2026-03-10T00:00:00Z") })).id;
       await sql`
@@ -818,22 +821,17 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
       // Step 5: a closed lead with a live quote, and an out-of-band lead whose
       // newer interaction outcome must survive derivation.
       fixture.closedCustomer = await customer("Closed Live Quote");
-      fixture.closedLead = await lead(fixture.closedCustomer, "Closed Live Quote", { stage: "Lost", closure: "Competitor" });
+      fixture.closedLead = await lead(fixture.closedCustomer, { stage: "Lost", closure: "Competitor" });
       fixture.closedJob = (await order(fixture.closedCustomer, fixture.closedLead)).id;
       await statusEvent(fixture.closedJob, "quotation_sent", "closed-lead fixture quote");
 
       fixture.outcomeCustomer = await customer("Newer Outcome");
-      fixture.outcomeLead = await lead(fixture.outcomeCustomer, "Newer Outcome", { stage: "Qualify Lead", outcome: "Customer Replied" });
+      fixture.outcomeLead = await lead(fixture.outcomeCustomer, { stage: "Qualify Lead", outcome: "Customer Replied" });
       fixture.outcomeJob = (await order(fixture.outcomeCustomer, fixture.outcomeLead)).id;
       await statusEvent(fixture.outcomeJob, "quotation_sent", "outcome fixture quote");
       await sql`
         insert into public.lead_interactions(lead_id,occurred_at,direction,interaction_type,channel)
         values (${fixture.outcomeLead}::uuid,now() + interval '2 hours','Inbound','Customer Message','WhatsApp')
-      `.execute(db);
-      await sql`
-        update public.leads
-           set latest_quote_cents=123400,quotation_sent_at=now() - interval '1 day',quotation_breakdown='Synthetic breakdown',quote_valid_days=10,latest_quote_note='Synthetic note'
-         where id=${fixture.outcomeLead}::uuid
       `.execute(db);
     }, 120_000);
 
@@ -947,7 +945,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     it("E-B1: step 4 re-run with derive enabled leaves a job-less open lead's stage alone", async () => {
       await withDerive(true, async () => {
         const c = await customer("Step4 Rerun");
-        const l = await lead(c, "Step4 Rerun", { stage: "Book Appointment" });
+        const l = await lead(c, { stage: "Book Appointment" });
         const stale = await order(c, null, { createdAt: new Date("2026-01-05T00:00:00Z") });
         await statusEvent(stale.id, "quotation_sent", "stale lead-less quote");
         const events = await stageEventCount(l);
@@ -1022,7 +1020,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("PM-B2: step 5 reactivate keeps a quote newer than the closure live and brings the lead back, due today", async () => {
       const c = await customer("Reactivate");
-      const l = await lead(c, "Reactivate", { stage: "Lost", closure: "Ghosted" });
+      const l = await lead(c, { stage: "Lost", closure: "Ghosted" });
       await sql`
         insert into public.lead_stage_events(lead_id,from_stage,to_stage,changed_at,source,kind)
         values (${l}::uuid,'Decision Pending','Lost',now() - interval '3 days','user','stage')
@@ -1050,34 +1048,34 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
       expect(repair(["--step", "5"], reportDir)).toContain("Dry run: 0 rows");
     }, 180_000);
 
-    it("step 7 copies legacy quote fields once and backfills only null estimated values", async () => {
-      const out = settle("7", reportDir);
-      expect(out).toContain("Committed.");
-      const row = await sql<{
-        latest_quote_cents: number | null;
-        quotation_breakdown: string | null;
-        quote_valid_days: number | null;
-        latest_quote_note: string | null;
-      }>`
-        select latest_quote_cents,quotation_breakdown,quote_valid_days,latest_quote_note
-          from public.lead_legacy_quotes where lead_id=${fixture.outcomeLead}::uuid
-      `.execute(db);
-      expect(row.rows[0]).toEqual({
-        latest_quote_cents: 123400,
-        quotation_breakdown: "Synthetic breakdown",
-        quote_valid_days: 10,
-        latest_quote_note: "Synthetic note",
-      });
-      const estimate = await sql<{ estimated: number | null }>`
-        select estimated_value_cents as estimated from public.leads where id=${fixture.outcomeLead}::uuid
-      `.execute(db);
-      expect(estimate.rows[0]?.estimated).toBe(123400);
-
-      const dryAgain = repair(["--step", "7"], reportDir);
-      expect(dryAgain).toContain("Dry run: up to 0 quote snapshots and 0 estimate backfills");
-      const second = repair(["--step", "7", "--execute", "--yes"], reportDir);
-      expect(second).toContain('"copied": 0');
-      expect(second).toContain('"estimateBackfills": 0');
+    // Phase 18D retired step 7 (lead quote fields → lead_legacy_quotes):
+    // production executed it, and the lead columns it read are dropped. Quote
+    // facts now come from order_quotations and lead_legacy_quotes only.
+    it("step 7 was retired in Phase 18D: every mode exits non-zero before connecting, so nothing is written", async () => {
+      const refusal = (args: string[]) => {
+        try {
+          repair(args, reportDir);
+        } catch (error) {
+          return error as { status?: number; stderr?: string };
+        }
+        throw new Error(`expected ${args.join(" ")} to be refused`);
+      };
+      const legacyQuotes = async () => (await sql<{ count: number }>`
+        select count(*)::int as count from public.lead_legacy_quotes
+      `.execute(db)).rows[0]?.count;
+      const before = await legacyQuotes();
+      for (const mode of [[], ["--rehearse"], ["--execute", "--yes"]]) {
+        const failure = refusal(["--step", "7", ...mode]);
+        expect(failure.status).not.toBe(0);
+        expect(String(failure.stderr)).toContain("Step 7 was retired in Phase 18D");
+      }
+      // Refused before any connection: an unreachable local database gives the
+      // same refusal, never a connection error.
+      const unreachable = refusal(["--step", "7", "--execute", "--yes", "--db-url", "postgresql://127.0.0.1:1/drapeworks_priority_local"]);
+      expect(unreachable.status).not.toBe(0);
+      expect(String(unreachable.stderr)).toContain("Step 7 was retired in Phase 18D");
+      await expect(fs.access(path.join(reportDir, "step-7-report.md"))).rejects.toThrow();
+      expect(await legacyQuotes()).toBe(before);
     }, 180_000);
   });
 
@@ -1115,19 +1113,19 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("joins an existing customer's open lead; Lost / Not Qualified must Reopen first", async () => {
       const open = await customer("Entry Open");
-      const openLead = await lead(open, "Entry Open", { stage: "Decision Pending" });
+      const openLead = await lead(open, { stage: "Decision Pending" });
       expect(await route({ customerId: open })).toBe(openLead);
 
       for (const stage of ["Lost", "Not Qualified"]) {
         const closed = await customer(`Entry ${stage}`);
-        const closedLead = await lead(closed, `Entry ${stage}`, { stage, closure: "Competitor" });
+        const closedLead = await lead(closed, { stage, closure: "Competitor" });
         expect(await refusal(route({ customerId: closed }))).toMatchObject({ kind: "reopen", leadId: closedLead, stage });
       }
     });
 
     it("takes a job on a Won enquiry only through Add when it holds an order; a manually-Won one must Reopen", async () => {
       const c = await customer("Entry Won");
-      const l = await lead(c, "Entry Won");
+      const l = await lead(c);
       const job = await order(c, l);
       await statusEvent(job.id, "quotation_sent", "won fixture quote");
       await statusEvent(job.id, "deposit_received", "won fixture deposit");
@@ -1139,13 +1137,13 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
       expect(await route({ customerId: c, enquiryChoice: "add", confirmSameLine: true })).toBe(l);
 
       const manual = await customer("Entry Manual Won");
-      const manualLead = await lead(manual, "Entry Manual Won", { stage: "Won" });
+      const manualLead = await lead(manual, { stage: "Won" });
       expect(await refusal(route({ customerId: manual, enquiryChoice: "add" }))).toMatchObject({ kind: "reopen", leadId: manualLead, stage: "Won" });
     });
 
     it("asks before a second live same-line quote, never for mesh alongside curtain or for a draft", async () => {
       const c = await customer("Entry Same Line");
-      const l = await lead(c, "Entry Same Line");
+      const l = await lead(c);
       const first = await order(c, l);
       expect(await refusal(route({ customerId: c }))).toMatchObject({ kind: "same-line", productLine: "curtain", displayIds: [first.display] });
       expect(await route({ customerId: c, confirmSameLine: true })).toBe(l);
@@ -1167,7 +1165,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
       // A draft saved during enquiry 1 of a lead now on enquiry 2 joins enquiry 2.
       const c = await customer("Draft Submit");
-      const l = await lead(c, "Draft Submit", { stage: "Book Appointment", cycle: 2 });
+      const l = await lead(c, { stage: "Book Appointment", cycle: 2 });
       const draft = await order(c, l, { draft: true, leadCycle: 1, status: "quotation_sent" });
       expect(await submit(draft.id, l, { customerId: c })).toBe(l);
       expect(await job(draft.id)).toEqual({ lead_cycle: 2, is_draft: false });
@@ -1175,14 +1173,14 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
       // The lead closed while the draft waited: Reopen, and the draft stays a draft.
       const closed = await customer("Draft Submit Lost");
-      const closedLead = await lead(closed, "Draft Submit Lost", { stage: "Lost", closure: "Competitor" });
+      const closedLead = await lead(closed, { stage: "Lost", closure: "Competitor" });
       const stale = await order(closed, closedLead, { draft: true, status: "quotation_sent" });
       expect(await refusal(submit(stale.id, closedLead, { customerId: closed }))).toMatchObject({ kind: "reopen", leadId: closedLead });
       expect(await job(stale.id)).toEqual({ lead_cycle: 1, is_draft: true });
 
       // A live curtain quote already in the enquiry: confirm before a second one.
       const same = await customer("Draft Submit Same");
-      const sameLead = await lead(same, "Draft Submit Same", { stage: "Decision Pending" });
+      const sameLead = await lead(same, { stage: "Decision Pending" });
       const live = await order(same, sameLead, { status: "quotation_sent" });
       const second = await order(same, sameLead, { draft: true, status: "quotation_sent" });
       expect(await refusal(submit(second.id, sameLead, { customerId: same }))).toMatchObject({ kind: "same-line", displayIds: [live.display] });
@@ -1193,7 +1191,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("finds the first job of a repeated submission key, and the index refuses a second job with it", async () => {
       const c = await customer("Idempotent");
-      const l = await lead(c, "Idempotent");
+      const l = await lead(c);
       const key = randomUUID();
       const first = await order(c, l);
       await sql`update public.orders set submission_key=${key}::uuid where id=${first.id}::uuid`.execute(db);
@@ -1211,7 +1209,7 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
 
     it("Reopen starts the next enquiry, carries one quote, declines another in the closed enquiry", async () => {
       const c = await customer("Reopen");
-      const l = await lead(c, "Reopen", { stage: "Lost", closure: "Competitor" });
+      const l = await lead(c, { stage: "Lost", closure: "Competitor" });
       const { carried, dropped } = await withDerive(false, async () => ({
         carried: await order(c, l, { status: "quotation_sent" }),
         dropped: await order(c, l, { status: "quotation_sent", createdAt: new Date(Date.now() - 60_000) }),
@@ -1252,8 +1250,8 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     it("merging two customers with live leads keeps one lead and folds the other in as an earlier enquiry", async () => {
       const a = await customer("Merge Keep");
       const b = await customer("Merge Fold");
-      const keep = await lead(a, "Merge Keep");
-      const fold = await lead(b, "Merge Fold", { stage: "Lost", closure: "Competitor" });
+      const keep = await lead(a);
+      const fold = await lead(b, { stage: "Lost", closure: "Competitor" });
       const merged = await db.transaction().execute(async (trx) => {
         const plan = await planMerge(trx, a, b);
         expect(plan.refusal).toBeNull();
@@ -1266,8 +1264,8 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
       // Spec 21b: with one open lead, picking the closed one as survivor is refused.
       const c = await customer("Merge Lock Keep");
       const d = await customer("Merge Lock Fold");
-      const open = await lead(c, "Merge Lock Keep");
-      const closed = await lead(d, "Merge Lock Fold", { stage: "Lost", closure: "Competitor" });
+      const open = await lead(c);
+      const closed = await lead(d, { stage: "Lost", closure: "Competitor" });
       await expect(db.transaction().execute(async (trx) => {
         const plan = await planMerge(trx, c, d);
         return executeMerge(trx, plan, admin, "admin", { survivorLeadId: closed });
@@ -1283,8 +1281,8 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     it("refuses a consultant Link when both customers' leads are open", async () => {
       const a = await customer("Link Open A");
       const b = await customer("Link Open B");
-      await lead(a, "Link Open A");
-      await lead(b, "Link Open B", { stage: "Decision Pending" });
+      await lead(a);
+      await lead(b, { stage: "Decision Pending" });
       const plan = await db.transaction().execute((trx) => planMerge(trx, a, b));
       expect(linkAllowed(plan)).toBe(false);
     });
@@ -1295,10 +1293,10 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
   describe("Run 4 page queries against real Postgres", () => {
     it("lead page earlier quote notes read lead_legacy_quotes for the lead and a lead merged into it", async () => {
       const c = await customer("Legacy Notes");
-      const survivor = await lead(c, "Legacy Survivor");
+      const survivor = await lead(c);
       // A lead already merged into the survivor (archived, merged_into_lead_id
       // set) — one live lead per customer under the enforce migration.
-      const loser = await lead(c, "Legacy Loser", { stage: "Lost", closure: "Competitor", archived: true });
+      const loser = await lead(c, { stage: "Lost", closure: "Competitor", archived: true });
       await sql`
         insert into public.lead_legacy_quotes(lead_id,latest_quote_cents,quotation_sent_at,quote_valid_days,latest_quote_note,quotation_breakdown)
         values (${survivor}::uuid,180000,now() - interval '40 days',14,'Synthetic own note','Synthetic breakdown'),
@@ -1313,12 +1311,12 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
         { leadRef: loserRef, latestQuoteCents: 90000, quotationSentAt: null, quoteValidDays: null, latestQuoteNote: "Synthetic merged note", quotationBreakdown: null },
       ]);
       // A lead with no snapshot (its own customer, so no repair work is left behind).
-      expect(await loadEarlierQuoteNotes(db, await lead(await customer("Legacy None"), "Legacy None"))).toEqual([]);
+      expect(await loadEarlierQuoteNotes(db, await lead(await customer("Legacy None")))).toEqual([]);
     });
 
     it("customer page groups a reopened lead's quotes by enquiry with each outcome", async () => {
       const c = await customer("Enquiry Groups");
-      const l = await lead(c, "Enquiry Groups", { stage: "Lost", closure: "Competitor" });
+      const l = await lead(c, { stage: "Lost", closure: "Competitor" });
       const { carried, dropped } = await withDerive(false, async () => ({
         carried: await order(c, l, { status: "quotation_sent" }),
         dropped: await order(c, l, { status: "quotation_sent", createdAt: new Date(Date.now() - 60_000) }),

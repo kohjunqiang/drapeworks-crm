@@ -141,7 +141,8 @@ async function main() {
         await db.insertInto("leads").values({
           id,
           lead_ref: ref,
-          name,
+          // Phase 18D: the lead's name is its customer's (A and C get a
+          // customer named for the lead; B and D show their order customer).
           contact_channel: "Other",
           // Required by the schema; the before-insert trigger derives the
           // authoritative value from the funnel fields.

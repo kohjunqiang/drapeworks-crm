@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Kysely, PostgresDialect, sql } from "kysely";
 import { up, down } from "../data/migrations/20260915160000_lead_priority";
 import { Pool } from "pg";
-import { BUYING_STAGES, ENGAGEMENT_QUALITIES } from "../src/lib/leads/priority";
+import { BUYING_STAGES, ENGAGEMENT_QUALITIES, withLeadValue } from "../src/lib/leads/priority";
 import { calculatePriority } from "../src/lib/leads/__fixtures__/priority-reference";
 const value = process.env.DATABASE_URL;
 if (!value) throw new Error("Explicit local DATABASE_URL required");
@@ -18,9 +18,15 @@ async function main() {
     const historyBefore = (await client.query("select count(*) from lead_stage_events where lead_id=$1",[before.id])).rows[0].count;
     let cases = 0;
     for (const stage of [...BUYING_STAGES,null]) for (const quality of [...ENGAGEMENT_QUALITIES,null]) for (const cents of [null,0,59999,60000,89999,90000,119999,120000,179999,180000,100000000]) {
-      const row = (await client.query("update leads set renovation_buying_stage=$1, engagement_quality=$2, latest_quote_cents=$3 where id=$4 returning *",[stage,quality,cents,before.id])).rows[0];
+      // Phase 18D: the lead's quote columns and the value-derived generated scores
+      // are retired. Readiness and engagement stay stored generated scores; the
+      // commercial score, total and class are what withLeadValue computes from the
+      // estimated value (the priority value when the lead has no sent quote). The
+      // frozen Phase 15 oracle still names its amount input latest_quote_cents.
+      const row = (await client.query("update leads set renovation_buying_stage=$1, engagement_quality=$2, estimated_value_cents=$3 where id=$4 returning *",[stage,quality,cents,before.id])).rows[0];
       const expected = calculatePriority({renovation_buying_stage:stage,engagement_quality:quality,latest_quote_cents:cents});
-      for (const key of ["readiness_score","commercial_value_score","engagement_quality_score","priority_score","priority_class"] as const) assert.equal(row[key],expected[key],`${stage}/${quality}/${cents}/${key}`);
+      const scored = withLeadValue({readiness_score:row.readiness_score,engagement_quality_score:row.engagement_quality_score},row.estimated_value_cents,false);
+      for (const key of ["readiness_score","commercial_value_score","engagement_quality_score","priority_score","priority_class"] as const) assert.equal(scored[key],expected[key],`${stage}/${quality}/${cents}/${key}`);
       for (const key of ["funnel_stage","lead_status","last_outcome","unanswered_followups","next_action_date","owner_id","interaction_summary"]) assert.deepEqual(row[key],before[key],`Unchanged workflow ${key}`);
       cases++;
     }
@@ -28,7 +34,8 @@ async function main() {
     await client.query("savepoint invalid");
     await assert.rejects(client.query("update leads set engagement_quality='Very High' where id=$1",[before.id]));
     await client.query("rollback to savepoint invalid");
-    await assert.rejects(client.query("update leads set priority_score=100 where id=$1",[before.id]));
+    // Phase 18D: priority_score is retiring; readiness_score stays generated.
+    await assert.rejects(client.query("update leads set readiness_score=100 where id=$1",[before.id]));
     await client.query("rollback to savepoint invalid");
     console.log(`${cases} SQL/application parity cases passed; workflow/history preserved; invalid manual values and score overrides rejected. All verification changes rolled back.`);
   } finally { await client.query("rollback"); client.release(); await pool.end(); }
@@ -37,6 +44,14 @@ async function verifyMigration() {
   const db = new Kysely<unknown>({dialect:new PostgresDialect({pool:new Pool({connectionString:value,ssl:false,max:1})})});
   const rollback = new Error("intentional rollback");
   try {
+    // Phase 18D drops commercial_value_score, priority_score and priority_class;
+    // the Phase 15 down() drops all seven priority columns by name, so the
+    // round trip only runs on a schema that still has them.
+    const present = await sql<{count:string}>`select count(*) from information_schema.columns where table_schema='public' and table_name='leads' and column_name in ('commercial_value_score','priority_score','priority_class')`.execute(db);
+    if (present.rows[0].count !== "3") {
+      console.log("Migration up/down check retired: Phase 18D dropped the value-derived priority columns the Phase 15 down() expects.");
+      return;
+    }
     await db.transaction().execute(async trx => {
       const originalFields = (await sql`select to_jsonb(leads) - array['renovation_buying_stage','engagement_quality','readiness_score','commercial_value_score','engagement_quality_score','priority_score','priority_class'] as row from leads order by id`.execute(trx)).rows;
       const originalHistory = (await sql`select to_jsonb(lead_stage_events) as row from lead_stage_events order by id`.execute(trx)).rows;

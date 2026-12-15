@@ -4,8 +4,9 @@
 //     npx vitest run src/lib/customers/customer-identity.integration.test.ts
 // and again with CUSTOMER_IDENTITY_ENFORCE=1, which runs the enforce
 // migration's up() (data/migrations/20261214100000_customer_identity_enforce.ts)
-// for the run and its down() afterwards; the repair-script cases need
-// customer-less leads and are skipped then.
+// for the run and its down() afterwards; the repair-script cases are skipped
+// then. Phase 18D: the customer is the lead's identity (leads hold no name,
+// mobile or Telegram chat), and repair step 2 is retired.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -88,16 +89,17 @@ async function customer(name: string, values: { mobile?: string | null; telegram
   return trackCustomer(row);
 }
 
-async function lead(name: string, customerId: string | null, values: { mobile?: string | null; telegram?: string | null; status?: string; stage?: string; archived?: boolean } = {}) {
+// Phase 18D: the customer is the lead's identity, so a fixture lead names only
+// its customer; it carries no name, mobile or Telegram chat of its own.
+async function lead(customerId: string, values: { channel?: "Telegram" | "Other"; status?: string; stage?: string; archived?: boolean } = {}) {
   const status = values.status ?? "Active";
   const stage = values.stage ?? (status === "Closed – Lost" ? "Lost" : "Qualify Lead");
   const row = await db.insertInto("leads").values({
-    lead_ref: `IDT-${RUN}-${seq++}`, name, mobile: values.mobile ?? null, telegram_chat_id: values.telegram ?? null,
-    contact_channel: values.telegram ? "Telegram" : "Other", owner_id: consultant,
+    lead_ref: `IDT-${RUN}-${seq++}`, contact_channel: values.channel ?? "Other", owner_id: consultant,
     lead_status: status as never, funnel_stage: stage as never, closure_reason: stage === "Lost" ? "Other" as never : null,
     customer_id: customerId, first_initiated_at: new Date(), is_archived: values.archived ?? false,
-  } as never).returning(["id", "lead_ref", "updated_at"]).executeTakeFirstOrThrow();
-  return trackLead(row as { id: string; lead_ref: string; updated_at: Date });
+  }).returning(["id", "lead_ref", "updated_at"]).executeTakeFirstOrThrow();
+  return trackLead(row);
 }
 
 async function order(customerId: string, leadId: string | null, status = "order_recorded") {
@@ -122,6 +124,15 @@ async function appointment(leadId: string, customerId: string) {
 
 const customerOf = async (leadId: string) =>
   (await db.selectFrom("leads").select("customer_id").where("id", "=", leadId).executeTakeFirstOrThrow()).customer_id;
+
+// The lead's own identity columns, read through to_jsonb so the check holds
+// both while the retired columns still exist (they must be empty) and after
+// the 18D contract drops them (the keys are absent).
+const leadIdentityCopy = async (leadId: string) => (await sql<{ name: string | null; mobile: string | null; telegram_chat_id: string | null }>`
+  select to_jsonb(l) ->> 'name' as name, to_jsonb(l) ->> 'mobile' as mobile, to_jsonb(l) ->> 'telegram_chat_id' as telegram_chat_id
+    from public.leads l where l.id = ${leadId}::uuid
+`.execute(db)).rows[0];
+const NO_COPY = { name: null, mobile: null, telegram_chat_id: null };
 
 const trackCreatedLead = async (id: string) => {
   fixtureIds.leads.add(id);
@@ -368,9 +379,10 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     await profile(admin, "admin");
     await profile(consultant, "consultant");
     if (enforce) {
-      // Repair whatever earlier runs left (customer-less leads, duplicate keys)
-      // so the enforce migration's preflight passes, then apply it for this run.
-      for (const step of ["1", "2"]) settle(step);
+      // Repair whatever earlier runs left (duplicate keys) so the enforce
+      // migration's preflight passes, then apply it for this run. Step 2
+      // (customer-less leads) was retired in Phase 18D: every lead has one.
+      settle("1");
       await enforceUp(migrationDb());
     }
   }, 120_000);
@@ -452,6 +464,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       if (!created.ok) throw new Error(created.error);
       await trackCreatedLead(created.id);
       expect(await customerOf(created.id)).toBe(past.id);
+      expect(await leadIdentityCopy(created.id)).toEqual(NO_COPY);
 
       const open = await createLead({ name: "Again", mobile: digits, contact_channel: "Other", first_initiated_date: "2026-12-02" });
       expect(open).toMatchObject({ ok: false, conflict: { leadId: created.id } });
@@ -460,7 +473,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
 
       const closedDigits = mobile();
       const closedCustomer = await customer(`Brisa Calder ${RUN}`, { mobile: closedDigits });
-      const closed = await lead(`Brisa Calder ${RUN}`, closedCustomer.id, { status: "Closed – Lost", stage: "Lost" });
+      const closed = await lead(closedCustomer.id, { status: "Closed – Lost", stage: "Lost" });
       const second = await createLead({ name: "Brisa", mobile: closedDigits, contact_channel: "Other", first_initiated_date: "2026-12-02" });
       if (second.ok) throw new Error("expected refusal");
       // Phase 18B (PM S8): a closed lead is reopened, never duplicated.
@@ -470,15 +483,17 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       expect(leads).toHaveLength(1);
     });
 
-    it("keys a Telegram-only lead by chat id; a second create with that chat resolves to it", async () => {
+    it("keys a Telegram-only lead by chat id on its customer; a second create with that chat resolves to it", async () => {
       as(consultant, "consultant");
       const chat = `5${mobile()}`;
       const first = await createLead({ name: `Telly Vance ${RUN}`, telegram_chat_id: chat, contact_channel: "Telegram", first_initiated_date: "2026-12-01" });
       if (!first.ok) throw new Error(first.error);
       await trackCreatedLead(first.id);
       const customerId = await customerOf(first.id);
-      const stored = await db.selectFrom("customers").select(["telegram_chat_id", "mobile"]).where("id", "=", customerId!).executeTakeFirstOrThrow();
-      expect(stored).toEqual({ telegram_chat_id: chat, mobile: null });
+      // Phase 18D: the chat id (and the name) live on the customer only.
+      const stored = await db.selectFrom("customers").select(["name", "telegram_chat_id", "mobile"]).where("id", "=", customerId).executeTakeFirstOrThrow();
+      expect(stored).toEqual({ name: `Telly Vance ${RUN}`, telegram_chat_id: chat, mobile: null });
+      expect(await leadIdentityCopy(first.id)).toEqual(NO_COPY);
       const second = await createLead({ name: "Other Name", telegram_chat_id: chat, contact_channel: "Telegram", first_initiated_date: "2026-12-02" });
       expect(second).toMatchObject({ ok: false, conflict: { leadId: first.id } });
     });
@@ -489,8 +504,8 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       as(consultant, "consultant");
       const digits = mobile();
       const both = await customer(`Open And Closed ${RUN}`, { mobile: digits });
-      const open = await lead(`Open And Closed ${RUN}`, both.id);
-      await lead(`Open And Closed ${RUN}`, both.id, { status: "Closed – Lost", stage: "Lost", archived: true });
+      const open = await lead(both.id);
+      await lead(both.id, { status: "Closed – Lost", stage: "Lost", archived: true });
       const refused = await createLead({ name: "Anyone", mobile: digits, contact_channel: "Other", first_initiated_date: "2026-12-03" });
       expect(refused).toMatchObject({ ok: false, conflict: { leadId: open.id, leadRef: open.lead_ref } });
       if (refused.ok) throw new Error("expected refusal");
@@ -502,10 +517,10 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     it("shows the match, lets a consultant Link (A-Z passes), and the lead lands on the survivor atomically", async () => {
       const digits = mobile();
       const past = await customer(`Corliss Payne ${RUN}`, { mobile: digits });
-      const pastLead = await lead(`Corliss Payne ${RUN}`, past.id, { status: "Closed – Won", stage: "Won" });
+      const pastLead = await lead(past.id, { status: "Closed – Won", stage: "Won" });
       await order(past.id, pastLead.id, "deposit_received");
       const tgCustomer = await customer(`Corliss P ${RUN}`, { mobile: null, telegram: `6${digits}` });
-      const tgLead = await lead(`Corliss P ${RUN}`, tgCustomer.id, { telegram: `6${digits}` });
+      const tgLead = await lead(tgCustomer.id, { channel: "Telegram" });
 
       as(consultant, "consultant");
       const base = { id: tgLead.id, expected_updated_at: tgLead.updated_at.toISOString(), owner_id: consultant, mobile: digits };
@@ -530,9 +545,9 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     it("refuses a consultant Link when both sides have jobs (Ask an admin) and saves nothing", async () => {
       const digits = mobile();
       const a = await customer(`Delphine Moss ${RUN}`, { mobile: digits });
-      await order(a.id, (await lead(`Delphine Moss ${RUN}`, a.id, { status: "Closed – Won", stage: "Won" })).id, "deposit_received");
+      await order(a.id, (await lead(a.id, { status: "Closed – Won", stage: "Won" })).id, "deposit_received");
       const b = await customer(`Delphine M ${RUN}`, { mobile: mobile() });
-      const bLead = await lead(`Delphine M ${RUN}`, b.id);
+      const bLead = await lead(b.id);
       await order(b.id, null);
 
       as(consultant, "consultant");
@@ -556,7 +571,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       const digits = mobile();
       const a = await customer(`Zoho Side A ${RUN}`, { mobile: digits });
       const b = await customer(`Zoho Side B ${RUN}`);
-      const bLead = await lead(`Zoho Side B ${RUN}`, b.id);
+      const bLead = await lead(b.id);
       await sql`insert into public.customer_zoho_links(customer_id,zoho_contact_id,confirmed_by) values(${a.id}::uuid,${`zc-a-${RUN}`},${admin}::uuid),(${b.id}::uuid,${`zc-b-${RUN}`},${admin}::uuid)`.execute(db);
 
       as(admin, "admin");
@@ -590,7 +605,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
 
     it("quick edit of its lead saves with no collision", async () => {
       const { digits, separate, formatted } = await suppressedPair();
-      const separateLead = await lead(`Kept Separate ${RUN}`, separate.id, { mobile: digits });
+      const separateLead = await lead(separate.id);
       as(consultant, "consultant");
       const saved = await quickEditLead({
         id: separateLead.id, expected_updated_at: separateLead.updated_at.toISOString(), owner_id: consultant,
@@ -604,7 +619,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
 
     it("booking as 'new' with the formatted number saves with no collision", async () => {
       const { digits, separate, formatted } = await suppressedPair();
-      const separateLead = await lead(`Kept Separate ${RUN}`, separate.id, { mobile: digits });
+      const separateLead = await lead(separate.id);
       as(consultant, "consultant");
       const booked = await bookAppointment({
         lead_id: separateLead.id, consultant_id: consultant, date: "2026-12-21", time: "11:00", address: "1 Identity Way",
@@ -619,7 +634,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
 
     it("consultation create (order customer step) saves with no collision", async () => {
       const { digits, separate, formatted } = await suppressedPair();
-      const separateLead = await lead(`Kept Separate ${RUN}`, separate.id, { mobile: digits, stage: "Attend Appointment" });
+      const separateLead = await lead(separate.id, { stage: "Attend Appointment" });
       const appt = await appointment(separateLead.id, separate.id);
       const resolved = await db.transaction().execute((trx) => resolveOrderCustomer(
         trx, appt, undefined, { name: `Kept Separate ${RUN}`, mobile: formatted }, consultant, undefined, { actorRole: "consultant" },
@@ -641,19 +656,25 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       });
     });
 
-    it("an untouched quick edit never rewrites the customer's mobile from a stale lead mirror", async () => {
+    it("an untouched quick edit (the form shows the customer's mobile) leaves the customer unchanged and the lead holds no copy", async () => {
       const customerDigits = mobile();
-      const leadDigits = mobile();
-      const mine = await customer(`Stale Mirror ${RUN}`, { mobile: customerDigits });
-      const myLead = await lead(`Stale Mirror ${RUN}`, mine.id, { mobile: leadDigits });
+      const mine = await customer(`Untouched Quick Edit ${RUN}`, { mobile: customerDigits });
+      const myLead = await lead(mine.id);
+      const contactOf = () => db.selectFrom("customers").select(["name", "mobile", "mobile_key", "updated_at"])
+        .where("id", "=", mine.id).executeTakeFirstOrThrow();
+      const before = await contactOf();
       as(consultant, "consultant");
       const saved = await quickEditLead({
         id: myLead.id, expected_updated_at: myLead.updated_at.toISOString(), owner_id: consultant,
-        name: `Stale Mirror ${RUN}`, funnel_stage: "Qualify Lead", contact_channel: "Other", source: "", primary_product: "",
-        estimated_value_sgd: "", move_in_date: "", mobile: `+65 ${leadDigits}`, development: "Another Estate",
+        name: `Untouched Quick Edit ${RUN}`, funnel_stage: "Qualify Lead", contact_channel: "Other", source: "", primary_product: "",
+        estimated_value_sgd: "", move_in_date: "", mobile: customerDigits, development: "Another Estate",
       });
       expect(saved).toMatchObject({ ok: true });
-      expect(await identityOf(mine.id)).toMatchObject({ mobile: customerDigits, mobile_key: customerDigits });
+      expect(await contactOf()).toEqual(before);
+      expect(before).toMatchObject({ name: `Untouched Quick Edit ${RUN}`, mobile: customerDigits, mobile_key: customerDigits });
+      expect(await leadIdentityCopy(myLead.id)).toEqual(NO_COPY);
+      const development = await db.selectFrom("leads").select("development").where("id", "=", myLead.id).executeTakeFirstOrThrow();
+      expect(development.development).toBe("Another Estate");
     });
 
     it("rejects a non-numeric Telegram chat ID on the customer page with a readable error", async () => {
@@ -671,8 +692,8 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     it("returns a collision for an existing customer that is not the lead's, and never repoints silently", async () => {
       const mine = await customer(`Esme Ravel ${RUN}`);
       const other = await customer(`Fenwick Oduya ${RUN}`);
-      await lead(`Fenwick Oduya ${RUN}`, other.id, { status: "Closed – Won", stage: "Won" });
-      const myLead = await lead(`Esme Ravel ${RUN}`, mine.id);
+      await lead(other.id, { status: "Closed – Won", stage: "Won" });
+      const myLead = await lead(mine.id);
       as(consultant, "consultant");
       const result = await bookAppointment({
         lead_id: myLead.id, consultant_id: consultant, date: "2026-12-20", time: "10:00", address: "1 Identity Way",
@@ -698,8 +719,8 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     it("moves leads, jobs (incl. a locked po_ready order) and appointments, and writes customer_merges", async () => {
       const a = await customer(`Gilda Rook ${RUN}`);
       const b = await customer(`Gilda Rook-Hale ${RUN}`);
-      const aLead = await lead(`Gilda Rook ${RUN}`, a.id, { stage: "Attend Appointment" });
-      const bLead = await lead(`Gilda Rook-Hale ${RUN}`, b.id, { stage: "Attend Appointment" });
+      const aLead = await lead(a.id, { stage: "Attend Appointment" });
+      const bLead = await lead(b.id, { stage: "Attend Appointment" });
       const aAppt = await appointment(aLead.id, a.id);
       const bAppt = await appointment(bLead.id, b.id);
       const aOrder = await order(a.id, aLead.id, "order_recorded");
@@ -812,13 +833,13 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
   describe("Past customer badge (one bounded query)", () => {
     it("marks a lead with an Order in an earlier enquiry, never for its current one", async () => {
       const c = await customer(`Rowan Elbury ${RUN}`);
-      const wonLead = await lead(`Rowan Elbury ${RUN}`, c.id, { status: "Closed – Won", stage: "Won" });
+      const wonLead = await lead(c.id, { status: "Closed – Won", stage: "Won" });
       await order(c.id, wonLead.id, "deposit_received");
       const fresh = await customer(`Sable Imrie ${RUN}`);
-      const freshLead = await lead(`Sable Imrie ${RUN}`, fresh.id);
+      const freshLead = await lead(fresh.id);
       await order(fresh.id, freshLead.id, "order_recorded");
       const unlinked = await customer(`Tamsin Quarry ${RUN}`);
-      const unlinkedLead = await lead(`Tamsin Quarry ${RUN}`, unlinked.id);
+      const unlinkedLead = await lead(unlinked.id);
       await order(unlinked.id, null, "completed");
 
       // Phase 18 §F: the Order in the lead's current enquiry is not "past".
@@ -837,19 +858,22 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
   });
 
   describe("customer page contact edit", () => {
-    it("saves the contact, mirrors name/mobile onto unarchived leads, and refuses a colliding mobile", async () => {
+    it("saves the contact on the customer, bumps its unarchived leads' updated_at (no mirror), and refuses a colliding mobile", async () => {
       const taken = await customer(`Juno Pike ${RUN}`);
       const mine = await customer(`Kit Marrow ${RUN}`);
-      const myLead = await lead(`Kit Marrow ${RUN}`, mine.id);
+      const myLead = await lead(mine.id);
       const current = await db.selectFrom("customers").select("updated_at").where("id", "=", mine.id).executeTakeFirstOrThrow();
       as(consultant, "consultant");
       const fresh = mobile();
       const saved = await updateCustomerContact({ customer_id: mine.id, expected_updated_at: current.updated_at.toISOString(), name: `Kit Marrow-Lowe ${RUN}`, mobile: fresh });
       expect(saved).toMatchObject({ ok: true, customerId: mine.id });
-      const row = await db.selectFrom("customers").select(["name", "mobile_key"]).where("id", "=", mine.id).executeTakeFirstOrThrow();
-      expect(row).toEqual({ name: `Kit Marrow-Lowe ${RUN}`, mobile_key: fresh });
-      const mirrored = await db.selectFrom("leads").select(["name", "mobile"]).where("id", "=", myLead.id).executeTakeFirstOrThrow();
-      expect(mirrored.name).toBe(`Kit Marrow-Lowe ${RUN}`);
+      const row = await db.selectFrom("customers").select(["name", "mobile", "mobile_key"]).where("id", "=", mine.id).executeTakeFirstOrThrow();
+      expect(row).toEqual({ name: `Kit Marrow-Lowe ${RUN}`, mobile: `+65${fresh}`, mobile_key: fresh });
+      // Phase 18D: the customer holds the identity; the lead gets no copy, but
+      // its updated_at moves so a lead form opened on the old identity is stale.
+      const bumped = await db.selectFrom("leads").select("updated_at").where("id", "=", myLead.id).executeTakeFirstOrThrow();
+      expect(bumped.updated_at.getTime()).toBeGreaterThan(myLead.updated_at.getTime());
+      expect(await leadIdentityCopy(myLead.id)).toEqual(NO_COPY);
 
       const after = await db.selectFrom("customers").select("updated_at").where("id", "=", mine.id).executeTakeFirstOrThrow();
       const clash = await updateCustomerContact({ customer_id: mine.id, expected_updated_at: after.updated_at.toISOString(), name: `Kit Marrow-Lowe ${RUN}`, mobile: taken.mobile });
@@ -859,7 +883,7 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
     });
   });
 
-  describe.skipIf(enforce)("repair script (steps 1 and 2)", () => {
+  describe.skipIf(enforce)("repair script (step 1; step 2 retired)", () => {
     let reportDir: string;
     beforeAll(async () => {
       reportDir = await fs.mkdtemp(path.join(os.tmpdir(), "phase18-repair-test-"));
@@ -908,79 +932,26 @@ describe.skipIf(!url)("Phase 18A customer identity against real Postgres", () =>
       expect(repair(["--step", "1"], reportDir)).toMatch(/Dry run: 0 planned changes/);
     }, 120_000);
 
-    it("step 2: every lead gets a customer (match, new, different name → separate), re-run 0", async () => {
-      settle("1", reportDir);
-      settle("2", reportDir);
-      const digits = mobile();
-      const holder = await customer(`Nell Sorrow`, { mobile: digits });
-      const match = await lead(`Nell S`, null, { mobile: `+65 ${digits}`, status: "Closed – Lost", stage: "Lost" });
-      const mismatch = await lead(`Pavel Hurst`, null, { mobile: digits });
-      const fresh = await lead(`Quilla Doe`, null, { mobile: mobile() });
-
-      expect(repair(["--step", "2"], reportDir)).toMatch(/Dry run: \d+ planned changes/);
-      const report = await fs.readFile(path.join(reportDir, "step-2-report.md"), "utf8");
-      expect(report).toContain(`| S2-${mismatch.id}-mobile-name-differs | auto:new-customer |`);
-      expect(report).not.toContain(match.id);
-      const executed = repair(["--step", "2", "--execute", "--yes"], reportDir);
-      expect(executed).toContain("leads_without_customer: 0");
-      expect(await customerOf(match.id)).toBe(holder.id);
-      const separate = await db.selectFrom("customers").select(["identity_suppressed", "name"]).where("id", "=", (await customerOf(mismatch.id))!).executeTakeFirstOrThrow();
-      expect(separate).toEqual({ identity_suppressed: true, name: `Pavel Hurst` });
-      const created = await db.selectFrom("customers").select(["identity_suppressed", "name"]).where("id", "=", (await customerOf(fresh.id))!).executeTakeFirstOrThrow();
-      expect(created).toEqual({ identity_suppressed: false, name: `Quilla Doe` });
-      expect(repair(["--step", "2"], reportDir)).toMatch(/Dry run: 0 planned changes/);
-    }, 120_000);
-
-    it("step 2: a Telegram-only lead links to the kept-separate customer holding that chat", async () => {
-      settle("1", reportDir);
-      settle("2", reportDir);
-      const chat = `4${mobile()}`;
-      const kept = trackCustomer(await db.insertInto("customers").values({
-        name: `Chat Keeper`, mobile: mobile(), telegram_chat_id: chat, identity_suppressed: true,
-        identity_note: "Kept separate (test)", created_by: admin,
-      }).returning("id").executeTakeFirstOrThrow());
-      await sql`update public.customers set mobile_key = right(regexp_replace(mobile, '[^0-9]', '', 'g'), 8) where id = ${kept.id}::uuid`.execute(db);
-      const chatLead = await lead(`Chat Keeper`, null, { telegram: chat });
-      const executed = settle("2", reportDir);
-      expect(executed).toContain("Committed.");
-      expect(await customerOf(chatLead.id)).toBe(kept.id);
-      const counts = await db.selectFrom("customers").select("id").where("telegram_chat_id", "=", chat).execute();
-      expect(counts).toHaveLength(1);
-    }, 120_000);
-
-    it("step 2: unclean post-checks roll back and exit non-zero", async () => {
-      settle("1", reportDir);
-      settle("2", reportDir);
-      // A lead whose appointments point at different customers is a "skip"
-      // row: it stays without a customer, so step 2 is not clean.
-      const a = await customer(`Conflict A ${RUN}`);
-      const b = await customer(`Conflict B ${RUN}`);
-      const conflicted = await lead(`Conflict ${RUN}`, null, { mobile: mobile() });
-      await appointment(conflicted.id, a.id);
-      const cancelled = await db.insertInto("appointments").values({
-        lead_id: conflicted.id, customer_id: b.id, scheduled_at: new Date(Date.now() - 7 * 86_400_000), duration_mins: 90,
-        address: "1 Identity Way", status: "cancelled", created_by: consultant,
-      } as never).returning("id").executeTakeFirstOrThrow();
-      fixtureIds.appointments.add(cancelled.id as string);
-      const linkable = await lead(`Linkable ${RUN}`, null, { mobile: mobile() });
-
-      repair(["--step", "2"], reportDir);
-      let failure: unknown;
-      try {
-        repair(["--step", "2", "--execute", "--yes"], reportDir);
-      } catch (error) {
-        failure = error;
+    it("step 2 was retired in Phase 18D: every mode exits non-zero before connecting, so nothing is written", async () => {
+      const refusal = (args: string[]) => {
+        try {
+          repair(args, reportDir);
+        } catch (error) {
+          return error as { status?: number; stderr?: string };
+        }
+        throw new Error(`expected ${args.join(" ")} to be refused`);
+      };
+      for (const mode of [[], ["--rehearse"], ["--execute", "--yes"]]) {
+        const failure = refusal(["--step", "2", ...mode]);
+        expect(failure.status).not.toBe(0);
+        expect(String(failure.stderr)).toContain("Step 2 was retired in Phase 18D");
       }
-      expect(failure).toBeDefined();
-      expect(String((failure as { stderr?: string }).stderr)).toContain("Step 2 post-checks are not clean; rolled back");
-      // Rolled back: the lead that would have been linked was not.
-      expect(await customerOf(linkable.id)).toBeNull();
-
-      // Restore a consistent state so later runs (and the enforce preflight) settle.
-      await db.updateTable("appointments").set({ customer_id: a.id }).where("id", "=", cancelled.id as string).execute();
-      await db.updateTable("leads").set({ customer_id: a.id }).where("id", "=", conflicted.id).execute();
-      settle("2", reportDir);
-      expect(await customerOf(linkable.id)).not.toBeNull();
+      // Refused before any connection: an unreachable local database gives the
+      // same refusal, never a connection error.
+      const unreachable = refusal(["--step", "2", "--execute", "--yes", "--db-url", "postgresql://127.0.0.1:1/drapeworks_priority_local"]);
+      expect(unreachable.status).not.toBe(0);
+      expect(String(unreachable.stderr)).toContain("Step 2 was retired in Phase 18D");
+      await expect(fs.access(path.join(reportDir, "step-2-report.md"))).rejects.toThrow();
     }, 120_000);
   });
 });
@@ -993,7 +964,8 @@ function settle(step: string, reportDir?: string): string {
 
 function repair(args: string[], reportDir?: string): string {
   const dir = reportDir ?? path.join(os.tmpdir(), `phase18-repair-enforce-${RUN}`);
-  return execFileSync("npx", ["tsx", "scripts/phase18-repair.ts", ...args, "--db-url", url!, "--report-dir", dir], {
+  const dbUrl = args.includes("--db-url") ? [] : ["--db-url", url!];
+  return execFileSync("npx", ["tsx", "scripts/phase18-repair.ts", ...args, ...dbUrl, "--report-dir", dir], {
     cwd: repoRoot,
     encoding: "utf8",
     env: { ...process.env, DATABASE_URL: "" },

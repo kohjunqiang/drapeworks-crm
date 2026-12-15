@@ -29,10 +29,27 @@ export async function WorkView({ params, userId }: { params: Record<string, stri
   const consultants = profiles.map(({ id, full_name }) => ({ id, full_name }));
   const presales = profiles.find(profile => profile.is_presales_owner)?.id ?? null;
   const names = new Map(profiles.map(profile => [profile.id, profile.full_name ?? "Unnamed"]));
-  const leads = await db.selectFrom("leads").selectAll().select([
-    sql<string | null>`next_action_date::text`.as("next_action_date_text"),
-    sql<string | null>`move_in_date::text`.as("move_in_date_text"),
-  ]).where(liveLeadSql()).where("lead_status", "in", ["Active", "Unresponsive"]).execute();
+  // Phase 18D: the customer is the lead's identity, so its name, mobile and
+  // Telegram chat replace the retiring leads copies for search, sort and display.
+  const leadRows = await db.selectFrom("leads")
+    .innerJoin("customers", "customers.id", "leads.customer_id")
+    .selectAll("leads")
+    .select([
+      "customers.name as customer_name",
+      "customers.mobile as customer_mobile",
+      "customers.telegram_chat_id as customer_telegram_chat_id",
+      sql<string | null>`leads.next_action_date::text`.as("next_action_date_text"),
+      sql<string | null>`leads.move_in_date::text`.as("move_in_date_text"),
+    ])
+    .where(liveLeadSql())
+    .where("leads.lead_status", "in", ["Active", "Unresponsive"])
+    .execute();
+  const leads = leadRows.map(({ customer_name, customer_mobile, customer_telegram_chat_id, ...lead }) => ({
+    ...lead,
+    name: customer_name,
+    mobile: customer_mobile,
+    telegram_chat_id: customer_telegram_chat_id,
+  }));
   // Phase 18 §E: quote inputs and value come from the current enquiry's quotes.
   const validDays = await loadQuoteValidDaysDefault(db);
   const quotesByLead = await loadCurrentQuotesByLead(db, leads.map(lead => lead.id), validDays);

@@ -52,8 +52,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       .execute();
     const [closureMonths, financialValues] = await Promise.all([loadClosureMonths(now), loadFinancialValues({ ...(allTime ? {} : { start: window.start, end: window.end }), now })]);
     const availableMonths = [...new Set([today.slice(0, 7), ...availableMonthRows.map(row => row.month), ...closureMonths.map(row => row.month)])].sort().reverse();
+    // Phase 18D: the customer is the lead's identity; leads.name is retiring.
     let cohortQuery = db.selectFrom("leads")
-      .select(["id", "name", "lead_ref", "funnel_stage", "lead_status", "primary_product", "first_initiated_at"])
+      .innerJoin("customers", "customers.id", "leads.customer_id")
+      .select(["leads.id", "customers.name as name", "lead_ref", "funnel_stage", "lead_status", "primary_product", "first_initiated_at"])
       .where(liveLeadSql())
       .where("first_initiated_at", "is not", null);
     if (!allTime) cohortQuery = cohortQuery.where("first_initiated_at", ">=", window.start).where("first_initiated_at", "<", window.end);
@@ -107,14 +109,17 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       <LeadAnalyticsView financialValues={financialValues} metrics={metrics} activity={activity} period={allTime ? "all" : window.month} availableMonths={availableMonths} elapsedDays={elapsedDays} daysInPeriod={allTime ? elapsedDays : window.daysInMonth} asOf={today}/>
     </main>;
   }
+  // Phase 18D: name and mobile are the customer's; the commercial score,
+  // total and class are computed by withLeadValue below, never selected.
   let q = db.selectFrom("leads")
+    .innerJoin("customers", "customers.id", "leads.customer_id")
     .leftJoin("profiles as consultant", join => join.onRef("consultant.id", "=", sql<string>`coalesce(leads.assigned_consultant_id, leads.owner_id)`))
-    .select(["leads.id", "leads.created_at", "first_initiated_at", "last_contact_at", "inbound_outbound", "lead_ref", "name", "mobile", "development", "funnel_stage", "lead_status", "last_outcome", "contact_channel", "source", "primary_product", "estimated_value_cents", "leads.cycle", "renovation_buying_stage", "engagement_quality", "readiness_score", "commercial_value_score", "engagement_quality_score", "priority_score", "priority_class", "assigned_consultant_id", "owner_id", "action_detail", "closure_reason", "consultant.full_name as consultant_name", sql<string | null>`next_action_date::text`.as("next_action_date_text"), sql<string | null>`move_in_date::text`.as("move_in_date_text")])
+    .select(["leads.id", "leads.created_at", "first_initiated_at", "last_contact_at", "inbound_outbound", "lead_ref", "customers.name as name", "customers.mobile as mobile", "development", "funnel_stage", "lead_status", "last_outcome", "contact_channel", "source", "primary_product", "estimated_value_cents", "leads.cycle", "renovation_buying_stage", "engagement_quality", "readiness_score", "engagement_quality_score", "assigned_consultant_id", "owner_id", "action_detail", "closure_reason", "consultant.full_name as consultant_name", sql<string | null>`next_action_date::text`.as("next_action_date_text"), sql<string | null>`move_in_date::text`.as("move_in_date_text")])
     .where(liveLeadSql());
   if (view === "work") q = q.where("funnel_stage", "not in", [...ACTIVE_QUEUE_EXCLUDED_STAGES]);
   if (p.owner === "unassigned") q = q.where("assigned_consultant_id", "is", null).where("owner_id", "is", null);
   else if (filterOwners.some(person => person.id === p.owner)) q = q.where(sql<string>`coalesce(leads.assigned_consultant_id, leads.owner_id)`, "=", p.owner!);
-  if (p.q?.trim()) q = q.where(eb => eb.or([eb("name", "ilike", `%${p.q}%`), eb("mobile", "ilike", `%${p.q}%`), eb("development", "ilike", `%${p.q}%`), eb("lead_ref", "ilike", `%${p.q}%`)]));
+  if (p.q?.trim()) q = q.where(eb => eb.or([eb("customers.name", "ilike", `%${p.q}%`), eb("customers.mobile", "ilike", `%${p.q}%`), eb("development", "ilike", `%${p.q}%`), eb("lead_ref", "ilike", `%${p.q}%`)]));
   const selectedStages = selectedFilterValues(p.stage, FUNNEL_STAGES);
   if (selectedStages.length) q = q.where("funnel_stage", "in", selectedStages as (typeof FUNNEL_STAGES)[number][]);
   if (LEAD_STATUSES.includes(p.status as never)) q = q.where("lead_status", "=", p.status as never);

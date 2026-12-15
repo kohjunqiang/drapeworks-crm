@@ -23,9 +23,11 @@ export async function loadConsultationLeadRows() {
     .innerJoin("appointments", (join) => join
       .onRef("appointments.lead_id", "=", "leads.id")
       .on("appointments.status", "=", "scheduled"))
+    // A scheduled appointment's customer is its lead's customer (Phase 18A),
+    // so the name, id and mobile all come from this one customer row.
     .innerJoin("customers", "customers.id", "appointments.customer_id")
     .select([
-      "leads.id as lead_id", "leads.name as lead_name",
+      "leads.id as lead_id", "customers.name as lead_name",
       "customers.id as customer_id",
       "customers.mobile as customer_mobile",
       "appointments.development as appointment_development",

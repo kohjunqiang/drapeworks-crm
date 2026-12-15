@@ -77,8 +77,10 @@ async function main() {
         mobile: `810000${String(index + 1).padStart(2, "0")}`,
         createdBy: "00000000-0000-4000-8000-000000000099",
       });
-      await sql`insert into leads(lead_ref,name,contact_channel,owner_id,lead_status,funnel_stage,first_initiated_at,renovation_buying_stage,latest_quote_cents,engagement_quality,next_action_date,customer_id)
-        values (${`PRIORITY-TEST-${label}`},${`Priority test ${label}`},'Other','00000000-0000-4000-8000-000000000099','Active','Qualify Lead',now(),${stage}::lead_buying_stage,${cents},${quality}::lead_engagement_quality,case when ${offset}::integer is null then null else (now() at time zone 'Asia/Singapore')::date + ${offset}::integer end,${customer.customerId})
+      // Phase 18D: the name lives on the customer; the case value is the
+      // estimated value withLeadValue scores when no sent quote exists.
+      await sql`insert into leads(lead_ref,contact_channel,owner_id,lead_status,funnel_stage,first_initiated_at,renovation_buying_stage,estimated_value_cents,engagement_quality,next_action_date,customer_id)
+        values (${`PRIORITY-TEST-${label}`},'Other','00000000-0000-4000-8000-000000000099','Active','Qualify Lead',now(),${stage}::lead_buying_stage,${cents},${quality}::lead_engagement_quality,case when ${offset}::integer is null then null else (now() at time zone 'Asia/Singapore')::date + ${offset}::integer end,${customer.customerId})
         on conflict (lead_ref) do nothing`.execute(trx);
     });
   }

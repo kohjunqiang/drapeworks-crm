@@ -73,12 +73,10 @@ const revalidateLead = (id: string) => {
   revalidatePath(`/leads/${id}`); revalidatePath(`/leads/${id}/edit`);
 };
 
+/** Phase 18D: the lead carries no identity of its own; its customer does. */
 type LeadForIdentity = {
   id: string;
-  customer_id: string | null;
-  name: string;
-  mobile: string | null;
-  telegram_chat_id: string | null;
+  customer_id: string;
 };
 
 type LeadIdentityResolution =
@@ -104,21 +102,15 @@ async function resolveLeadCustomerForEdit(
   const collisionFailure = (collision: IdentityCollision) =>
     describeCollision(trx, args.lead.customer_id, collision, args.actorRole);
 
-  // A lead from before repair step 2 has no customer yet: resolving one is an
-  // automatic match (find-or-create), not a repoint, and never renames it.
-  if (!args.lead.customer_id) {
-    const resolved = await findOrCreateCustomer(trx, {
-      name: args.name ?? args.lead.name,
-      mobile: args.mobile !== undefined ? args.mobile : args.lead.mobile,
-      telegramChatId: args.lead.telegram_chat_id,
-      createdBy: args.actorId,
-    });
-    return { ok: true, customerId: resolved.customerId, zohoCustomerId: null, appointmentIds: [] };
-  }
-
   let customerId = args.lead.customer_id;
+  // The form showed the customer's name and mobile, so those are the base an
+  // unchanged field is compared against. Read once, before any Link, so a
+  // confirmed Link never renames the survivor with an untouched name field.
+  // A plain read: setCustomerContact takes the customer locks in its own order.
+  const shown = await trx.selectFrom("customers").select(["name", "mobile"])
+    .where("id", "=", customerId).executeTakeFirstOrThrow();
   const appointmentIds: string[] = [];
-  const collision = await mobileEditCollision(trx, customerId, args.mobile, args.lead.mobile);
+  const collision = await mobileEditCollision(trx, customerId, args.mobile, shown.mobile);
   if (collision) {
     if (!args.linkCustomerId) return collisionFailure(collision);
     if (args.linkCustomerId !== collision.customerId) {
@@ -142,8 +134,8 @@ async function resolveLeadCustomerForEdit(
     ...(args.mobile !== undefined ? { mobile: args.mobile } : {}),
   }, {
     base: {
-      ...(args.name !== undefined ? { name: args.lead.name } : {}),
-      ...(args.mobile !== undefined ? { mobile: args.lead.mobile } : {}),
+      ...(args.name !== undefined ? { name: shown.name } : {}),
+      ...(args.mobile !== undefined ? { mobile: shown.mobile } : {}),
     },
   });
   if (contact.collision) return collisionFailure(contact.collision);
@@ -160,10 +152,21 @@ async function resolveLeadCustomerForEdit(
 export async function getLeadModalData(id: string) {
   await requireRole(["consultant", "admin"]);
   archiveLeadSchema.parse({ lead_id: id });
-  const lead = await db.selectFrom("leads").selectAll().select([
-    sql<string | null>`next_action_date::text`.as("next_action_date_text"),
-    sql<string | null>`move_in_date::text`.as("move_in_date_text"),
-  ]).where("id", "=", id).executeTakeFirstOrThrow();
+  // Phase 18D: the customer is the lead's identity, so the modal's name,
+  // mobile and Telegram chat are the customer's, not the retiring leads copies.
+  const { customer_name, customer_mobile, customer_telegram_chat_id, ...leadFields } = await db.selectFrom("leads")
+    .innerJoin("customers", "customers.id", "leads.customer_id")
+    .selectAll("leads")
+    .select([
+      "customers.name as customer_name",
+      "customers.mobile as customer_mobile",
+      "customers.telegram_chat_id as customer_telegram_chat_id",
+      sql<string | null>`leads.next_action_date::text`.as("next_action_date_text"),
+      sql<string | null>`leads.move_in_date::text`.as("move_in_date_text"),
+    ])
+    .where("leads.id", "=", id)
+    .executeTakeFirstOrThrow();
+  const lead = { ...leadFields, name: customer_name, mobile: customer_mobile, telegram_chat_id: customer_telegram_chat_id };
   const [interactions, profiles, appointment, lastCompletedAppointment, customer, pastCustomers] = await Promise.all([
     db.selectFrom("lead_interactions").leftJoin("profiles", "profiles.id", "lead_interactions.created_by")
       .select(["lead_interactions.id", "occurred_at", "interaction_type", "direction", "channel", "note", "profiles.full_name"])
@@ -274,8 +277,8 @@ export async function createLead(input: unknown): Promise<{ ok: true; id: string
     const row = await trx.insertInto("leads").values({
       renovation_buying_stage: p.renovation_buying_stage ?? null, engagement_quality: p.engagement_quality ?? null,
       estimated_value_cents: p.estimated_value_sgd == null ? null : Math.round(p.estimated_value_sgd * 100),
-      lead_ref: nextLeadRef(), name: p.name, mobile: p.mobile ?? null,
-      telegram_chat_id: p.telegram_chat_id ?? null,
+      // Phase 18D: name, mobile and Telegram chat live on the customer only.
+      lead_ref: nextLeadRef(),
       customer_id: identity.customerId,
       first_initiated_at: new Date(`${p.first_initiated_date}T00:00:00+08:00`),
       // Required by the schema; the before-insert trigger immediately derives
@@ -357,11 +360,13 @@ export async function logLeadUpdate(input: unknown): Promise<ActionResult> {
 export async function editLeadDetails(input: unknown): Promise<ActionResult> {
   const session = await requireRole(["consultant", "admin"]);
   const p = leadDetailsSchema.parse(input);
-  const { id, expected_updated_at, owner_id, estimated_value_sgd, link_customer_id, ...fields } = p;
+  // Phase 18D: name and mobile belong to the customer; the lead row never
+  // receives them.
+  const { id, expected_updated_at, owner_id, estimated_value_sgd, link_customer_id, name, mobile, ...fields } = p;
   let zohoCustomerId: string | null = null;
   let appointmentIds: string[] = [];
   const outcome: ActionResult = await withStageGuard(fields.funnel_stage, () => runAtomicAction(() => db.transaction().execute(async (trx): Promise<ActionResult> => {
-    const before = await trx.selectFrom("leads").select(["id", "updated_at", "move_in_date", "funnel_stage", "name", "mobile", "telegram_chat_id", "customer_id"])
+    const before = await trx.selectFrom("leads").select(["id", "updated_at", "move_in_date", "funnel_stage", "customer_id"])
       .where("id", "=", id).forUpdate().executeTakeFirstOrThrow();
     if (Math.floor(before.updated_at.getTime()) !== Math.floor(expected_updated_at.getTime())) {
       return { ok: false, error: "This lead changed since you opened it. Reload and try again." };
@@ -370,8 +375,8 @@ export async function editLeadDetails(input: unknown): Promise<ActionResult> {
     if (refused) return refused;
     const identity = await resolveLeadCustomerForEdit(trx, {
       lead: before,
-      name: fields.name,
-      mobile: fields.mobile,
+      name,
+      mobile,
       linkCustomerId: link_customer_id,
       actorId: session.user.id,
       actorRole: session.profile.role === "admin" ? "admin" : "consultant",
@@ -382,6 +387,8 @@ export async function editLeadDetails(input: unknown): Promise<ActionResult> {
 
     const oldMoveIn = before.move_in_date ? String(before.move_in_date).slice(0, 10) : null;
     const moveInChanged = fields.move_in_date !== undefined && fields.move_in_date !== oldMoveIn;
+    // Always written, even for a contact-only edit: the updated_at bump is
+    // what refuses another form still holding the old expected_updated_at.
     const row = await trx.updateTable("leads").set({
       ...fields, owner_id, assigned_consultant_id: owner_id,
       ...(identity.customerId !== before.customer_id ? { customer_id: identity.customerId } : {}),
@@ -417,7 +424,7 @@ export async function quickEditLead(input: unknown): Promise<ActionResult> {
   let appointmentIds: string[] = [];
   const outcome: ActionResult = await withStageGuard(p.funnel_stage, () => runAtomicAction(() => db.transaction().execute(async (trx): Promise<ActionResult> => {
     const before = await trx.selectFrom("leads").select([
-      "id", "updated_at", "funnel_stage", "last_outcome", "name", "mobile", "telegram_chat_id", "customer_id",
+      "id", "updated_at", "funnel_stage", "last_outcome", "customer_id",
       sql<string | null>`move_in_date::text`.as("move_in_date"),
     ]).where("id", "=", p.id).forUpdate().executeTakeFirst();
     if (!before) return { ok: false, error: "Lead not found." };
@@ -438,11 +445,14 @@ export async function quickEditLead(input: unknown): Promise<ActionResult> {
     zohoCustomerId = identity.zohoCustomerId;
     appointmentIds = identity.appointmentIds;
 
+    // Name and mobile went to the customer above. The lead row is still
+    // written (updated_at included) so a contact-only edit refuses any other
+    // form holding the old expected_updated_at.
     const row = await trx.updateTable("leads").set({
       ...(before.funnel_stage !== p.funnel_stage || before.move_in_date !== (p.move_in_date ?? null) || (p.last_outcome !== undefined && before.last_outcome !== p.last_outcome)
         ? { dismissed_recommendations: sql`'{}'::text[]` } : {}),
       owner_id: p.owner_id, assigned_consultant_id: p.owner_id,
-      name: p.name, funnel_stage: p.funnel_stage,
+      funnel_stage: p.funnel_stage,
       ...(identity.customerId !== before.customer_id ? { customer_id: identity.customerId } : {}),
       ...(p.renovation_buying_stage !== undefined ? { renovation_buying_stage: p.renovation_buying_stage } : {}),
       ...(p.engagement_quality !== undefined ? { engagement_quality: p.engagement_quality } : {}),
@@ -453,7 +463,7 @@ export async function quickEditLead(input: unknown): Promise<ActionResult> {
       ...(p.funnel_stage === "Lost" || p.funnel_stage === "Not Qualified" ? { closure_reason: p.closure_reason } : {}),
       next_action_date: p.next_action_date ?? null, move_in_date: p.move_in_date ?? null,
       ...(p.estimated_value_sgd !== undefined ? { estimated_value_cents: p.estimated_value_sgd === null ? null : Math.round(p.estimated_value_sgd * 100) } : {}),
-      action_detail: p.action_detail ?? null, mobile: p.mobile ?? null,
+      action_detail: p.action_detail ?? null,
       development: p.development ?? null, contact_channel: p.contact_channel,
       source: p.source, primary_product: p.primary_product, updated_at: new Date(),
     }).where("id", "=", p.id)
@@ -711,9 +721,11 @@ export async function searchCustomers(term: string) {
 export async function getMarkAsWonContext(id: string) {
   await requireRole(["consultant", "admin"]);
   archiveLeadSchema.parse({ lead_id: id });
+  // Phase 18D: the dialog names the lead by its customer.
   const lead = await db.selectFrom("leads")
-    .select(["id", "name", "lead_ref", "funnel_stage", "customer_id", "is_archived", "merged_into_lead_id", "updated_at"])
-    .where("id", "=", id).executeTakeFirst();
+    .innerJoin("customers", "customers.id", "leads.customer_id")
+    .select(["leads.id", "customers.name as name", "leads.lead_ref", "leads.funnel_stage", "leads.customer_id", "leads.is_archived", "leads.merged_into_lead_id", "leads.updated_at"])
+    .where("leads.id", "=", id).executeTakeFirst();
   if (!lead || lead.is_archived || lead.merged_into_lead_id) return { ok: false as const, error: "This lead is no longer available." };
   const band = jobBand(await loadCurrentCycleJobs(db, id));
   const refusal = bandRefusalFor(band, "Won");
@@ -794,9 +806,11 @@ export async function getReopenContext(input: unknown): Promise<ReopenContext> {
   const parsed = reopenContextSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: REOPEN_UNAVAILABLE_MESSAGE };
   try {
+    // Phase 18D: the dialog names the lead by its customer.
     const lead = await db.selectFrom("leads")
-      .select(["id", "name", "lead_ref", "funnel_stage", "lead_status", "closure_reason", "source", "owner_id", "assigned_consultant_id", "updated_at", "cycle", "is_archived", "merged_into_lead_id"])
-      .where("id", "=", parsed.data.lead_id).executeTakeFirst();
+      .innerJoin("customers", "customers.id", "leads.customer_id")
+      .select(["leads.id", "customers.name as name", "leads.lead_ref", "leads.funnel_stage", "leads.lead_status", "leads.closure_reason", "leads.source", "leads.owner_id", "leads.assigned_consultant_id", "leads.updated_at", "leads.cycle", "leads.is_archived", "leads.merged_into_lead_id"])
+      .where("leads.id", "=", parsed.data.lead_id).executeTakeFirst();
     const refusal = reopenRefusal(lead);
     if (!lead || refusal) return { ok: false, error: refusal ?? REOPEN_UNAVAILABLE_MESSAGE };
     const jobs = await loadReopenJobs(db, lead.id, false);

@@ -9,6 +9,11 @@ const mocks = vi.hoisted(() => ({
   updated: undefined as { id: string } | undefined,
   inserts: [] as { table: string; values: Record<string, unknown> }[],
   findOrCreateCustomer: vi.fn(), setCustomerContact: vi.fn(),
+  mobileEditCollision: vi.fn(), executeConfirmedCustomerLink: vi.fn(),
+  // Customer rows by id: Phase 18D reads name/mobile from the customer.
+  customers: {} as Record<string, Record<string, unknown>>,
+  // Every select list, per table, in call order.
+  selects: [] as { table: string; columns: unknown }[],
   // Current-cycle non-draft jobs (Phase 18 §D band pre-check).
   jobs: [] as Record<string, unknown>[],
 }));
@@ -25,9 +30,9 @@ vi.mock("@/lib/customers/identity", () => ({
   lockLiveCustomer: vi.fn(async (_trx: unknown, id: string) => ({ id })),
   identityWriteError: (error: unknown) => error,
   CustomerIdentityError: class CustomerIdentityError extends Error {},
-  mobileEditCollision: vi.fn(async () => null),
+  mobileEditCollision: mocks.mobileEditCollision,
 }));
-vi.mock("@/lib/customers/confirm-link", () => ({ executeConfirmedCustomerLink: vi.fn(), canActorLinkCustomers: vi.fn(async () => true), linkDecision: vi.fn(async () => ({ canLink: true, refusal: null })) }));
+vi.mock("@/lib/customers/confirm-link", () => ({ executeConfirmedCustomerLink: mocks.executeConfirmedCustomerLink, canActorLinkCustomers: vi.fn(async () => true), linkDecision: vi.fn(async () => ({ canLink: true, refusal: null })) }));
 vi.mock("@/lib/calendar/sync", () => ({ syncAppointment: vi.fn() }));
 vi.mock("@/lib/zoho/salutation-sync", () => ({ queueZohoSalutationSync: vi.fn(), syncZohoSalutation: vi.fn() }));
 
@@ -51,9 +56,11 @@ const savedInteraction = { table: "lead_interactions", values: {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // Phase 18D: the lead row carries no name/mobile/Telegram; the customer does.
   mocks.before = { id, funnel_stage: "Qualify Lead", move_in_date: null,
-    last_outcome: null, quote_valid_days: 7, name: "Customer", mobile: null,
-    telegram_chat_id: null, customer_id: "customer-1", updated_at: new Date(version) };
+    last_outcome: null, customer_id: "customer-1", updated_at: new Date(version) };
+  mocks.customers = { "customer-1": { name: "Customer", mobile: null, salutation: null } };
+  mocks.selects = [];
   mocks.updated = { id };
   mocks.existingLead = undefined;
   mocks.inserts = [];
@@ -61,21 +68,29 @@ beforeEach(() => {
   mocks.requireRole.mockResolvedValue({ user: { id: owner }, profile: { role: "consultant" } });
   mocks.findOrCreateCustomer.mockResolvedValue({ customerId: "customer-1", matchedBy: null, savedName: "Customer" });
   mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-1", changed: false, nameOrSalutationChanged: false });
+  mocks.mobileEditCollision.mockResolvedValue(null);
   const makeSelect = (table?: string) => {
     let selected: unknown = undefined;
+    let whereId: unknown = undefined;
     const builder: Record<string, unknown> = {};
-    const result = () => Array.isArray(selected) && selected.includes("lead_status") && !selected.includes("updated_at")
-      ? mocks.existingLead
-      : mocks.before;
-    builder.select = vi.fn((value: unknown) => { selected = value; return builder; });
-    builder.where = vi.fn(() => builder);
+    const result = () => table === "customers"
+      ? mocks.customers[String(whereId)]
+      : Array.isArray(selected) && selected.includes("lead_status") && !selected.includes("updated_at")
+        ? mocks.existingLead
+        : mocks.before;
+    builder.select = vi.fn((value: unknown) => { selected = value; mocks.selects.push({ table: table ?? "", columns: value }); return builder; });
+    builder.where = vi.fn((column: unknown, _op?: unknown, value?: unknown) => { if (column === "id") whereId = value; return builder; });
     builder.orderBy = vi.fn(() => builder);
     builder.limit = vi.fn(() => builder);
     builder.innerJoin = vi.fn(() => builder);
     builder.execute = vi.fn(async () => (table === "orders" ? mocks.jobs : []));
     builder.forUpdate = vi.fn(() => { mocks.forUpdate(); return builder; });
     builder.executeTakeFirst = vi.fn(async () => result());
-    builder.executeTakeFirstOrThrow = vi.fn(async () => result());
+    builder.executeTakeFirstOrThrow = vi.fn(async () => {
+      const row = result();
+      if (!row) throw new Error(`no ${table} row`);
+      return row;
+    });
     return builder;
   };
   const update = {
@@ -313,6 +328,123 @@ describe("Lead creation", () => {
     expect(mocks.insertInto).not.toHaveBeenCalled();
     await expect(createLead({ ...create(), funnel_stage, closure_reason: "Price / Budget" })).resolves.toEqual({ ok: true, id });
     expect(mocks.inserts[0].values).toMatchObject({ funnel_stage, closure_reason: "Price / Budget" });
+  });
+});
+
+// Phase 18D: the customer is the lead's identity. Name and mobile edits go to
+// the customer; the lead row never selects or writes name, mobile or Telegram.
+describe("lead identity lives on the customer", () => {
+  const identityColumns = ["name", "mobile", "telegram_chat_id"];
+  const leadSelectColumns = () => mocks.selects.filter(entry => entry.table === "leads").flatMap(entry => entry.columns as unknown[]);
+  const leadSet = () => mocks.set.mock.calls[0][0] as Record<string, unknown>;
+
+  it("quick edit sends name and mobile to the customer and keeps them off the lead row", async () => {
+    await expect(quickEditLead({ ...edit(), name: "Renamed Customer", mobile: "+6591234567" })).resolves.toEqual({ ok: true });
+    expect(mocks.setCustomerContact).toHaveBeenCalledWith(
+      expect.anything(), "customer-1",
+      { name: "Renamed Customer", mobile: "+6591234567" },
+      { base: { name: "Customer", mobile: null } },
+    );
+    for (const column of identityColumns) {
+      expect(leadSet()).not.toHaveProperty(column);
+      expect(leadSelectColumns()).not.toContain(column);
+    }
+    expect(leadSet()).toMatchObject({ funnel_stage: "Qualify Lead", updated_at: expect.any(Date) });
+  });
+
+  it("details edit sends name and mobile to the customer and keeps them off the lead row", async () => {
+    await expect(editLeadDetails({ id, owner_id: owner, expected_updated_at: version, name: "Renamed Customer", mobile: "+6591234567", development: "New Estate" }))
+      .resolves.toEqual({ ok: true });
+    expect(mocks.setCustomerContact).toHaveBeenCalledWith(
+      expect.anything(), "customer-1",
+      { name: "Renamed Customer", mobile: "+6591234567" },
+      { base: { name: "Customer", mobile: null } },
+    );
+    for (const column of identityColumns) {
+      expect(leadSet()).not.toHaveProperty(column);
+      expect(leadSelectColumns()).not.toContain(column);
+    }
+    expect(leadSet()).toMatchObject({ development: "New Estate", owner_id: owner, updated_at: expect.any(Date) });
+  });
+
+  it("a details edit without contact fields leaves the customer untouched", async () => {
+    await expect(editLeadDetails({ id, owner_id: owner, expected_updated_at: version, development: "New Estate" })).resolves.toEqual({ ok: true });
+    expect(mocks.setCustomerContact).toHaveBeenCalledWith(expect.anything(), "customer-1", {}, { base: {} });
+  });
+
+  it("compares untouched fields with the customer's current values, never the lead's old copy", async () => {
+    // The customer's name and mobile were changed elsewhere; the lead row's
+    // retiring copy still holds the old ones. The form showed the customer.
+    mocks.before = { ...mocks.before, name: "Old Lead Name", mobile: "+6580000000", telegram_chat_id: "123456" };
+    mocks.customers["customer-1"] = { name: "Customer Now", mobile: "+6591234567", salutation: null };
+    await expect(quickEditLead({ ...edit(), name: "Customer Now", mobile: "+6591234567" })).resolves.toEqual({ ok: true });
+    // Untouched mobile: no new key to claim, and the base equals the posted
+    // value, so setCustomerContact writes nothing (identity.ts base contract).
+    expect(mocks.mobileEditCollision).toHaveBeenCalledWith(expect.anything(), "customer-1", "+6591234567", "+6591234567");
+    expect(mocks.setCustomerContact).toHaveBeenCalledWith(
+      expect.anything(), "customer-1",
+      { name: "Customer Now", mobile: "+6591234567" },
+      { base: { name: "Customer Now", mobile: "+6591234567" } },
+    );
+    for (const column of identityColumns) expect(leadSet()).not.toHaveProperty(column);
+  });
+
+  it("keeps the pre-Link customer's values as the base, so a Link never renames the survivor", async () => {
+    const survivor = "00000000-0000-4000-8000-0000000000c2";
+    mocks.customers[survivor] = { name: "Survivor Name", mobile: "+6591234567", salutation: null };
+    mocks.mobileEditCollision.mockResolvedValueOnce({ customerId: survivor });
+    mocks.executeConfirmedCustomerLink.mockResolvedValueOnce({ ok: true, survivorId: survivor, appointmentIds: [] });
+    await expect(editLeadDetails({
+      id, owner_id: owner, expected_updated_at: version, name: "Customer", mobile: "+6591234567",
+      link_customer_id: survivor,
+    })).resolves.toEqual({ ok: true });
+    expect(mocks.mobileEditCollision).toHaveBeenCalledWith(expect.anything(), "customer-1", "+6591234567", null);
+    // The untouched name equals the pre-Link base, so the survivor keeps "Survivor Name".
+    expect(mocks.setCustomerContact).toHaveBeenCalledWith(
+      expect.anything(), survivor,
+      { name: "Customer", mobile: "+6591234567" },
+      { base: { name: "Customer", mobile: null } },
+    );
+    expect(leadSet()).toMatchObject({ customer_id: survivor });
+    for (const column of identityColumns) expect(leadSet()).not.toHaveProperty(column);
+  });
+
+  it("creates the customer from the form and keeps mobile, Telegram and quote fields off the new lead", async () => {
+    await expect(createLead({ name: "Customer", mobile: "+6591234567", telegram_chat_id: "123456", contact_channel: "Telegram", first_initiated_date: "2026-09-01" }))
+      .resolves.toEqual({ ok: true, id });
+    expect(mocks.findOrCreateCustomer).toHaveBeenCalledWith(expect.anything(), {
+      name: "Customer", mobile: "+6591234567", telegramChatId: "123456", createdBy: owner,
+    });
+    const leadInsert = mocks.inserts.find(entry => entry.table === "leads")!;
+    expect(leadInsert.values).toMatchObject({ customer_id: "customer-1" });
+    for (const column of ["mobile", "telegram_chat_id", "latest_quote_cents", "quotation_sent_at", "quotation_breakdown", "quote_valid_days", "latest_quote_note"]) {
+      expect(leadInsert.values).not.toHaveProperty(column);
+    }
+  });
+
+  // Engineering review B3: a contact-only edit no longer changes a lead
+  // column of its own, but it still bumps the lead's updated_at, so a second
+  // form opened before it is refused instead of saving over it.
+  it.each([
+    ["quick edit", () => quickEditLead({ ...edit(), mobile: "+6591234567" })],
+    ["details edit", () => editLeadDetails({ id, owner_id: owner, expected_updated_at: version, mobile: "+6591234567" })],
+  ])("refuses a stale quick edit after a contact-only %s", async (_label, contactEdit) => {
+    await expect(contactEdit()).resolves.toEqual({ ok: true });
+    const written = leadSet();
+    for (const column of identityColumns) expect(written).not.toHaveProperty(column);
+    expect(written.updated_at).toBeInstanceOf(Date);
+    // The row now carries the bumped token; the other form still posts `version`.
+    mocks.before = { ...mocks.before, updated_at: written.updated_at };
+    mocks.setCustomerContact.mockClear(); mocks.updateTable.mockClear();
+    mocks.insertInto.mockClear(); mocks.revalidatePath.mockClear();
+
+    await expect(quickEditLead({ ...edit(), name: "Other Form" })).resolves.toEqual({
+      ok: false, error: "This lead changed since you opened it. Reload the page before saving.",
+    });
+    expect(mocks.setCustomerContact).not.toHaveBeenCalled();
+    expect(mocks.updateTable).not.toHaveBeenCalled();
+    expect(mocks.insertInto).not.toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 });
 

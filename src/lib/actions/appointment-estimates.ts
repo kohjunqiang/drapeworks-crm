@@ -89,6 +89,8 @@ export async function listAttachableAppointments(input: unknown = {}): Promise<L
 
   let query = db.selectFrom("appointments")
     .innerJoin("leads", "leads.id", "appointments.lead_id")
+    // Phase 18D: the customer is the lead's identity, shown and searched.
+    .innerJoin("customers", "customers.id", "leads.customer_id")
     .leftJoin("appointment_estimates as estimate", (join) => join
       .onRef("estimate.appointment_id", "=", "appointments.id")
       .on("estimate.archived_at", "is", null))
@@ -99,7 +101,7 @@ export async function listAttachableAppointments(input: unknown = {}): Promise<L
       "appointments.scheduled_at",
       "appointments.development",
       "appointments.status",
-      "leads.name as lead_name",
+      "customers.name as lead_name",
       "leads.assigned_consultant_id",
       "estimate.final_price_cents as estimate_final_price_cents",
       "estimate.updated_at as estimate_updated_at",
@@ -127,7 +129,7 @@ export async function listAttachableAppointments(input: unknown = {}): Promise<L
 
   if (queryText) {
     const escaped = queryText.replace(/[\\%_]/g, (character) => `\\${character}`);
-    query = query.where("leads.name", "ilike", `%${escaped}%`);
+    query = query.where("customers.name", "ilike", `%${escaped}%`);
   }
 
   const rows = await query.execute();

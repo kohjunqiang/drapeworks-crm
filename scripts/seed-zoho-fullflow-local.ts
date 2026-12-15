@@ -196,8 +196,8 @@ async function main() {
       `.execute(trx);
 
       await sql`
-        insert into public.leads (id, customer_id, lead_ref, name, contact_channel, owner_id, lead_status, funnel_stage, first_initiated_at)
-        values (${LEAD_ID}::uuid, ${CUSTOMER_ID}::uuid, ${"FULLFLOW-JOURNEY-QA"}, 'QA Full Flow', 'Other', ${OWNER_ID}::uuid, 'Active', 'Qualify Lead', now())
+        insert into public.leads (id, customer_id, lead_ref, contact_channel, owner_id, lead_status, funnel_stage, first_initiated_at)
+        values (${LEAD_ID}::uuid, ${CUSTOMER_ID}::uuid, ${"FULLFLOW-JOURNEY-QA"}, 'Other', ${OWNER_ID}::uuid, 'Active', 'Qualify Lead', now())
         on conflict (id) do nothing
       `.execute(trx);
 

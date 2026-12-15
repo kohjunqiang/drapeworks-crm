@@ -32,6 +32,8 @@ export async function loadEstimate(appointmentId: string | undefined | null): Pr
   const row = await db.selectFrom("appointment_estimates")
     .innerJoin("appointments", "appointments.id", "appointment_estimates.appointment_id")
     .innerJoin("leads", "leads.id", "appointments.lead_id")
+    // Phase 18D: the customer is the lead's identity.
+    .innerJoin("customers", "customers.id", "leads.customer_id")
     .leftJoin("profiles", "profiles.id", "appointment_estimates.updated_by")
     .select([
       "appointment_estimates.appointment_id",
@@ -46,7 +48,7 @@ export async function loadEstimate(appointmentId: string | undefined | null): Pr
       "appointments.scheduled_at",
       "appointments.status",
       "leads.id as lead_id",
-      "leads.name as lead_name",
+      "customers.name as lead_name",
       "profiles.full_name as updated_by_name",
     ])
     .where("appointment_estimates.appointment_id", "=", appointmentId)

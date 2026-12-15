@@ -191,6 +191,22 @@ async function seed() {
       { key: 107, ref: "REMQA-L07", name: "REMQA archived lead (suppressed)", stage: "Send Quotation", outcome: "Awaiting Customer", dateOffset: -1, archived: true },
       { key: 108, ref: "REMQA-L08", name: "REMQA declined lead (suppressed)", stage: "Send Quotation", outcome: "Customer Declined", dateOffset: -1 },
     ];
+    // Phase 18D: the customer is the lead's identity, so each scenario lead
+    // gets its own customer carrying the scenario label (one live lead per
+    // customer since Phase 18B).
+    const leadCustomer = (leadKey: number) => id(600 + leadKey);
+    const existingLeadCustomers = await existing(
+      "customers",
+      leads.map((l) => leadCustomer(l.key)),
+    );
+    for (const l of leads.filter(
+      (l) => !existingLeadCustomers.has(leadCustomer(l.key)),
+    )) {
+      await trx
+        .insertInto("customers")
+        .values({ id: leadCustomer(l.key), name: l.name })
+        .execute();
+    }
     const existingLeads = await existing(
       "leads",
       leads.map((l) => id(l.key)),
@@ -201,13 +217,11 @@ async function seed() {
         .values({
           id: id(l.key),
           lead_ref: l.ref,
-          name: l.name,
-          mobile: "90000011",
           contact_channel: "Telegram",
           source: "Other",
           inbound_outbound: "Inbound",
           primary_product: "Curtains",
-          customer_id: CUSTOMER,
+          customer_id: leadCustomer(l.key),
           funnel_stage: l.stage,
           lead_status: l.stage === "Lost" ? "Closed – Lost" : "Active",
           closure_reason: l.closure ?? null,
@@ -347,7 +361,8 @@ async function seed() {
         .insertInto("orders")
         .values({
           id: id(o.key),
-          customer_id: CUSTOMER,
+          // An order filed on a lead belongs to that lead's customer.
+          customer_id: o.leadKey ? leadCustomer(o.leadKey) : CUSTOMER,
           consultant_id: id(PROFILES.consultant.key),
           lead_id: o.leadKey ? id(o.leadKey) : null,
           development: "REMQA Residences",

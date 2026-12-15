@@ -46,7 +46,14 @@ async function main() {
     await client.query("begin");
     if (apply) await client.query("set local lock_timeout = '5s'");
     if (apply) await client.query("lock table leads in share row exclusive mode");
-    const existing: RecordData[] = (await client.query("select * from leads")).rows;
+    // Phase 18D: name, mobile and Telegram chat belong to the lead's customer
+    // (the leads columns are stale mirrors being retired). Read them from the
+    // customer, under the names the matching below uses.
+    const existing: RecordData[] = (await client.query(`select l.*, c.name as customer_name,
+        c.mobile as customer_mobile, c.telegram_chat_id as customer_telegram_chat_id
+      from leads l join customers c on c.id = l.customer_id`)).rows
+      .map(({ customer_name, customer_mobile, customer_telegram_chat_id, ...lead }) =>
+        ({ ...lead, name: customer_name, mobile: customer_mobile, telegram_chat_id: customer_telegram_chat_id }));
     // Phase 18B: once a non-draft current-cycle job exists, the job owns the
     // lead stage — the same input set the derive/guard uses, declined jobs
     // included. The workbook may still sync independent lead fields, but its
@@ -58,7 +65,11 @@ async function main() {
     const baselineIds = new Set((await client.query("select lead_id from lead_import_baselines")).rows.map(r=>r.lead_id));
     const profiles: RecordData[] = (await client.query("select id, full_name, is_presales_owner from profiles where is_active")).rows;
     const presales = profiles.find(p => p.is_presales_owner)?.id;
-    const plans: { row: number; current?: RecordData; patch: RecordData; appointment: string | null; followups: number | null; resolveCustomer?: boolean }[] = [];
+    // The workbook's name/mobile/Telegram (identity) resolve a new lead's
+    // customer and are checked against an existing lead's customer; they are
+    // never written to the lead (patch).
+    type WorkbookIdentity = { name: string | null; mobile: string | null; telegram_chat_id: string | null };
+    const plans: { row: number; current?: RecordData; patch: RecordData; identity: WorkbookIdentity; appointment: string | null; followups: number | null; resolveCustomer?: boolean }[] = [];
     const issues: string[] = [], skipped: number[] = [];
     const seen = new Set<string>();
     const enumValue = (r: ExcelJS.Row, col: number, allowed: readonly string[]) => {
@@ -88,8 +99,8 @@ async function main() {
       seen.add(key);
       if (!current && !name) { issues.push(`Row ${n}: new lead without name`); return; }
       const patch: RecordData = { funnel_stage: stage };
-      if (name) patch.name = name;
-      const direct = { mobile: 25, development: 24, interaction_summary: 13, historical_summary: 35, action_detail: 10, telegram_chat_id: 34 };
+      const identity: WorkbookIdentity = { name: name || null, mobile: text(r.getCell(25)) || null, telegram_chat_id: text(r.getCell(34)) || null };
+      const direct = { development: 24, interaction_summary: 13, historical_summary: 35, action_detail: 10 };
       for (const [field, col] of Object.entries(direct)) if (text(r.getCell(col))) patch[field] = text(r.getCell(col));
       if (current?.historical_summary && patch.historical_summary && !current.historical_summary.includes(patch.historical_summary)) patch.historical_summary = current.historical_summary + "\n" + patch.historical_summary;
       else if (current?.historical_summary && patch.historical_summary) patch.historical_summary = current.historical_summary;
@@ -142,7 +153,7 @@ async function main() {
         const summary = patch.historical_summary ?? current?.historical_summary ?? "";
         if (!summary.includes(note)) patch.historical_summary = [summary, note].filter(Boolean).join("\n");
       }
-      plans.push({ row:n, current, patch, appointment: date(r.getCell(27), true), followups: typeof attempts === "number" ? attempts : null });
+      plans.push({ row:n, current, patch, identity, appointment: date(r.getCell(27), true), followups: typeof attempts === "number" ? attempts : null });
     });
     // Identity rules (Phase 18A): a new lead, or an existing lead with no
     // customer, resolves its customer by mobile key / Telegram chat id. A new
@@ -157,18 +168,18 @@ async function main() {
       live.find(c => (keyValue && c.mobile_key === keyValue) || (telegram && c.telegram_chat_id === telegram));
     const newKeys = new Map<string, number>();
     for (const plan of plans) {
-      const mobile = plan.patch.mobile ?? plan.current?.mobile ?? null;
-      const telegram = normalizeTelegramChatId(plan.patch.telegram_chat_id ?? plan.current?.telegram_chat_id ?? null);
+      const mobile = plan.identity.mobile ?? plan.current?.mobile ?? null;
+      const telegram = normalizeTelegramChatId(plan.identity.telegram_chat_id ?? plan.current?.telegram_chat_id ?? null);
       const keyValue = mobileKey(mobile);
       if (plan.current?.customer_id) {
-        if (plan.patch.mobile && plan.patch.mobile !== plan.current.mobile && keyValue) {
+        if (plan.identity.mobile && plan.identity.mobile !== plan.current.mobile && keyValue) {
           const other = live.find(c => c.mobile_key === keyValue && c.id !== plan.current!.customer_id);
           if (other) issues.push(`Row ${plan.row}: new mobile matches customer ${other.name}${other.lead_ref ? `, lead ${other.lead_ref}` : ""} — link them in the CRM first`);
         }
         continue;
       }
       plan.resolveCustomer = true;
-      if (plan.current) continue; // existing lead without a customer: resolved like repair step 2
+      if (plan.current) continue; // existing lead without a customer (none since 18A: the join above requires one)
       const match = holder(keyValue, telegram);
       if (match?.lead_ref) issues.push(`Row ${plan.row}: ${match.name} already has lead ${match.lead_ref} — update that lead instead of adding another`);
       for (const identity of [keyValue && `m:${keyValue}`, telegram && `t:${telegram}`]) {
@@ -181,7 +192,14 @@ async function main() {
     const changes: Record<string, number> = {};
     const same = (a: unknown, b: unknown) => a instanceof Date ? (typeof b === "string" && b.length === 10 ? a.toISOString().slice(0, 10) === b : a.toISOString() === b) : a === b;
     for (const plan of plans) for (const [key,value] of Object.entries(plan.patch)) if (!same(plan.current?.[key], value)) changes[key] = (changes[key] ?? 0) + 1;
-    console.log(JSON.stringify({ mode: apply ? "APPLY" : "DRY RUN", digest, workbookLeads: plans.length, matched: plans.filter(p=>p.current).length, new: plans.filter(p=>!p.current).length, customersToResolve: plans.filter(p=>p.resolveCustomer).length, skippedNonLeadRows:skipped, issues, fieldsChanged:changes, appointmentRows: plans.filter(p=>p.appointment).map(p=>p.row), followupConflicts: plans.filter(p=>p.current && p.followups !== null && p.current.unanswered_followups !== p.followups).map(p=>p.row), jobOwnedStageRows, unmatchedExisting: existing.filter(l=>!l.is_archived && !plans.some(p=>p.current?.id===l.id)).length }, null, 2));
+    // A matched lead's workbook name/mobile/Telegram that differs from its
+    // customer is not synced (customer edits go through the CRM); listed so the
+    // difference is not silent.
+    const identityNotSynced = plans.filter(p => p.current && (
+      (p.identity.name && p.identity.name !== String(p.current.name ?? "").trim())
+      || (p.identity.mobile && mobileKey(p.identity.mobile) !== mobileKey(p.current.mobile))
+      || (p.identity.telegram_chat_id && normalizeTelegramChatId(p.identity.telegram_chat_id) !== (p.current.telegram_chat_id ?? null)))).map(p => p.row);
+    console.log(JSON.stringify({ mode: apply ? "APPLY" : "DRY RUN", digest, workbookLeads: plans.length, matched: plans.filter(p=>p.current).length, new: plans.filter(p=>!p.current).length, customersToResolve: plans.filter(p=>p.resolveCustomer).length, skippedNonLeadRows:skipped, issues, fieldsChanged:changes, identityNotSynced, appointmentRows: plans.filter(p=>p.appointment).map(p=>p.row), followupConflicts: plans.filter(p=>p.current && p.followups !== null && p.current.unanswered_followups !== p.followups).map(p=>p.row), jobOwnedStageRows, unmatchedExisting: existing.filter(l=>!l.is_archived && !plans.some(p=>p.current?.id===l.id)).length }, null, 2));
     if (issues.length) throw new Error("Sync blocked by validation issues; no changes made");
     if (!apply) { await client.query("rollback"); return; }
     let inserted = 0, updated = 0, unchanged = 0;
@@ -192,11 +210,11 @@ async function main() {
       if (!changed && !plan.resolveCustomer && current && baselineIds.has(current.id)) { unchanged++; continue; }
       if (plan.resolveCustomer) {
         const resolved = await findOrCreateCustomer(identityTrx, {
-          name: patch.name ?? current?.name,
-          mobile: patch.mobile ?? current?.mobile ?? null,
+          name: plan.identity.name ?? current?.name,
+          mobile: plan.identity.mobile ?? current?.mobile ?? null,
           // A non-numeric workbook value is not an identity (and the strict
           // app parser would refuse it): pass the normalised chat id or null.
-          telegramChatId: normalizeTelegramChatId(patch.telegram_chat_id ?? current?.telegram_chat_id ?? null),
+          telegramChatId: normalizeTelegramChatId(plan.identity.telegram_chat_id ?? current?.telegram_chat_id ?? null),
           createdBy: patch.owner_id ?? current?.owner_id ?? presales ?? null,
         });
         patch.customer_id = resolved.customerId;

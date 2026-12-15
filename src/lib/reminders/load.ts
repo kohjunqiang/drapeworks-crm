@@ -92,9 +92,11 @@ export async function loadReminders(args: {
     const leadConfig = rules.get(PRE_SALES_RULE_KEY);
     const leadRows = await db
       .selectFrom("leads")
+      // Phase 18D: the customer is the lead's identity.
+      .innerJoin("customers", "customers.id", "leads.customer_id")
       .select([
         "leads.id",
-        "leads.name",
+        "customers.name as name",
         "leads.lead_ref",
         "leads.funnel_stage",
         "leads.last_outcome",

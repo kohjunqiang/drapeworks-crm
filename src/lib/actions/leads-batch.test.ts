@@ -8,7 +8,9 @@ const mocks = vi.hoisted(() => ({
   updates: [] as Record<string, unknown>[],
   updateResult: { id: "x" } as { id: string } | undefined,
   inserts: [] as { table: string; values: Record<string, unknown> }[],
-  findOrCreateCustomer: vi.fn(), setCustomerContact: vi.fn(), findCollision: vi.fn(),
+  setCustomerContact: vi.fn(), findCollision: vi.fn(),
+  // The leads select builder of the current test, for join/select/lock assertions.
+  leadQuery: {} as Record<string, ReturnType<typeof vi.fn>>,
   // Current-cycle non-draft jobs, each with its lead_id (Phase 18 §D).
   jobs: [] as Record<string, unknown>[],
 }));
@@ -18,7 +20,6 @@ vi.mock("next/navigation", () => ({ redirect: vi.fn() }));
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.requireRole }));
 vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction, selectFrom: mocks.selectFrom } }));
 vi.mock("@/lib/customers/identity", () => ({
-  findOrCreateCustomer: mocks.findOrCreateCustomer,
   setCustomerContact: mocks.setCustomerContact,
   findCollision: mocks.findCollision,
   identityWriteError: (error: unknown) => error,
@@ -27,6 +28,7 @@ vi.mock("@/lib/customers/identity", () => ({
 }));
 vi.mock("@/lib/zoho/salutation-sync", () => ({ queueZohoSalutationSync: vi.fn(), syncZohoSalutation: vi.fn() }));
 
+import { UserFacingError } from "@/lib/user-facing-error";
 import { getLeadBatchEditData, saveLeadBatch } from "./leads-batch";
 
 const idA = "00000000-0000-4000-8000-00000000000a";
@@ -35,16 +37,19 @@ const idC = "00000000-0000-4000-8000-00000000000c";
 const owner = "00000000-0000-4000-8000-000000000002";
 const version = "2026-08-31T10:00:00.123Z";
 
+// A joined lead + customer row: `name` and `mobile` are the customer's
+// (selected as customers.name / customers.mobile); the lead has none.
 const row = (id: string, over: Record<string, unknown> = {}) => ({
   id, updated_at: new Date(version), is_archived: false,
-  name: "Customer", funnel_stage: "Qualify Lead", closure_reason: null,
+  funnel_stage: "Qualify Lead", closure_reason: null,
   last_outcome: null, next_action_date_text: null, move_in_date_text: null,
-  action_detail: null, mobile: null, development: null, inbound_outbound: null,
+  action_detail: null, development: null, inbound_outbound: null,
   contact_channel: "Other", source: null, primary_product: null, keys_collected: null,
   interaction_summary: null, historical_summary: null,
   renovation_buying_stage: null, engagement_quality: null,
   estimated_value_cents: null, assigned_consultant_id: owner, owner_id: owner,
-  customer_id: `customer-${id.slice(-1)}`, telegram_chat_id: null,
+  customer_id: `customer-${id.slice(-1)}`,
+  name: "Customer", mobile: null,
   ...over,
 });
 const item = (id: string, patch: Record<string, unknown>, expected = version) =>
@@ -58,17 +63,18 @@ beforeEach(() => {
   mocks.inserts = [];
   mocks.jobs = [];
   mocks.requireRole.mockResolvedValue({ user: { id: owner }, profile: { role: "consultant" } });
-  mocks.findOrCreateCustomer.mockImplementation(async (_trx: unknown, input: { name: string }) => ({ customerId: `customer-${input.name}`, matchedBy: null, savedName: input.name }));
   mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-a", changed: false, nameOrSalutationChanged: false });
   mocks.findCollision.mockResolvedValue(null);
   let requestedIds: string[] | null = null;
   const select = {
+    innerJoin: vi.fn().mockReturnThis(),
     select: vi.fn().mockReturnThis(),
-    where: vi.fn((...args: unknown[]) => { if (args[0] === "id" && args[1] === "in") requestedIds = args[2] as string[]; return select; }),
+    where: vi.fn((...args: unknown[]) => { if (args[0] === "leads.id" && args[1] === "in") requestedIds = args[2] as string[]; return select; }),
     orderBy: vi.fn().mockReturnThis(), forUpdate: vi.fn().mockReturnThis(),
     execute: vi.fn(async () => Object.values(mocks.rows).filter(row => !requestedIds || requestedIds.includes(row.id as string))),
     executeTakeFirstOrThrow: vi.fn(async () => mocks.rows[idA]),
   };
+  mocks.leadQuery = select;
   const jobsSelect: Record<string, unknown> = {};
   jobsSelect.innerJoin = vi.fn(() => jobsSelect);
   jobsSelect.select = vi.fn(() => jobsSelect);
@@ -104,11 +110,20 @@ describe("saveLeadBatch", () => {
       item(idB, { mobile: "9123 4567", next_action_date: "2026-12-01" }),
     ] });
     expect(result).toEqual({ ok: true, saved: [idA, idB], skipped: [] });
+    // Name and mobile go to each lead's customer, based on the customer's
+    // values as the batch read them; the lead never carries them.
+    expect(mocks.setCustomerContact).toHaveBeenCalledTimes(2);
+    expect(mocks.setCustomerContact).toHaveBeenNthCalledWith(1, expect.anything(), "customer-a",
+      { name: "Renamed A" }, { base: { name: "Customer", mobile: null } });
+    expect(mocks.setCustomerContact).toHaveBeenNthCalledWith(2, expect.anything(), "customer-b",
+      { mobile: "+6591234567" }, { base: { name: "Other", mobile: null } });
     expect(mocks.updates).toHaveLength(2);
-    expect(mocks.updates[0].set).toMatchObject({ name: "Renamed A" });
-    expect(mocks.updates[1].set).toMatchObject({ mobile: "+6591234567", next_action_date: "2026-12-01" });
+    expect(mocks.updates[1].set).toMatchObject({ next_action_date: "2026-12-01" });
     for (const update of mocks.updates) {
       expect(update.set).toHaveProperty("updated_at");
+      expect(update.set).not.toHaveProperty("name");
+      expect(update.set).not.toHaveProperty("mobile");
+      expect(update.set).not.toHaveProperty("customer_id");
       expect(update.set).not.toHaveProperty("funnel_stage");
       expect(update.set).not.toHaveProperty("closure_reason");
       expect(update.set).not.toHaveProperty("lead_status");
@@ -124,9 +139,34 @@ describe("saveLeadBatch", () => {
   it("skips an unchanged selected lead without timestamp or audit writes", async () => {
     const result = await saveLeadBatch({ leads: [item(idA, { name: "Customer" })] });
     expect(result).toEqual({ ok: true, saved: [], skipped: [idA] });
+    expect(mocks.setCustomerContact).not.toHaveBeenCalled();
     expect(mocks.updateTable).not.toHaveBeenCalled();
     expect(mocks.insertInto).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("updates the customer and bumps the lead version for a contact-only row instead of skipping it", async () => {
+    const result = await saveLeadBatch({ leads: [item(idA, { name: "Renamed A", mobile: "9123 4567" })] });
+    expect(result).toEqual({ ok: true, saved: [idA], skipped: [] });
+    expect(mocks.setCustomerContact).toHaveBeenCalledWith(expect.anything(), "customer-a",
+      { name: "Renamed A", mobile: "+6591234567" }, { base: { name: "Customer", mobile: null } });
+    // The lead update still runs — only its version moves — so another form
+    // holding the old expected_updated_at is refused.
+    expect(mocks.updates).toHaveLength(1);
+    expect(Object.keys(mocks.updates[0].set as object)).toEqual(["updated_at"]);
+    expect(mocks.updateWhere).toHaveBeenNthCalledWith(1, "id", "=", idA);
+    expect(mocks.inserts).toEqual([
+      { table: "lead_interactions", values: expect.objectContaining({ lead_id: idA, interaction_type: "Note" }) },
+    ]);
+    expect(mocks.revalidatePath).toHaveBeenCalledWith(`/leads/${idA}`);
+  });
+
+  it("treats a formatting-only mobile edit as no change", async () => {
+    mocks.rows[idA] = row(idA, { mobile: "+6591234567" });
+    const result = await saveLeadBatch({ leads: [item(idA, { mobile: "9123 4567" })] });
+    expect(result).toEqual({ ok: true, saved: [], skipped: [idA] });
+    expect(mocks.setCustomerContact).not.toHaveBeenCalled();
+    expect(mocks.updateTable).not.toHaveBeenCalled();
   });
 
   it("does not block an unchanged legacy closed lead that is missing its reason", async () => {
@@ -294,19 +334,32 @@ describe("saveLeadBatch", () => {
     expect(mocks.updates[0].set).toMatchObject({ action_detail: multiline });
   });
 
-  it("maps a raced one-live-lead unique violation to a definitive batch error", async () => {
-    mocks.rows[idA] = row(idA, { customer_id: null });
-    mocks.findOrCreateCustomer.mockRejectedValue(Object.assign(new Error("duplicate key"), {
-      code: "23505",
-      constraint: "leads_one_live_per_customer_idx",
-    }));
+  it("maps a customer identity refusal to a definitive batch error", async () => {
+    mocks.setCustomerContact.mockRejectedValue(new UserFacingError("Someone else is saving this customer — try again."));
     const result = await saveLeadBatch({ leads: [item(idA, { name: "Renamed" })] });
     expect(result).toEqual({ ok: false, errors: [{
       leadId: "", kind: "validation",
-      message: "This customer already has an open lead. Reload the page and open it instead.",
+      message: "Someone else is saving this customer — try again.",
     }] });
     expect(mocks.updateTable).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("refuses a mobile that belongs to another customer without writing", async () => {
+    mocks.findCollision.mockResolvedValue({ customerId: "customer-z", name: "Zed", leadId: null, leadRef: null });
+    const result = await saveLeadBatch({ leads: [item(idA, { mobile: "9123 4567" })] });
+    expect(result).toEqual({ ok: false, errors: [{
+      leadId: idA, kind: "validation", field: "mobile", message: "Matches Zed. Open the lead to link them.",
+    }] });
+    expect(mocks.findCollision).toHaveBeenCalledWith(expect.anything(), "customer-a", "+6591234567", null);
+    expect(mocks.setCustomerContact).not.toHaveBeenCalled();
+    expect(mocks.updateTable).not.toHaveBeenCalled();
+  });
+
+  it("locks only the lead rows while reading the joined customer", async () => {
+    await saveLeadBatch({ leads: [item(idA, { name: "Renamed" })] });
+    expect(mocks.leadQuery.innerJoin).toHaveBeenCalledWith("customers", "customers.id", "leads.customer_id");
+    expect(mocks.leadQuery.forUpdate).toHaveBeenCalledWith("leads");
   });
 
   it("propagates the role guard before opening a transaction", async () => {
@@ -323,6 +376,16 @@ describe("getLeadBatchEditData", () => {
       id: idA, updated_at: new Date(version).toISOString(), name: "Customer",
     })]);
     expect(mocks.requireRole).toHaveBeenCalledWith(["consultant", "admin"]);
+  });
+
+  it("reads name and mobile from the customer, never the lead mirrors", async () => {
+    await getLeadBatchEditData({ lead_ids: [idA] });
+    expect(mocks.leadQuery.innerJoin).toHaveBeenCalledWith("customers", "customers.id", "leads.customer_id");
+    const columns = mocks.leadQuery.select.mock.calls[0][0] as unknown[];
+    expect(columns).toEqual(expect.arrayContaining(["customers.name as name", "customers.mobile as mobile", "leads.id", "leads.updated_at"]));
+    for (const retired of ["name", "mobile", "telegram_chat_id", "leads.name", "leads.mobile", "leads.telegram_chat_id", "id", "updated_at"]) {
+      expect(columns).not.toContain(retired);
+    }
   });
 });
 

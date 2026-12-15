@@ -13,8 +13,23 @@ import { withLeadValue } from "@/lib/leads/priority";
 export default async function Page({ params }: { params: Promise<{ leadId: string }> }) {
   await requireRole(["consultant", "admin"]);
   const id = (await params).leadId;
-  const lead = await db.selectFrom("leads").selectAll().select(sql<string | null>`move_in_date::text`.as("move_in_date_text")).where("id", "=", id).executeTakeFirst();
-  if (!lead) notFound();
+  // Phase 18D: the customer is the lead's identity, so the title and the
+  // Details form show its name, mobile and Telegram chat, not the retiring
+  // leads copies.
+  const leadRow = await db.selectFrom("leads")
+    .innerJoin("customers", "customers.id", "leads.customer_id")
+    .selectAll("leads")
+    .select([
+      "customers.name as customer_name",
+      "customers.mobile as customer_mobile",
+      "customers.telegram_chat_id as customer_telegram_chat_id",
+      sql<string | null>`leads.move_in_date::text`.as("move_in_date_text"),
+    ])
+    .where("leads.id", "=", id)
+    .executeTakeFirst();
+  if (!leadRow) notFound();
+  const { customer_name, customer_mobile, customer_telegram_chat_id, ...leadFields } = leadRow;
+  const lead = { ...leadFields, name: customer_name, mobile: customer_mobile, telegram_chat_id: customer_telegram_chat_id };
   // Phase 18: a merged-away lead is an earlier cycle of its survivor.
   if (lead.merged_into_lead_id) {
     const survivor = await survivorLeadId(db, lead.merged_into_lead_id);

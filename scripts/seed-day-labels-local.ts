@@ -72,7 +72,7 @@ async function seed() {
         ).map((row) => row.id),
       );
 
-    // ── shared customer ────────────────────────────────────────────────
+    // ── shared customer (owns the order fixtures) ──────────────────────
     if (!(await existing("customers", [CUSTOMER_ID])).has(CUSTOMER_ID)) {
       await trx
         .insertInto("customers")
@@ -97,6 +97,18 @@ async function seed() {
       { key: 112, ref: "DAYLABEL-QA-L12", name: "DAYLABEL-QA archived (suppressed)" },
       { key: 113, ref: "DAYLABEL-QA-L13", name: "DAYLABEL-QA Won (suppressed)" },
     ];
+    // Phase 18D: the customer is the lead's identity, so each scenario lead
+    // gets its own customer carrying the scenario label (one live lead per
+    // customer since Phase 18B). The lead's appointments belong to it too.
+    const leadCustomer = (leadKey: number) => id(1000 + leadKey);
+    const existingLeadCustomers = await existing("customers", leads.map((lead) => leadCustomer(lead.key)));
+    for (const lead of leads.filter((lead) => !existingLeadCustomers.has(leadCustomer(lead.key)))) {
+      await trx
+        .insertInto("customers")
+        .values({ id: leadCustomer(lead.key), name: lead.name })
+        .onConflict((oc) => oc.column("id").doNothing())
+        .execute();
+    }
     const existingLeads = await existing("leads", leads.map((lead) => id(lead.key)));
     for (const lead of leads.filter((lead) => !existingLeads.has(id(lead.key)))) {
       await trx
@@ -104,12 +116,9 @@ async function seed() {
         .values({
           id: id(lead.key),
           // Phase 18A: every lead belongs to a customer (leads.customer_id is
-          // NOT NULL). The fixture customer above also owns these leads'
-          // appointments and orders, so lead and children agree.
-          customer_id: CUSTOMER_ID,
+          // NOT NULL).
+          customer_id: leadCustomer(lead.key),
           lead_ref: lead.ref,
-          name: lead.name,
-          mobile: "90000002",
           contact_channel: "Telegram",
           source: "Other",
           inbound_outbound: "Inbound",
@@ -148,7 +157,7 @@ async function seed() {
         .insertInto("appointments")
         .values({
           id: id(appt.key),
-          customer_id: CUSTOMER_ID,
+          customer_id: leadCustomer(appt.leadKey),
           lead_id: id(appt.leadKey),
           scheduled_at: appt.at,
           status: "completed",
@@ -163,7 +172,7 @@ async function seed() {
         .insertInto("appointments")
         .values({
           id: id(220),
-          customer_id: CUSTOMER_ID,
+          customer_id: leadCustomer(109),
           lead_id: id(109),
           scheduled_at: daysAhead(5),
           status: "scheduled",

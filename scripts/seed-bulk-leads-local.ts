@@ -40,19 +40,19 @@ async function main() {
     // Phase 18A: every lead has a customer, resolved by the identity rules
     // (a re-run matches the customer by mobile instead of creating another).
     const { customerId } = await findOrCreateCustomer(trx as unknown as Transaction<DB>, { name, mobile, createdBy: TESTER });
+    // Phase 18D: identity lives on the customer and the value on
+    // estimated_value_cents; the lead carries neither name/mobile nor quote facts.
     await sql`
       insert into leads (
-        customer_id, lead_ref, name, mobile, development, contact_channel, source, inbound_outbound,
+        customer_id, lead_ref, development, contact_channel, source, inbound_outbound,
         primary_product, owner_id, assigned_consultant_id, lead_status, funnel_stage,
         closure_reason, last_outcome, first_initiated_at, next_action_date, move_in_date,
-        action_detail, interaction_summary, historical_summary, latest_quote_note,
-        quotation_breakdown, keys_collected, renovation_buying_stage, engagement_quality,
-        latest_quote_cents
+        action_detail, interaction_summary, historical_summary,
+        keys_collected, renovation_buying_stage, engagement_quality,
+        estimated_value_cents
       ) values (
         ${customerId}::uuid,
         ${`BULK-QA-${String(index).padStart(3, "0")}`},
-        ${name},
-        ${mobile},
         ${`QA Residences Block ${index}`},
         ${channels[index % channels.length]}::lead_contact_channel,
         ${sources[index % sources.length]}::lead_source,
@@ -69,8 +69,6 @@ async function main() {
         ${`Follow up on batch case ${index}`},
         ${`Synthetic summary ${index}`},
         ${index % 5 === 0 ? `Historical note ${index}` : null},
-        ${index % 6 === 0 ? `Quote note ${index}` : null},
-        ${index % 6 === 0 ? `2 curtains, 1 mesh — case ${index}` : null},
         ${index % 2 === 0},
         ${buyingStages[index % buyingStages.length]}::lead_buying_stage,
         ${qualities[index % qualities.length]}::lead_engagement_quality,

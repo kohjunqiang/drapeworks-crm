@@ -7,7 +7,7 @@ import { db } from "@/lib/db/kysely";
 import { liveLeadSql } from "@/lib/leads/live-lead";
 import { executeConfirmedCustomerLink } from "@/lib/customers/confirm-link";
 import { describeCollision } from "@/lib/customers/collision";
-import { findOrCreateCustomer, lockLiveCustomer, mobileEditCollision, setCustomerContact, type IdentityCollision } from "@/lib/customers/identity";
+import { lockLiveCustomer, mobileEditCollision, setCustomerContact, type IdentityCollision } from "@/lib/customers/identity";
 import { abortWith, runAtomicAction } from "@/lib/customers/atomic";
 import type { Transaction } from "kysely";
 import type { DB } from "@/lib/db/schema";
@@ -28,11 +28,11 @@ export async function bookAppointment(input:unknown):Promise<BookingResult>{
   let zohoCustomerId:string|null=null;
   const postCommitAppointmentIds:string[]=[];
   // Every refusal below aborts the transaction (abortWith), so a confirmed
-  // Link merge or a find-or-create never commits without the booking.
+  // Link merge or a contact edit never commits without the booking.
   const outcome:BookingResult=await runAtomicAction(()=>db.transaction().execute(async (trx):Promise<BookingResult>=>{
     const occurredAt=new Date();const scheduledAt=sgInstant(p.date,p.time);
     const before=await trx.selectFrom("leads")
-      .select(["funnel_stage","last_outcome","next_action_date","is_archived","customer_id","name","mobile","telegram_chat_id","updated_at"])
+      .select(["funnel_stage","last_outcome","next_action_date","is_archived","customer_id","updated_at"])
       .where("id","=",p.lead_id).forUpdate().executeTakeFirst();
     if(!before||before.is_archived)return abortWith({ok:false as const,error:"This lead is no longer available"});
     if(isClosedLeadStage(before.funnel_stage))return abortWith({ok:false as const,error:`This lead is closed (${before.funnel_stage}). Reopen it before booking an appointment.`});
@@ -43,13 +43,19 @@ export async function bookAppointment(input:unknown):Promise<BookingResult>{
       .where("id","=",p.consultant_id).where("is_active","=",true)
       .where("role","in",["consultant","admin"]).executeTakeFirst();
     if(!consultant)return abortWith({ok:false as const,error:"Select an active consultant"});
-    if(p.customer.mode==="new"&&!p.customer.mobile&&!before.mobile&&!before.telegram_chat_id){
+    // The lead's identity is its customer C (Phase 18D: leads carry no
+    // name/mobile). Read once, before any Link, so an untouched field is
+    // compared against what the form showed and a confirmed Link never renames
+    // the survivor. A plain read: setCustomerContact takes the customer locks.
+    const shown=await trx.selectFrom("customers").select(["name","mobile","telegram_chat_id"])
+      .where("id","=",before.customer_id).executeTakeFirstOrThrow();
+    if(p.customer.mode==="new"&&!p.customer.mobile&&!shown.mobile&&!shown.telegram_chat_id){
       return abortWith({ok:false as const,error:"Enter a mobile number for this customer before booking"});
     }
 
-    // The lead's customer C (null only before repair step 2). The picker never
-    // repoints C silently: a different customer is a collision that needs a
-    // confirmed Link (merge), refused or deferred to an admin otherwise.
+    // The picker never repoints C silently: a different customer is a
+    // collision that needs a confirmed Link (merge), refused or deferred to an
+    // admin otherwise.
     let customerId=before.customer_id;
     const collisionResult=async(target:IdentityCollision)=>abortWith(await describeCollision(trx,customerId,target,actorRole));
     const linkTo=async(target:IdentityCollision)=>{
@@ -66,7 +72,7 @@ export async function bookAppointment(input:unknown):Promise<BookingResult>{
     };
 
     if(p.customer.mode==="existing"){
-      if(customerId&&customerId!==p.customer.customer_id){
+      if(customerId!==p.customer.customer_id){
         const picked=await trx.selectFrom("customers").select(["id","name","merged_into_id"])
           .where("id","=",p.customer.customer_id).executeTakeFirst();
         if(!picked||picked.merged_into_id)return abortWith({ok:false as const,error:"This customer is no longer available. Search again."});
@@ -74,44 +80,35 @@ export async function bookAppointment(input:unknown):Promise<BookingResult>{
       }else{
         customerId=(await lockLiveCustomer(trx,p.customer.customer_id)).id;
       }
-    }else if(customerId){
+    }else{
       const nextMobile=p.customer.mobile;
-      const collision=await mobileEditCollision(trx,customerId,nextMobile,before.mobile);
+      const collision=await mobileEditCollision(trx,customerId,nextMobile,shown.mobile);
       if(collision)customerId=await linkTo(collision);
       else if(p.link_customer_id)return abortWith({ok:false as const,error:"This customer match changed. Reload and try again."});
+      if(p.expected_updated_at&&before.updated_at.getTime()!==p.expected_updated_at.getTime()){
+        return abortWith({ok:false as const,error:"This lead changed since you opened it. Reload and try again."});
+      }
       const contact=await setCustomerContact(trx,customerId,{
         name:p.customer.name,
         ...(nextMobile!==undefined?{mobile:nextMobile}:{}),
         ...(p.customer.email?{email:p.customer.email}:{}),
-      },{base:{name:before.name,mobile:before.mobile}});
+      },{base:{name:shown.name,mobile:shown.mobile}});
       if(contact.collision)return collisionResult(contact.collision);
       if(contact.nameOrSalutationChanged){
         const customer=await trx.selectFrom("customers").select("salutation").where("id","=",customerId).executeTakeFirst();
         await queueZohoSalutationSync(trx,customerId,customer?.salutation??null);
         zohoCustomerId=customerId;
       }
-    }else{
-      // Lead without a customer: an automatic match links it, never renames.
-      const resolved=await findOrCreateCustomer(trx,{
-        name:p.customer.name,
-        mobile:p.customer.mobile??before.mobile,
-        telegramChatId:before.telegram_chat_id,
-        email:p.customer.email||null,
-        createdBy:session.user.id,
-      });
-      customerId=resolved.customerId;
     }
-    if(!customerId)return abortWith({ok:false as const,error:"Could not resolve this booking's customer"});
 
     const appointment=await trx.insertInto("appointments").values({lead_id:p.lead_id,customer_id:customerId,scheduled_at:scheduledAt,duration_mins:p.duration_mins,development:p.development??null,address:p.address??null,notes:p.notes??null,status:"scheduled",lead_stage_before:before.funnel_stage,lead_outcome_before:before.last_outcome,lead_action_date_before:before.next_action_date,google_sync_state:"pending",created_by:session.user.id}).returning("id").executeTakeFirstOrThrow();
     await trx.insertInto("appointment_events").values({appointment_id:appointment.id,lead_id:p.lead_id,event_type:"booked",occurred_at:occurredAt,scheduled_at:scheduledAt,created_by:session.user.id}).execute();
-    // customer_id is written only when the lead had none (or a confirmed Link
-    // moved it); never an unconditional overwrite.
+    // customer_id is never written here: a confirmed Link moves the lead with
+    // its customer.
     // Phase 18 §D: while the current enquiry has a live job the lead's stage
     // follows the job, so a follow-up appointment writes no stage.
     const followsJob=await hasLiveCurrentCycleJob(trx,p.lead_id);
     await trx.updateTable("leads").set({
-      ...(before.customer_id===null?{customer_id:customerId}:{}),
       ...(followsJob?{}:{funnel_stage:"Attend Appointment",last_outcome:"Appointment Booked"}),
       next_action_date:p.date,
       assigned_consultant_id:p.consultant_id,updated_at:new Date(),

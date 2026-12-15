@@ -37,11 +37,23 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   // All Leads with the row pinned, since a lead created straight into a closed
   // stage would be filtered out of the Active Queue.
   const justCreated = (await searchParams).created === "1";
-  const lead = await db.selectFrom("leads").selectAll().select([
-    sql<string | null>`next_action_date::text`.as("next_action_date_text"),
-    sql<string | null>`move_in_date::text`.as("move_in_date_text"),
-  ]).where("id", "=", id).executeTakeFirst();
-  if (!lead) notFound();
+  // Phase 18D: the customer is the lead's identity, so its name, mobile and
+  // Telegram chat replace the retiring leads copies (header, panels, booking).
+  const leadRow = await db.selectFrom("leads")
+    .innerJoin("customers", "customers.id", "leads.customer_id")
+    .selectAll("leads")
+    .select([
+      "customers.name as customer_name",
+      "customers.mobile as customer_mobile",
+      "customers.telegram_chat_id as customer_telegram_chat_id",
+      sql<string | null>`leads.next_action_date::text`.as("next_action_date_text"),
+      sql<string | null>`leads.move_in_date::text`.as("move_in_date_text"),
+    ])
+    .where("leads.id", "=", id)
+    .executeTakeFirst();
+  if (!leadRow) notFound();
+  const { customer_name, customer_mobile, customer_telegram_chat_id, ...leadFields } = leadRow;
+  const lead = { ...leadFields, name: customer_name, mobile: customer_mobile, telegram_chat_id: customer_telegram_chat_id };
   // Phase 18: a merged-away lead is an earlier cycle of its survivor.
   if (lead.merged_into_lead_id) {
     const survivor = await survivorLeadId(db, lead.merged_into_lead_id);

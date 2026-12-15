@@ -19,7 +19,8 @@ vi.mock("@/lib/db/kysely", () => ({ db: {} }));
 vi.mock("@/lib/customers/identity", () => ({
   findCollision: vi.fn(async () => null),
   findOrCreateCustomer: vi.fn(async () => ({ customerId: "customer-1", matchedBy: null, savedName: "Kenny" })),
-  setCustomerContact: vi.fn(async () => ({ collision: null, customerId: "customer-1", changed: true, nameOrSalutationChanged: true })),
+  // Default: a title-only change (no name/mobile written, so no lead bump).
+  setCustomerContact: vi.fn(async () => ({ collision: null, customerId: "customer-1", changed: true, nameOrSalutationChanged: true, wrote: { name: false, mobile: false } })),
   lockLiveCustomer: vi.fn(async () => ({ id: "customer-1" })),
   lockIdentityKeys: vi.fn(async () => {}),
   identityWriteError: (error: unknown) => error,
@@ -162,6 +163,7 @@ describe("resolveOrderCustomer", () => {
     const updatedTables: string[] = [];
     const updateWrites: { table: string; values: Record<string, unknown> }[] =
       [];
+    const updateWheres: { table: string; args: unknown[] }[] = [];
     const rows: Record<string, Record<string, unknown> | undefined> = {
       appointments: {
         id: "appointment-1",
@@ -174,9 +176,7 @@ describe("resolveOrderCustomer", () => {
         customer_id: leadCustomerId,
         funnel_stage: "Attend Appointment",
         is_archived: false,
-        name: "Kenny",
-        mobile: "91234567",
-        telegram_chat_id: null,
+        cycle: 1,
         updated_at: new Date("2026-12-01T00:00:00Z"),
       },
       customers: { id: "customer-1", name: "Appointment customer" },
@@ -238,6 +238,10 @@ describe("resolveOrderCustomer", () => {
           if (values) updateWrites.push({ table, values });
           return chain;
         }) as ResolveChain["set"];
+        chain.where = ((...args: unknown[]) => {
+          updateWheres.push({ table, args });
+          return chain;
+        }) as ResolveChain["where"];
         return chain;
       },
       insertInto() {
@@ -245,7 +249,7 @@ describe("resolveOrderCustomer", () => {
       },
     } as unknown as Transaction<DB>;
 
-    return { trx, selectedTables, updatedTables, updateWrites };
+    return { trx, selectedTables, updatedTables, updateWrites, updateWheres };
   }
 
   it("recovers the scheduled appointment when the lead picker sends only leadId", async () => {
@@ -302,6 +306,37 @@ describe("resolveOrderCustomer", () => {
       leadId: null,
       resyncAppointmentIds: [],
     });
+  });
+
+  // Phase 18D (review B3): the customer is the lead's identity, so a name or
+  // mobile change bumps the customer's unarchived leads (stale lead forms are
+  // refused) and never writes identity onto the lead.
+  it.each([
+    ["name", { name: true, mobile: false }],
+    ["mobile", { name: false, mobile: true }],
+  ] as const)("bumps the customer's unarchived leads when the edit wrote the %s", async (_field, wrote) => {
+    vi.mocked(setCustomerContact).mockResolvedValueOnce({
+      collision: null, customerId: "customer-1", changed: true, nameOrSalutationChanged: wrote.name, wrote,
+    });
+    const { trx, updatedTables, updateWrites, updateWheres } = fakeResolveTransaction();
+
+    await resolveOrderCustomer(trx, undefined, "lead-1", { name: "Kenny Tan", mobile: "98765432" }, "user-1");
+
+    expect(updatedTables[0]).toBe("leads");
+    const leadWrites = updateWrites.filter((write) => write.table === "leads");
+    expect(leadWrites).toEqual([{ table: "leads", values: { updated_at: expect.any(Date) } }]);
+    expect(updateWheres.filter((where) => where.table === "leads").map((where) => where.args)).toEqual([
+      ["customer_id", "=", "customer-1"],
+      ["is_archived", "=", false],
+    ]);
+  });
+
+  it("does not bump the leads when the edit wrote neither name nor mobile", async () => {
+    const { trx, updatedTables } = fakeResolveTransaction();
+
+    await resolveOrderCustomer(trx, undefined, "lead-1", { name: "Kenny", mobile: "91234567", salutation: "Dr" }, "user-1");
+
+    expect(updatedTables).toEqual(["customer_zoho_links"]);
   });
 
   it("rejects an ambiguous lead and existing-customer selection", async () => {

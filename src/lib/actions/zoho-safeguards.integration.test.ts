@@ -82,7 +82,7 @@ describe.skipIf(!url)("Zoho financial safeguards against real Postgres", () => {
     if (leadIds.length === 0) {
       leadId = randomUUID();
       leadIds.push(leadId);
-      await sql`insert into public.leads(id,customer_id,lead_ref,name,contact_channel,owner_id,lead_status,funnel_stage,first_initiated_at) values(${leadId}::uuid,${customerId}::uuid,${`SAFE-${leadId}`},'Safeguards lead','Other',${actor}::uuid,'Active','Qualify Lead',now())`.execute(db);
+      await sql`insert into public.leads(id,customer_id,lead_ref,contact_channel,owner_id,lead_status,funnel_stage,first_initiated_at) values(${leadId}::uuid,${customerId}::uuid,${`SAFE-${leadId}`},'Other',${actor}::uuid,'Active','Qualify Lead',now())`.execute(db);
     } else {
       leadId = leadIds[0];
     }

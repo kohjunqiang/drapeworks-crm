@@ -77,19 +77,17 @@ async function insertCustomer(db: Kysely<unknown>, id: string, name: string, mob
   `.execute(db);
 }
 
+// Phase 18D: the lead's name, mobile and Telegram id are its customer's.
 async function insertLead(
   db: Kysely<unknown>,
   id: string,
   ref: string,
-  name: string,
   customerId: string,
   channel: "Other" | "Telegram" | "WhatsApp",
-  mobile: string | null,
-  telegram: string | null,
 ) {
   await sql`
-    insert into public.leads(id,lead_ref,contact_channel,name,mobile,telegram_chat_id,lead_status,funnel_stage,customer_id,owner_id,assigned_consultant_id,first_initiated_at)
-    values (${id}::uuid,${ref},${channel},${name},${mobile},${telegram},'Active','Qualify Lead',${customerId}::uuid,${ACTOR}::uuid,${ACTOR}::uuid,now() - interval '20 days')
+    insert into public.leads(id,lead_ref,contact_channel,lead_status,funnel_stage,customer_id,owner_id,assigned_consultant_id,first_initiated_at)
+    values (${id}::uuid,${ref},${channel},'Active','Qualify Lead',${customerId}::uuid,${ACTOR}::uuid,${ACTOR}::uuid,now() - interval '20 days')
     on conflict (id) do nothing
   `.execute(db);
 }
@@ -168,15 +166,15 @@ async function main() {
     // Won lead with a deposited order in cycle one.
     if (!(await exists(db, "leads", L.won))) {
       await db.transaction().execute(async (trx) => {
-        await insertLead(trx, L.won, "CYCLE-WON", "Cycle Fixture Won", C.won, "WhatsApp", "00000001", null);
+        await insertLead(trx, L.won, "CYCLE-WON", C.won, "WhatsApp");
         await insertOrder(trx, { id: O.won, seq: 1, customer: C.won, lead: L.won, price: 420000, deposit: 210000 });
         await statusEvent(trx, O.won, "quotation_sent", "fixture quotation sent");
         await statusEvent(trx, O.won, "deposit_received", "fixture deposit received");
         await insertQuotation(trx, { id: Q.won, order: O.won, key: "cycle-won", total: 420000, sent: true });
+        // Phase 18D: the quote facts are the sent Q.won quotation above.
         await sql`
           update public.leads
-             set funnel_stage='Won', last_outcome='Customer Confirmed', estimated_value_cents=420000,
-                 latest_quote_cents=420000, quotation_sent_at=now() - interval '2 days'
+             set funnel_stage='Won', last_outcome='Customer Confirmed', estimated_value_cents=420000
            where id=${L.won}::uuid
         `.execute(trx);
       });
@@ -186,7 +184,7 @@ async function main() {
     // Lost lead with a declined quote.
     if (!(await exists(db, "leads", L.lost))) {
       await db.transaction().execute(async (trx) => {
-        await insertLead(trx, L.lost, "CYCLE-LOST", "Cycle Fixture Lost", C.lost, "WhatsApp", "00000002", null);
+        await insertLead(trx, L.lost, "CYCLE-LOST", C.lost, "WhatsApp");
         await insertOrder(trx, { id: O.lost, seq: 2, customer: C.lost, lead: L.lost, price: 260000 });
         await statusEvent(trx, O.lost, "quotation_sent", "fixture quotation sent");
         await statusEvent(trx, O.lost, "quotation_sent", "fixture decline note");
@@ -207,7 +205,7 @@ async function main() {
     // Live sent quote plus a separate mesh draft on the same current cycle.
     if (!(await exists(db, "leads", L.live))) {
       await db.transaction().execute(async (trx) => {
-        await insertLead(trx, L.live, "CYCLE-LIVE", "Cycle Fixture Live Quote", C.live, "WhatsApp", "00000003", null);
+        await insertLead(trx, L.live, "CYCLE-LIVE", C.live, "WhatsApp");
         await insertOrder(trx, { id: O.liveQuote, seq: 3, customer: C.live, lead: L.live, price: 318000 });
         await statusEvent(trx, O.liveQuote, "quotation_sent", "fixture live quotation");
         await insertQuotation(trx, { id: Q.live, order: O.liveQuote, key: "cycle-live", total: 318000, sent: true });
@@ -223,10 +221,11 @@ async function main() {
           values (${MESH_PANEL}::uuid,${MESH_ROOM}::uuid,1,184,210,'Double','Synthetic mesh draft fixture')
           on conflict (id) do nothing
         `.execute(trx);
+        // Phase 18D: the sent date and validity come from the sent Q.live
+        // quotation above (sent_at, expiry_date), not from the lead.
         await sql`
           update public.leads
-             set funnel_stage='Decision Pending',last_outcome='Quotation Sent',estimated_value_cents=318000,
-                 quotation_sent_at=now() - interval '2 days',quote_valid_days=7
+             set funnel_stage='Decision Pending',last_outcome='Quotation Sent',estimated_value_cents=318000
            where id=${L.live}::uuid
         `.execute(trx);
       });
@@ -236,7 +235,7 @@ async function main() {
     // Unresponsive lead: two unanswered outbound follow-ups in the current cycle.
     if (!(await exists(db, "leads", L.unresponsive))) {
       await db.transaction().execute(async (trx) => {
-        await insertLead(trx, L.unresponsive, "CYCLE-UNRESPONSIVE", "Cycle Fixture Unresponsive", C.unresponsive, "WhatsApp", "00000004", null);
+        await insertLead(trx, L.unresponsive, "CYCLE-UNRESPONSIVE", C.unresponsive, "WhatsApp");
         for (const days of [8, 3]) {
           await sql`
             insert into public.lead_interactions(lead_id,occurred_at,direction,interaction_type,channel,note)
@@ -259,7 +258,7 @@ async function main() {
 
     // Telegram-only lead/customer pair.
     if (!(await exists(db, "leads", L.telegram))) {
-      await insertLead(db, L.telegram, "CYCLE-TELEGRAM", "Cycle Fixture Telegram Only", C.telegram, "Telegram", null, "990000001");
+      await insertLead(db, L.telegram, "CYCLE-TELEGRAM", C.telegram, "Telegram");
       console.log("SEEDED Telegram-only lead");
     } else console.log("SKIP Telegram-only fixture — already exists");
 

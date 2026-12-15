@@ -26,7 +26,11 @@ export const ENGAGEMENT_HELP = {
   Medium: "Replies normally, provides enough information, makes a genuine enquiry and asks some relevant questions.",
   High: "Highly responsive; proactively asks relevant questions, shares plans, measurements or renovation details, and seriously discusses appointments, samples or quotations.",
 } as const;
-/** Persisted generated fields are required: callers must select them, never recompute. */
+/**
+ * The priority fields readPriority reads. Readiness and engagement are the
+ * stored generated scores; the commercial score, total and class come from
+ * withLeadValue.
+ */
 export interface StoredPriority {
   readiness_score: number | null;
   commercial_value_score: number | null;
@@ -66,14 +70,23 @@ export function commercialValueScore(cents: number | null | undefined): number |
   return cents < 60000 ? 1 : cents < 90000 ? 2 : cents < 120000 ? 3 : cents < 180000 ? 4 : 5;
 }
 
+/** The scores withLeadValue computes rather than reads from the lead. */
+type ComputedPriorityKey = "commercial_value_score" | "priority_score" | "priority_class";
+
 /**
  * Phase 18 §E: priority uses the sum of the current enquiry's live sent
  * quotes, else the estimated value. Readiness and engagement stay the stored
  * generated scores; the commercial score, total and class are re-scored from
  * the value with the frozen policy, because a generated column cannot read
- * the quote store.
+ * the quote store. Phase 18D: the lead need not carry the three computed
+ * scores (their generated columns are retiring); any it does carry are
+ * replaced.
  */
-export function withLeadValue<T extends StoredPriority>(lead: T, valueCents: number | null, fromQuotes: boolean): T & { priority_value_cents: number | null; priority_value_from_quotes: boolean } {
+export function withLeadValue<T extends Pick<StoredPriority, "readiness_score" | "engagement_quality_score">>(
+  lead: T,
+  valueCents: number | null,
+  fromQuotes: boolean,
+): Omit<T, ComputedPriorityKey> & Pick<StoredPriority, ComputedPriorityKey> & { priority_value_cents: number | null; priority_value_from_quotes: boolean } {
   const commercial = commercialValueScore(valueCents);
   const total = lead.readiness_score === null || commercial === null || lead.engagement_quality_score === null
     ? null

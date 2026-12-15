@@ -6,9 +6,12 @@ const mocks = vi.hoisted(() => ({
   transaction: vi.fn(), selectFrom: vi.fn(), updateTable: vi.fn(), insertInto: vi.fn(),
   set: vi.fn(),
   lead: undefined as Record<string, unknown> | undefined,
+  // The lead's customer: since Phase 18D the lead's only identity.
+  customer: undefined as Record<string, unknown> | undefined,
+  selects: [] as { table: string; columns: unknown }[],
   existingAppointment: undefined as { id: string } | undefined,
   consultant: undefined as { id: string } | undefined,
-  findOrCreateCustomer: vi.fn(), setCustomerContact: vi.fn(), findCollision: vi.fn(), lockLiveCustomer: vi.fn(),
+  setCustomerContact: vi.fn(), findCollision: vi.fn(), lockLiveCustomer: vi.fn(), mobileEditCollision: vi.fn(),
   appointmentsWhere: [] as unknown[][],
   inserts: [] as { table: string; values: Record<string, unknown> }[],
   // Current-cycle non-draft jobs (Phase 18 §D live-job check).
@@ -20,10 +23,10 @@ vi.mock("@/lib/auth/require-role", () => ({ requireRole: mocks.requireRole }));
 vi.mock("@/lib/calendar/sync", () => ({ syncAppointment: mocks.syncAppointment, unsyncAppointment: mocks.unsyncAppointment }));
 vi.mock("@/lib/db/kysely", () => ({ db: { transaction: mocks.transaction } }));
 vi.mock("@/lib/customers/identity", () => ({
-  findOrCreateCustomer: mocks.findOrCreateCustomer,
   setCustomerContact: mocks.setCustomerContact,
   findCollision: mocks.findCollision,
   lockLiveCustomer: mocks.lockLiveCustomer,
+  mobileEditCollision: mocks.mobileEditCollision,
   identityWriteError: (error: unknown) => error,
 }));
 vi.mock("@/lib/customers/confirm-link", () => ({
@@ -54,16 +57,19 @@ const OPEN_STAGES = [
 
 const resultFor = (table: string) =>
   table === "leads" ? mocks.lead
+    : table === "customers" ? mocks.customer
     : table === "appointments" ? mocks.existingAppointment
     : table === "profiles" ? mocks.consultant
     : undefined;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.lead = { funnel_stage: "Qualify Lead", last_outcome: "Awaiting Customer", next_action_date: "2026-11-20", is_archived: false, customer_id: null, name: "Bren", mobile: null, telegram_chat_id: null, updated_at: new Date("2026-12-01T00:00:00Z") };
-  mocks.findOrCreateCustomer.mockResolvedValue({ customerId: "customer-1", matchedBy: null, savedName: "Bren" });
-  mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-1", changed: false, nameOrSalutationChanged: false });
+  mocks.lead = { funnel_stage: "Qualify Lead", last_outcome: "Awaiting Customer", next_action_date: "2026-11-20", is_archived: false, customer_id: "customer-1", updated_at: new Date("2026-12-01T00:00:00Z") };
+  mocks.customer = { name: "Bren", mobile: null, telegram_chat_id: null };
+  mocks.selects = [];
+  mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-1", changed: false, nameOrSalutationChanged: false, wrote: { name: false, mobile: false } });
   mocks.findCollision.mockResolvedValue(null);
+  mocks.mobileEditCollision.mockResolvedValue(null);
   mocks.lockLiveCustomer.mockResolvedValue({ id: "customer-1" });
   mocks.existingAppointment = undefined;
   mocks.consultant = { id: CONSULTANT };
@@ -74,7 +80,7 @@ beforeEach(() => {
   mocks.syncAppointment.mockResolvedValue({ ok: true });
   mocks.selectFrom.mockImplementation((table: string) => {
     const builder: Record<string, unknown> = {};
-    builder.select = vi.fn(() => builder);
+    builder.select = vi.fn((columns: unknown) => { mocks.selects.push({ table, columns }); return builder; });
     builder.where = vi.fn((...args: unknown[]) => { if (table === "appointments") mocks.appointmentsWhere.push(args); return builder; });
     builder.forUpdate = vi.fn(() => builder);
     builder.innerJoin = vi.fn(() => builder);
@@ -180,7 +186,7 @@ describe("bookAppointment guards", () => {
   });
 
   it("maps a raced one-live-lead unique violation to the booking error shape", async () => {
-    mocks.findOrCreateCustomer.mockRejectedValue(Object.assign(new Error("duplicate key"), {
+    mocks.setCustomerContact.mockRejectedValue(Object.assign(new Error("duplicate key"), {
       code: "23505",
       constraint: "leads_one_live_per_customer_idx",
     }));
@@ -190,6 +196,84 @@ describe("bookAppointment guards", () => {
     });
     expect(mocks.syncAppointment).not.toHaveBeenCalled();
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+// Phase 18D: the lead's customer is its identity. Booking reads no lead
+// name/mobile/Telegram and compares the contact edit against the customer.
+describe("bookAppointment customer identity", () => {
+  it("reads the lead without its retired identity columns", async () => {
+    await bookAppointment(booking());
+    const leadColumns = mocks.selects.filter(entry => entry.table === "leads").flatMap(entry => entry.columns as string[]);
+    expect(leadColumns).toContain("customer_id");
+    expect(leadColumns).not.toContain("name");
+    expect(leadColumns).not.toContain("mobile");
+    expect(leadColumns).not.toContain("telegram_chat_id");
+  });
+
+  it("checks the mobile collision and the contact edit against the customer's current values", async () => {
+    mocks.customer = { name: "Brenda Customer", mobile: "81234567", telegram_chat_id: null };
+    await expect(bookAppointment(booking())).resolves.toMatchObject({ ok: true });
+    expect(mocks.mobileEditCollision).toHaveBeenCalledWith(expect.anything(), "customer-1", expect.any(String), "81234567");
+    expect(mocks.setCustomerContact).toHaveBeenCalledWith(
+      expect.anything(), "customer-1",
+      expect.objectContaining({ name: "Bren" }),
+      { base: { name: "Brenda Customer", mobile: "81234567" } },
+    );
+  });
+
+  it("refuses a stale form before writing a contact change", async () => {
+    mocks.customer = { name: "Brenda Customer", mobile: null, telegram_chat_id: null };
+    const result = await bookAppointment({
+      ...booking(),
+      expected_updated_at: "2026-11-30T00:00:00.000Z",
+    });
+    expect(result).toEqual({ ok: false, error: "This lead changed since you opened it. Reload and try again." });
+    expect(mocks.setCustomerContact).not.toHaveBeenCalled();
+    expect(mocks.insertInto).not.toHaveBeenCalled();
+    expect(mocks.updateTable).not.toHaveBeenCalled();
+    expect(mocks.syncAppointment).not.toHaveBeenCalled();
+  });
+
+  it("saves a contact change when the form token is fresh", async () => {
+    mocks.customer = { name: "Brenda Customer", mobile: null, telegram_chat_id: null };
+    mocks.setCustomerContact.mockResolvedValue({ collision: null, customerId: "customer-1", changed: true, nameOrSalutationChanged: false, wrote: { name: true, mobile: true } });
+    await expect(bookAppointment({
+      ...booking(),
+      expected_updated_at: "2026-12-01T00:00:00.000Z",
+    })).resolves.toMatchObject({ ok: true, appointmentId: APPOINTMENT });
+    expect(mocks.setCustomerContact).toHaveBeenCalledWith(
+      expect.anything(), "customer-1",
+      expect.objectContaining({ name: "Bren", mobile: expect.any(String) }),
+      { base: { name: "Brenda Customer", mobile: null } },
+    );
+    expect(mocks.inserts.some(entry => entry.table === "appointments")).toBe(true);
+  });
+
+  it("refuses a mobile-less booking when the customer has neither a mobile nor a Telegram chat", async () => {
+    const result = await bookAppointment({ ...booking(), customer: { mode: "new", name: "Bren" } });
+    expect(result).toEqual({ ok: false, error: "Enter a mobile number for this customer before booking" });
+    expect(mocks.setCustomerContact).not.toHaveBeenCalled();
+    expect(mocks.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("books without a typed mobile when the customer already has a Telegram chat", async () => {
+    mocks.customer = { name: "Bren", mobile: null, telegram_chat_id: "123456789" };
+    await expect(bookAppointment({ ...booking(), customer: { mode: "new", name: "Bren" } })).resolves.toMatchObject({ ok: true });
+    expect(mocks.setCustomerContact).toHaveBeenCalledWith(
+      expect.anything(), "customer-1", { name: "Bren" }, { base: { name: "Bren", mobile: null } },
+    );
+  });
+
+  it("never writes customer_id or identity columns onto the lead", async () => {
+    await bookAppointment(booking());
+    const leadWrite = mocks.set.mock.calls.map(([values]) => values as Record<string, unknown>)
+      .find(values => "assigned_consultant_id" in values);
+    expect(leadWrite).toBeDefined();
+    expect(leadWrite).not.toHaveProperty("customer_id");
+    expect(leadWrite).not.toHaveProperty("name");
+    expect(leadWrite).not.toHaveProperty("mobile");
+    expect(leadWrite).not.toHaveProperty("telegram_chat_id");
   });
 });
 

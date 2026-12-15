@@ -460,7 +460,7 @@ describe.skipIf(!url)("order payments against real Postgres", () => {
     leadId = randomUUID();
     await sql`insert into public.customers(id,name,mobile,created_by) values(${customerId}::uuid,'Payments integration customer','90000000',${actor}::uuid)`.execute(db);
     await sql`insert into public.customer_zoho_links(customer_id,zoho_contact_id,confirmed_by) values(${customerId}::uuid,${zohoCustomerId()},${actor}::uuid)`.execute(db);
-    await sql`insert into public.leads(id,customer_id,lead_ref,name,contact_channel,owner_id,lead_status,funnel_stage,first_initiated_at) values(${leadId}::uuid,${customerId}::uuid,${`PAY-${leadId}`},'Payments integration lead','Other',${actor}::uuid,'Active','Qualify Lead',now())`.execute(db);
+    await sql`insert into public.leads(id,customer_id,lead_ref,contact_channel,owner_id,lead_status,funnel_stage,first_initiated_at) values(${leadId}::uuid,${customerId}::uuid,${`PAY-${leadId}`},'Other',${actor}::uuid,'Active','Qualify Lead',now())`.execute(db);
   });
 
   afterEach(async () => {

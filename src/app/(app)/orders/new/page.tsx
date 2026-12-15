@@ -124,8 +124,6 @@ async function loadAppointmentPrefill(
       .innerJoin("customers", "customers.id", "appointments.customer_id")
       .select([
         "leads.id",
-        "leads.name as lead_name",
-        "leads.mobile as lead_mobile",
         "leads.development",
         "customers.id as customer_id",
         "customers.name as customer_name",
@@ -149,9 +147,9 @@ async function loadAppointmentPrefill(
         leadId: lead.id,
         customerId: lead.customer_id,
         customer: {
-          name: lead.customer_name ?? lead.lead_name,
+          name: lead.customer_name,
           salutation: lead.customer_salutation ?? undefined,
-          mobile: lead.customer_mobile ?? lead.lead_mobile ?? "",
+          mobile: lead.customer_mobile ?? "",
           email: lead.customer_email ?? undefined,
         },
         development: lead.appointment_development ?? lead.development,

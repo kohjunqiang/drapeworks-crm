@@ -1,4 +1,7 @@
-// Phase 18 data repair (18A steps 1-2, 18B steps 3/4/5/7, 18C step 6). Operator tool, never imported by the app.
+// Phase 18 data repair (18A step 1, 18B steps 3/4/5, 18C step 6). Operator tool, never imported by the app.
+// Steps 2 and 7 were retired in Phase 18D (production executed them; the lead
+// columns they read are dropped): --step 2 / --step 7 are refused before any
+// database connection.
 //
 //   npm run phase18:repair -- --step 1                 # dry run: read-only, writes the report
 //   npm run phase18:repair -- --step 1 --rehearse      # applies the report in ONE transaction, always rolls back
@@ -22,14 +25,6 @@
 // merges when same person and rule A-Z passes, else is kept separate
 // (identity_suppressed + note). One report row per non-survivor.
 //
-// Step 2 (lead -> customer): existing customers first take a Telegram chat id
-// from their newest linked lead (when nobody else holds it); then every lead
-// without a customer, open-first and newest-first: the customer of its
-// appointments (they must agree, else manual), else the live identity holder by
-// mobile_key (same person -> link; different name -> a new suppressed customer,
-// Telegram not tried), else by Telegram chat, else a new customer from the
-// lead (which then holds the identity). Only non-trivial rows are listed.
-//
 // Step 6 (18C payments; no Zoho calls): copy each deposited order's deposit
 // into order_payments (Zoho ledger payment -> zoho, else crm_recorded), the old
 // completion checkbox's balance as legacy_checkbox, and list completed orders
@@ -52,7 +47,7 @@ import { Kysely, PostgresDialect, sql, type Transaction } from "kysely";
 import { Pool } from "pg";
 
 import { lockIdentityKeys } from "../src/lib/customers/identity";
-import { mobileKey, normalizeTelegramChatId, PLACEHOLDER_MOBILE_KEYS, samePerson } from "../src/lib/customers/identity-key";
+import { mobileKey, samePerson } from "../src/lib/customers/identity-key";
 import { deriveLeadFromJobs, mergeLeadsIntoCycles, restoreLeadDerive, suspendLeadDerive } from "../src/lib/customers/lead-merge";
 import { executeMerge, planMerge, resetCustomerRepairContext } from "../src/lib/customers/merge";
 import type { DB, FulfilmentStatus, LeadClosureReason, LeadFunnelStage, LeadOutcome } from "../src/lib/db/schema";
@@ -71,6 +66,18 @@ function parseArgs() {
   return parseRepairArgs(process.argv, { DATABASE_URL: process.env.DATABASE_URL }, process.cwd());
 }
 
+// Phase 18D retired steps 2 (lead -> customer) and 7 (lead quote fields):
+// production executed both, and they read leads.name/mobile/telegram_chat_id
+// and the lead quote columns that 18D drops.
+type RetiredStep = 2 | 7;
+type ActiveStep = Exclude<Step, RetiredStep>;
+
+function activeStep(step: Step): ActiveStep {
+  if (step === 2 || step === 7) {
+    throw new Error(`Step ${step} was retired in Phase 18D: the lead columns it reads no longer exist.`);
+  }
+  return step;
+}
 
 function makeDb(connectionString: string, local: boolean) {
   return new Kysely<DB>({
@@ -352,19 +359,21 @@ async function postChecks(trx: Trx) {
   return { ...result.rows[0], stored_mobile_key_differs_from_recomputed: keyMismatches };
 }
 
-function printPostChecks(checks: Record<string, number>, step: Step): boolean {
+function printPostChecks(checks: Record<string, number>): boolean {
   console.log("Post-checks:");
   for (const [key, value] of Object.entries(checks)) console.log(`  ${key}: ${value}`);
+  // leads_without_customer stays informational (it was the retired step 2's
+  // job; leads.customer_id is NOT NULL since 18A).
   const mustBeZero = Object.entries(checks).filter(([key, value]) =>
-    value !== 0 && (step === 2 || key !== "leads_without_customer"));
+    value !== 0 && key !== "leads_without_customer");
   console.log(mustBeZero.length === 0
-    ? `Post-checks clean${step === 1 ? " (leads without a customer are step 2's job)" : ""}.`
+    ? "Post-checks clean."
     : `Post-checks NOT clean: ${mustBeZero.map(([key, value]) => `${key}=${value}`).join(", ")}`);
   return mustBeZero.length === 0;
 }
 
 // 18B post-checks mirror the enforce preflight. They are printed after steps
-// 3/4/5/7; intermediate steps may legitimately leave rows for a later step.
+// 3/4/5; intermediate steps may legitimately leave rows for a later step.
 async function postChecks18B(trx: Trx) {
   const result = await sql<Record<string, number>>`
     with current_jobs as (
@@ -562,310 +571,6 @@ async function runStep1(trx: Trx, actorId: string, report: Map<string, ReportRow
   }
   const changes = swept.orders + swept.appointments + swept.leads + backfilled + counts.merge + counts.keepSeparate;
   return { swept, backfilled, counts, applied, skipped, changes };
-}
-
-// ---------------------------------------------------------------- step 2
-
-const STEP2_CHOICES = ["new-customer", "link", "skip"] as const;
-type Step2Choice = (typeof STEP2_CHOICES)[number];
-
-type LeadSnap = {
-  id: string;
-  lead_ref: string;
-  name: string;
-  mobile: string | null;
-  telegram_chat_id: string | null;
-  owner_id: string | null;
-  open: boolean;
-  created_at: Date;
-};
-
-type SimCustomer = {
-  id: string; // real uuid, or "new:<leadId>" for a customer this run creates
-  name: string;
-  mobile: string | null;
-  mobile_key: string | null;
-  telegram_chat_id: string | null;
-  identity_suppressed: boolean;
-  created_at: Date;
-};
-
-type Step2Action =
-  | { type: "fill-telegram"; customerId: string; telegram: string }
-  | { type: "fill-mobile"; customerId: string; mobile: string; key: string | null }
-  | { type: "create"; tempId: string; lead: LeadSnap; key: string | null; telegram: string | null; suppressedNote: string | null }
-  | { type: "link"; leadId: string; customerId: string };
-
-type Step2Row = { rowId: string; fingerprint: string; description: string; recommendation: Step2Choice; choices: string };
-
-type Step2Plan = {
-  actions: Step2Action[];
-  rows: Step2Row[];
-  info: string[];
-  skipped: string[];
-  leadCount: number;
-  pendingKeyBackfill: number;
-};
-
-async function loadStep2Inputs(trx: Trx) {
-  const customers = (await loadCustomers(trx)).filter((customer) => !customer.merged_into_id);
-  const leads = (await trx.selectFrom("leads")
-    .select(["id", "lead_ref", "name", "mobile", "telegram_chat_id", "owner_id", "lead_status", "is_archived", "created_at"])
-    .where("customer_id", "is", null)
-    .execute())
-    .map((lead) => ({
-      id: lead.id,
-      lead_ref: lead.lead_ref,
-      name: lead.name,
-      mobile: lead.mobile,
-      telegram_chat_id: lead.telegram_chat_id,
-      owner_id: lead.owner_id,
-      open: !lead.is_archived && (lead.lead_status === "Active" || lead.lead_status === "Unresponsive"),
-      created_at: lead.created_at,
-    }))
-    .sort((a, b) => Number(b.open) - Number(a.open) || b.created_at.getTime() - a.created_at.getTime() || a.id.localeCompare(b.id));
-  const leadIds = leads.map((lead) => lead.id);
-  const [appointments, jobs] = leadIds.length === 0 ? [[], []] : await Promise.all([
-    trx.selectFrom("appointments").select(["lead_id", "customer_id"]).where("lead_id", "in", leadIds).execute(),
-    trx.selectFrom("orders").select(["lead_id", "customer_id"]).where("lead_id", "in", leadIds).execute(),
-  ]);
-  const linkedTelegram = await trx.selectFrom("leads")
-    .select(["customer_id", "telegram_chat_id", "lead_ref", "created_at"])
-    .where("customer_id", "is not", null)
-    .where("telegram_chat_id", "is not", null)
-    .orderBy("created_at", "desc")
-    .execute();
-  return { customers, leads, appointments, jobs, linkedTelegram };
-}
-
-function planStep2(
-  inputs: Awaited<ReturnType<typeof loadStep2Inputs>>,
-  report: Map<string, ReportRow> | null,
-): Step2Plan {
-  const state: SimCustomer[] = inputs.customers.map((customer) => ({ ...customer }));
-  const byId = new Map(state.map((customer) => [customer.id, customer]));
-  const pendingKeyBackfill = inputs.customers.filter((customer) => mobileKey(customer.mobile) !== customer.mobile_key).length;
-  const actions: Step2Action[] = [];
-  const rows: Step2Row[] = [];
-  const info: string[] = [];
-  const skipped: string[] = [];
-  const holder = (column: "mobile_key" | "telegram_chat_id", value: string | null, exceptId?: string) =>
-    value ? state.find((customer) => customer[column] === value && !customer.identity_suppressed && customer.id !== exceptId) : undefined;
-
-  // (b) Existing customers first: a customer without a Telegram chat takes the
-  // newest linked lead's chat id when no other live identity row holds it.
-  const telegramBackfill = () => {
-    const perCustomer = new Map<string, { telegram: string; ref: string }[]>();
-    for (const row of inputs.linkedTelegram) {
-      const telegram = normalizeTelegramChatId(row.telegram_chat_id);
-      if (!telegram || !row.customer_id) continue;
-      perCustomer.set(row.customer_id, [...(perCustomer.get(row.customer_id) ?? []), { telegram, ref: row.lead_ref }]);
-    }
-    for (const customer of state) {
-      const candidates = perCustomer.get(customer.id);
-      if (!candidates || customer.telegram_chat_id) continue;
-      const [newest, ...others] = candidates;
-      const owner = holder("telegram_chat_id", newest.telegram, customer.id);
-      if (owner) {
-        info.push(`${customer.name}: Telegram chat from lead ${newest.ref} not copied — ${owner.name} already holds it.`);
-        continue;
-      }
-      actions.push({ type: "fill-telegram", customerId: customer.id, telegram: newest.telegram });
-      customer.telegram_chat_id = newest.telegram;
-      for (const other of others.filter((item) => item.telegram !== newest.telegram)) {
-        info.push(`${customer.name}: lead ${other.ref} has another Telegram chat (${other.telegram}); the newest lead's chat was kept.`);
-      }
-    }
-  };
-  telegramBackfill();
-
-  const appointmentCustomers = new Map<string, Set<string>>();
-  for (const row of inputs.appointments) {
-    if (!row.lead_id || !row.customer_id) continue;
-    appointmentCustomers.set(row.lead_id, (appointmentCustomers.get(row.lead_id) ?? new Set()).add(row.customer_id));
-  }
-  const jobCustomers = new Map<string, Set<string>>();
-  for (const row of inputs.jobs) {
-    if (!row.lead_id) continue;
-    jobCustomers.set(row.lead_id, (jobCustomers.get(row.lead_id) ?? new Set()).add(row.customer_id));
-  }
-
-  const listed = (
-    lead: LeadSnap,
-    kind: string,
-    fingerprintInput: unknown,
-    recommendation: Step2Choice,
-    choices: readonly Step2Choice[],
-    description: string,
-  ): Step2Choice | null => {
-    const rowId = `S2-${lead.id}-${kind}`;
-    const fingerprint = fingerprintOf({ lead: [lead.id, lead.name, lead.mobile, lead.telegram_chat_id], kind, fingerprintInput });
-    rows.push({ rowId, fingerprint, description, recommendation, choices: choices.join(" / ") });
-    const decided = readDecision(report, rowId, fingerprint, recommendation, choices);
-    if (decided.kind === "skip") {
-      skipped.push(`${lead.lead_ref} ${lead.name}: ${decided.reason}`);
-      return null;
-    }
-    return decided.choice;
-  };
-
-  const link = (lead: LeadSnap, customer: SimCustomer, key: string | null, telegram: string | null) => {
-    actions.push({ type: "link", leadId: lead.id, customerId: customer.id });
-    // A matched customer gains a missing mobile/Telegram when nobody else holds it.
-    if (lead.mobile?.trim() && !customer.mobile && !(key && holder("mobile_key", key, customer.id))) {
-      actions.push({ type: "fill-mobile", customerId: customer.id, mobile: lead.mobile.trim(), key });
-      customer.mobile = lead.mobile.trim();
-      customer.mobile_key = key;
-    }
-    if (telegram && !customer.telegram_chat_id && !holder("telegram_chat_id", telegram, customer.id)) {
-      actions.push({ type: "fill-telegram", customerId: customer.id, telegram });
-      customer.telegram_chat_id = telegram;
-    }
-  };
-
-  const create = (lead: LeadSnap, key: string | null, telegram: string | null, suppressedNote: string | null) => {
-    const customer: SimCustomer = {
-      id: `new:${lead.id}`,
-      name: lead.name.trim() || "Customer",
-      mobile: lead.mobile?.trim() || null,
-      mobile_key: key,
-      telegram_chat_id: telegram && !holder("telegram_chat_id", telegram) ? telegram : null,
-      identity_suppressed: suppressedNote !== null,
-      created_at: new Date(),
-    };
-    actions.push({ type: "create", tempId: customer.id, lead, key, telegram: customer.telegram_chat_id, suppressedNote });
-    actions.push({ type: "link", leadId: lead.id, customerId: customer.id });
-    state.push(customer);
-    byId.set(customer.id, customer);
-  };
-
-  for (const lead of inputs.leads) {
-    const rawMobile = lead.mobile?.trim() ?? "";
-    const key = mobileKey(rawMobile);
-    const telegram = normalizeTelegramChatId(lead.telegram_chat_id);
-    if (rawMobile && !key) {
-      const digits = rawMobile.replace(/\D/g, "");
-      const placeholder = digits.length >= 8 && PLACEHOLDER_MOBILE_KEYS.has(digits.slice(-8));
-      info.push(`${lead.lead_ref} ${lead.name}: mobile "${rawMobile}" is ${placeholder ? "a placeholder number" : "not a usable 8-digit mobile"}; matched on Telegram/new customer only.`);
-    }
-    if (lead.telegram_chat_id?.trim() && !telegram) {
-      info.push(`${lead.lead_ref} ${lead.name}: Telegram chat "${lead.telegram_chat_id}" is not numeric; ignored for matching.`);
-    }
-
-    const fromAppointments = [...(appointmentCustomers.get(lead.id) ?? [])].map((id) => byId.get(id)?.id ?? id);
-    const fromJobs = [...(jobCustomers.get(lead.id) ?? [])];
-    if (fromAppointments.length > 1 || fromJobs.length > 1
-      || (fromAppointments.length === 1 && fromJobs.length === 1 && fromAppointments[0] !== fromJobs[0])) {
-      listed(lead, "related-conflict", { fromAppointments, fromJobs }, "skip", ["skip"],
-        `${lead.lead_ref} ${lead.name}: its appointments/jobs point at different customers (${[...fromAppointments, ...fromJobs].join(", ")}) → **Skip** (fix by hand, then re-run)`);
-      continue;
-    }
-    const related = fromAppointments[0] ?? fromJobs[0];
-    if (related) {
-      const customer = byId.get(related);
-      if (!customer) {
-        listed(lead, "related-merged", { related }, "skip", ["skip"],
-          `${lead.lead_ref} ${lead.name}: its appointment/job customer ${related} is merged or missing → **Skip** (run step 1, then re-run)`);
-        continue;
-      }
-      link(lead, customer, key, telegram);
-      continue;
-    }
-
-    const mobileHolder = holder("mobile_key", key);
-    if (mobileHolder) {
-      if (samePerson(mobileHolder.name, lead.name)) {
-        link(lead, mobileHolder, key, telegram);
-        continue;
-      }
-      // Kept-separate customers with this number: the same person links to
-      // the existing separate customer instead of a second one.
-      const separate = state.find((customer) => customer.identity_suppressed && customer.mobile_key === key && samePerson(customer.name, lead.name));
-      if (separate) {
-        link(lead, separate, key, telegram);
-        continue;
-      }
-      const choice = listed(lead, "mobile-name-differs", { holder: [mobileHolder.id, mobileHolder.name] }, "new-customer", STEP2_CHOICES,
-        `${lead.lead_ref} ${lead.name} (${maskKey(key)}) — that mobile belongs to ${mobileHolder.name} → **New separate customer** / Link to ${mobileHolder.name} / Skip`);
-      if (choice === "link") link(lead, mobileHolder, key, telegram);
-      else if (choice === "new-customer") create(lead, key, telegram, `Kept separate from ${mobileHolder.name} (same mobile; different name)`);
-      continue;
-    }
-
-    const telegramHolder = holder("telegram_chat_id", telegram);
-    if (telegramHolder) {
-      if (samePerson(telegramHolder.name, lead.name)) {
-        link(lead, telegramHolder, key, telegram);
-        continue;
-      }
-      const separate = state.find((customer) => customer.identity_suppressed && customer.telegram_chat_id === telegram && samePerson(customer.name, lead.name));
-      if (separate) {
-        link(lead, separate, key, telegram);
-        continue;
-      }
-      const choice = listed(lead, "telegram-name-differs", { holder: [telegramHolder.id, telegramHolder.name] }, "new-customer", STEP2_CHOICES,
-        `${lead.lead_ref} ${lead.name} (Telegram ${telegram}) — that chat belongs to ${telegramHolder.name} → **New separate customer** / Link to ${telegramHolder.name} / Skip`);
-      if (choice === "link") link(lead, telegramHolder, key, telegram);
-      else if (choice === "new-customer") create(lead, key, telegram, `Kept separate from ${telegramHolder.name} (same Telegram chat; different name)`);
-      continue;
-    }
-
-    // No live holder of either key. A kept-separate (suppressed) customer that
-    // holds the same mobile or Telegram chat and is the same person is that
-    // customer, not a new one — e.g. a Telegram-only lead for a person kept
-    // separate on mobile.
-    const separate = state.find((customer) => customer.identity_suppressed && samePerson(customer.name, lead.name)
-      && ((key !== null && customer.mobile_key === key) || (telegram !== null && customer.telegram_chat_id === telegram)));
-    if (separate) {
-      link(lead, separate, key, telegram);
-      continue;
-    }
-    create(lead, key, telegram, null);
-  }
-
-  // (b) again for customers newly linked above (idempotent).
-  telegramBackfill();
-  return { actions, rows, info, skipped, leadCount: inputs.leads.length, pendingKeyBackfill };
-}
-
-async function applyStep2(trx: Trx, actions: Step2Action[]) {
-  const realId = new Map<string, string>();
-  const resolve = (id: string) => realId.get(id) ?? id;
-  const counts = { created: 0, createdSeparate: 0, linked: 0, telegramFilled: 0, mobileFilled: 0 };
-  for (const action of actions) {
-    if (action.type === "create") {
-      await lockIdentityKeys(trx, { mobileKey: action.key, telegramChatId: action.telegram });
-      const inserted = await trx.insertInto("customers").values({
-        name: action.lead.name.trim() || "Customer",
-        mobile: action.lead.mobile?.trim() || null,
-        mobile_key: action.key,
-        telegram_chat_id: action.telegram,
-        identity_suppressed: action.suppressedNote !== null,
-        identity_note: action.suppressedNote,
-        created_by: action.lead.owner_id,
-      }).returning("id").executeTakeFirstOrThrow();
-      realId.set(action.tempId, inserted.id);
-      if (action.suppressedNote) counts.createdSeparate += 1;
-      else counts.created += 1;
-    } else if (action.type === "link") {
-      // Counted only when a row actually changed (a lead linked since the
-      // plan was read is left alone and not reported as linked).
-      const result = await trx.updateTable("leads").set({ customer_id: resolve(action.customerId) })
-        .where("id", "=", action.leadId).where("customer_id", "is", null).executeTakeFirst();
-      if (result.numUpdatedRows > BigInt(0)) counts.linked += 1;
-    } else if (action.type === "fill-telegram") {
-      await lockIdentityKeys(trx, { telegramChatId: action.telegram });
-      const result = await trx.updateTable("customers").set({ telegram_chat_id: action.telegram })
-        .where("id", "=", resolve(action.customerId)).where("telegram_chat_id", "is", null).executeTakeFirst();
-      if (result.numUpdatedRows > BigInt(0)) counts.telegramFilled += 1;
-    } else {
-      await lockIdentityKeys(trx, { mobileKey: action.key });
-      const result = await trx.updateTable("customers").set({ mobile: action.mobile, mobile_key: action.key })
-        .where("id", "=", resolve(action.customerId)).where("mobile", "is", null).executeTakeFirst();
-      if (result.numUpdatedRows > BigInt(0)) counts.mobileFilled += 1;
-    }
-  }
-  return counts;
 }
 
 // ---------------------------------------------------------------- step 3
@@ -1284,7 +989,7 @@ const STEP4_CHOICES = ["decline", "carry"] as const;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * DAY_MS;
 
-type Step4Customer = { id: string; name: string; mobile: string | null };
+type Step4Customer = { id: string; name: string };
 type Step4Lead = {
   id: string;
   lead_ref: string;
@@ -1368,7 +1073,7 @@ async function planStep4(trx: Trx) {
 
   const customerIds = [...new Set(jobs.map((job) => job.customer_id))];
   const [customers, leadRows, profiles, events, quoteFacts] = await Promise.all([
-    trx.selectFrom("customers").select(["id", "name", "mobile"]).where("id", "in", customerIds).execute() as Promise<Step4Customer[]>,
+    trx.selectFrom("customers").select(["id", "name"]).where("id", "in", customerIds).execute() as Promise<Step4Customer[]>,
     trx.selectFrom("leads")
       .select(["id", "lead_ref", "customer_id", "cycle", "funnel_stage", "lead_status", "owner_id", "created_at", "first_initiated_at"])
       .where("customer_id", "in", customerIds)
@@ -1608,8 +1313,7 @@ async function runStep4(trx: Trx, actorId: string, report: Map<string, ReportRow
       const insert = await trx.insertInto("leads").values({
         customer_id: customerPlan.customer.id,
         lead_ref: nextRepairLeadRef(),
-        name: customerPlan.customer.name,
-        mobile: customerPlan.customer.mobile,
+        // 18D: the customer is the identity; the lead stores no name or mobile.
         contact_channel: "Other",
         lead_status: "Active",
         source: "Existing Customer",
@@ -1936,63 +1640,6 @@ async function runStep5(trx: Trx, actorId: string, report: Map<string, ReportRow
   return { counts, applied, skipped, changes: counts.applied + counts.declinedJobs };
 }
 
-// ---------------------------------------------------------------- step 7
-
-async function planStep7(trx: Trx) {
-  // already_copied counts only leads that qualify for a snapshot, so a
-  // snapshot row whose lead has no quote fields (written another way) can't
-  // push "up to N quote snapshots" below zero.
-  const result = await sql<{ quote_rows: number; estimate_backfills: number; already_copied: number }>`
-    select
-      count(*) filter (where s.has_quote)::int as quote_rows,
-      count(*) filter (where s.latest_quote_cents is not null and s.estimated_value_cents is null)::int as estimate_backfills,
-      count(*) filter (where s.has_quote and s.copied)::int as already_copied
-    from (
-      select
-        l.latest_quote_cents,
-        l.estimated_value_cents,
-        (l.latest_quote_cents is not null
-          or l.quotation_sent_at is not null
-          or l.quotation_breakdown is not null
-          or l.latest_quote_note is not null) as has_quote,
-        q.lead_id is not null as copied
-      from public.leads l
-      left join public.lead_legacy_quotes q on q.lead_id = l.id
-    ) s
-  `.execute(trx);
-  return result.rows[0];
-}
-
-async function runStep7(trx: Trx) {
-  const copied = await sql`
-    insert into public.lead_legacy_quotes (
-      lead_id, latest_quote_cents, quotation_sent_at, quotation_breakdown, quote_valid_days, latest_quote_note
-    )
-    select id, latest_quote_cents, quotation_sent_at, quotation_breakdown, quote_valid_days, latest_quote_note
-      from public.leads
-     where latest_quote_cents is not null
-        or quotation_sent_at is not null
-        or quotation_breakdown is not null
-        or latest_quote_note is not null
-    on conflict (lead_id) do nothing
-  `.execute(trx);
-  const estimates = await sql`
-    update public.leads
-       set estimated_value_cents = latest_quote_cents
-     where estimated_value_cents is null
-       and latest_quote_cents is not null
-  `.execute(trx);
-  return {
-    counts: {
-      copied: Number(copied.numAffectedRows ?? 0),
-      estimateBackfills: Number(estimates.numAffectedRows ?? 0),
-    },
-    changes: Number(copied.numAffectedRows ?? 0) + Number(estimates.numAffectedRows ?? 0),
-    applied: [] as string[],
-    skipped: [] as string[],
-  };
-}
-
 // ---------------------------------------------------------------- driver
 
 async function confirm(summary: string) {
@@ -2023,7 +1670,9 @@ async function lockTables(trx: Trx, step: Step) {
 }
 
 async function main() {
-  const args = parseArgs();
+  const parsed = parseArgs();
+  // Refused before any database connection is made, whatever the mode.
+  const args = { ...parsed, step: activeStep(parsed.step) };
   const pooled = makeDb(args.dbUrl, args.local);
   try {
     // One reserved connection for every begin … commit/rollback below, so no
@@ -2034,7 +1683,7 @@ async function main() {
   }
 }
 
-async function run(db: Kysely<DB>, args: ReturnType<typeof parseArgs>) {
+async function run(db: Kysely<DB>, args: Omit<ReturnType<typeof parseArgs>, "step"> & { step: ActiveStep }) {
   const actor = await firstActiveAdmin(db);
   console.log(`Database: ${args.local ? "LOCAL" : "PRODUCTION"} (${new URL(args.dbUrl).hostname})`);
   console.log(`Repair actor: ${actor.full_name ?? "(no name)"} ${actor.id}`);
@@ -2062,24 +1711,6 @@ async function run(db: Kysely<DB>, args: ReturnType<typeof parseArgs>) {
           description: describeStep1(row),
         })), [], "merge / keep-separate");
         console.log(`Dry run: ${changes} planned changes (${sweepTotal} sweep, ${plan.keyBackfills.length} key backfills, ${plan.rows.length} decision rows). Report: ${file}`);
-      } else if (args.step === 2) {
-        const inputs = await loadStep2Inputs(trx);
-        const plan = planStep2(inputs, null);
-        const changes = plan.actions.length;
-        const file = await writeReport(args.reportDir, 2, [
-          `Generated ${new Date().toISOString()} against ${args.local ? "the LOCAL cluster" : "PRODUCTION"}`,
-          `Planned changes: ${changes}`,
-          `Leads without a customer: ${plan.leadCount}`,
-          `Planned: ${plan.actions.filter((a) => a.type === "link").length} lead links, ${plan.actions.filter((a) => a.type === "create").length} new customers, ${plan.actions.filter((a) => a.type === "fill-telegram").length} Telegram fills, ${plan.actions.filter((a) => a.type === "fill-mobile").length} mobile fills`,
-          ...(plan.pendingKeyBackfill > 0 ? [`WARNING: ${plan.pendingKeyBackfill} customers still need step 1's mobile_key backfill — execute step 1 first`] : []),
-          "Leads not listed below are applied by the step-2 rule.",
-        ], plan.rows.map((row) => ({
-          rowId: row.rowId,
-          decision: `auto:${row.recommendation}`,
-          fingerprint: row.fingerprint,
-          description: `${row.description} (choices: ${row.choices})`,
-        })), plan.info, "new-customer / link / skip");
-        console.log(`Dry run: ${changes} planned changes for ${plan.leadCount} leads without a customer; ${plan.rows.length} decision rows, ${plan.info.length} information rows. Report: ${file}`);
       } else if (args.step === 3) {
         const plan = await planStep3(trx);
         const executable = plan.rows.filter((row) => row.recommendation === "merge").length;
@@ -2128,7 +1759,7 @@ async function run(db: Kysely<DB>, args: ReturnType<typeof parseArgs>) {
         const note = await writeGoLiveNote(args.reportDir, 5, plan.golive);
         for (const line of plan.outOfBand) console.log(`Outside its band (not a closed lead with a live quote): ${line}`);
         console.log(`Dry run: ${plan.rows.length} rows (${plan.rows.filter((row) => row.kind === "closed-live-quote").length} closed leads with a live quote, ${plan.outOfBand.length} other leads outside their band). Report: ${file}. Go-live note: ${note}`);
-      } else if (args.step === 6) {
+      } else {
         const plan = await planStep6(trx);
         const file = await writeReport(args.reportDir, 6, [
           ...plan.header,
@@ -2141,17 +1772,6 @@ async function run(db: Kysely<DB>, args: ReturnType<typeof parseArgs>) {
         })), plan.info, "leave-outstanding / settle");
         for (const line of plan.header) console.log(line);
         console.log(`Dry run: ${plan.changes} planned changes (${plan.inserts.length} payment rows by rule), ${plan.rows.length} decision rows, ${plan.info.length} information rows. Report: ${file}`);
-      } else {
-        const plan = await planStep7(trx);
-        const file = await writeReport(args.reportDir, 7, [
-          `Generated ${new Date().toISOString()} against ${args.local ? "the LOCAL cluster" : "PRODUCTION"}`,
-          `Leads with quote fields to preserve: ${plan.quote_rows}; already copied: ${plan.already_copied}`,
-          `estimated_value_cents backfills: ${plan.estimate_backfills}`,
-          "quote_valid_days alone does not qualify a lead for the quote snapshot; it has a non-null default on every lead.",
-        ], [], [
-          `Quote snapshots are inserted with ON CONFLICT DO NOTHING; existing snapshots are never overwritten.`,
-        ], "rule-only; no decision rows");
-        console.log(`Dry run: up to ${plan.quote_rows - plan.already_copied} quote snapshots and ${plan.estimate_backfills} estimate backfills. Report: ${file}`);
       }
     } finally {
       await sql`rollback`.execute(db);
@@ -2182,36 +1802,21 @@ async function run(db: Kysely<DB>, args: ReturnType<typeof parseArgs>) {
     let outcome: unknown;
     if (args.step === 1) {
       outcome = await runStep1(trx, actor.id, report);
-    } else if (args.step === 2) {
-      const inputs = await loadStep2Inputs(trx);
-      const plan = planStep2(inputs, report);
-      if (plan.pendingKeyBackfill > 0) {
-        throw new Error(`${plan.pendingKeyBackfill} customers still need step 1's mobile_key backfill; execute step 1 first`);
-      }
-      const counts = await applyStep2(trx, plan.actions);
-      outcome = { counts, changes: plan.actions.length, skipped: plan.skipped };
     } else if (args.step === 3) {
       outcome = await runStep3(trx, actor.id, report);
     } else if (args.step === 4) {
       outcome = await runStep4(trx, actor.id, report);
     } else if (args.step === 5) {
       outcome = await runStep5(trx, actor.id, report);
-    } else if (args.step === 6) {
+    } else {
       outcome = await runStep6(trx, actor.id, (id, fingerprint, defaultChoice, allowed) =>
         readDecision(report, id, fingerprint, defaultChoice, allowed));
-    } else {
-      outcome = await runStep7(trx);
     }
     await clearRepairContext(trx);
     await sql`set constraints all immediate`.execute(trx);
     const checks = args.step === 6 ? await postChecks18C(trx) : args.step >= 3 ? await postChecks18B(trx) : await postChecks(trx);
     console.log(`${args.mode === "rehearse" ? "Rehearsal" : "Execute"} outcome:`, JSON.stringify(outcome, null, 2));
-    const clean = printPostChecks(checks, args.step);
-    // Step 2 must leave every invariant clean (the enforce step relies on
-    // it): otherwise roll back and fail, never commit a half-repaired state.
-    if (args.step === 2 && !clean) {
-      throw new Error("Step 2 post-checks are not clean; rolled back (nothing was written). Fix the listed rows and re-run.");
-    }
+    const clean = printPostChecks(checks);
     if (args.step === 6 && !clean) {
       throw new Error("Step 6 post-checks are not clean; rolled back (nothing was written). Fix the listed orders and re-run.");
     }

@@ -143,6 +143,13 @@ export async function applyCustomerContactEdit(
     salutation: args.salutation,
   });
   if (contact.collision) throw await collisionError(trx, customerId, contact.collision, options.actorRole);
+  // The customer is the lead's identity (Phase 18D). A name or mobile change
+  // bumps the customer's unarchived leads so a lead form opened on the old
+  // identity is refused as stale instead of saving over it.
+  if (contact.wrote.name || contact.wrote.mobile) {
+    await trx.updateTable("leads").set({ updated_at: new Date() })
+      .where("customer_id", "=", customerId).where("is_archived", "=", false).execute();
+  }
   return { customerId, nameOrSalutationChanged: contact.nameOrSalutationChanged, resyncAppointmentIds };
 }
 
@@ -185,7 +192,7 @@ export async function resolveOrderCustomer(
   const lead = resolvedLeadId
     ? await trx
         .selectFrom("leads")
-        .select(["id", "customer_id", "funnel_stage", "is_archived", "telegram_chat_id", "cycle"])
+        .select(["id", "customer_id", "funnel_stage", "is_archived", "cycle"])
         .where("id", "=", resolvedLeadId)
         .forUpdate()
         .executeTakeFirst()
@@ -234,12 +241,13 @@ export async function resolveOrderCustomer(
   const existingCustomerId = journeyCustomerId ?? selectedCustomer?.id ?? null;
 
   if (!existingCustomerId) {
-    // New customer path: an automatic match on mobile/Telegram keeps the
-    // saved name ("Saved as <name>"); otherwise a customer is created.
+    // New customer path: an automatic match on mobile keeps the saved name
+    // ("Saved as <name>"); otherwise a customer is created. Only a lead-less
+    // order reaches here (every lead has a customer since Phase 18A), so there
+    // is no lead or customer Telegram chat to carry over.
     const resolved = await findOrCreateCustomer(trx, {
       name: customer.name,
       mobile: customer.mobile.trim() ? customer.mobile : null,
-      telegramChatId: lead?.telegram_chat_id,
       email: customer.email ?? null,
       salutation,
       createdBy: userId,

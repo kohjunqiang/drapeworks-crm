@@ -110,19 +110,13 @@ export async function updateCustomerContact(input: unknown): Promise<CustomerAct
         return abortWith(await describeCollision(trx, effectiveCustomerId, contact.collision, role));
       }
 
-      // Lead name/mobile remain display mirrors in 18A. Only the customer page
-      // writes them across the customer's unarchived leads; lead editors never
-      // reach sideways into sibling leads. Mirror only the fields this edit
-      // actually wrote, with the (survivor's) stored values — never the raw
-      // submission, and never a field the user left alone.
+      // The customer is the lead's identity (Phase 18D): leads no longer carry
+      // name/mobile. When this edit wrote either, bump updated_at on the
+      // customer's unarchived leads so a lead form opened on the old identity
+      // is refused as stale instead of saving over it.
       if (contact.wrote.name || contact.wrote.mobile) {
-        const stored = await trx.selectFrom("customers").select(["name", "mobile"])
-          .where("id", "=", effectiveCustomerId).executeTakeFirstOrThrow();
-        await trx.updateTable("leads").set({
-          ...(contact.wrote.name ? { name: stored.name } : {}),
-          ...(contact.wrote.mobile ? { mobile: stored.mobile } : {}),
-          updated_at: new Date(),
-        }).where("customer_id", "=", effectiveCustomerId).where("is_archived", "=", false).execute();
+        await trx.updateTable("leads").set({ updated_at: new Date() })
+          .where("customer_id", "=", effectiveCustomerId).where("is_archived", "=", false).execute();
       }
 
       if (contact.nameOrSalutationChanged) {

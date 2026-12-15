@@ -833,7 +833,6 @@ export interface Leads {
   action_detail: string | null;
   assigned_consultant_id: string | null;
   closure_reason: LeadClosureReason | null;
-  commercial_value_score: Generated<number | null>;
   contact_channel: LeadContactChannel;
   created_at: Generated<Timestamp>;
   customer_id: string;
@@ -855,28 +854,18 @@ export interface Leads {
   last_customer_response_at: Timestamp | null;
   last_message_by: LeadDirection | null;
   last_outcome: LeadOutcome | null;
-  latest_quote_cents: number | null;
-  latest_quote_note: string | null;
   lead_ref: string;
   lead_status: LeadStatus;
   merged_at: Timestamp | null;
   merged_into_lead_id: string | null;
-  mobile: string | null;
   move_in_date: Timestamp | null;
-  name: string;
   next_action_date: Timestamp | null;
   owner_id: string | null;
   primary_product: LeadPrimaryProduct | null;
-  priority_class: Generated<string | null>;
-  priority_score: Generated<number | null>;
-  quotation_breakdown: string | null;
-  quotation_sent_at: Timestamp | null;
-  quote_valid_days: Generated<number>;
   readiness_score: Generated<number | null>;
   renovation_buying_stage: LeadBuyingStage | null;
   source: LeadSource | null;
   source_ref: string | null;
-  telegram_chat_id: string | null;
   unanswered_followups: Generated<number>;
   updated_at: Generated<Timestamp>;
 }

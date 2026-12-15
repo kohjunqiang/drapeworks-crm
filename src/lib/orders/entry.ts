@@ -23,8 +23,11 @@ const leadRef = () => `MN-${Date.now()}-${randomBytes(3).toString("hex")}`;
 export async function loadEntryLeads(executor: Executor, leadIds: readonly string[]): Promise<Map<string, EntryLead>> {
   const ids = [...new Set(leadIds)];
   if (!ids.length) return new Map();
-  const leads = await executor.selectFrom("leads").select(["id", "lead_ref", "name", "funnel_stage", "cycle"])
-    .where("id", "in", ids).execute();
+  // Phase 18D: the customer is the lead's identity.
+  const leads = await executor.selectFrom("leads")
+    .innerJoin("customers", "customers.id", "leads.customer_id")
+    .select(["leads.id", "leads.lead_ref", "customers.name as customer_name", "leads.funnel_stage", "leads.cycle"])
+    .where("leads.id", "in", ids).execute();
   const jobs = await sql<{ lead_id: string; display_id: string; product_line: ProductLine; stage: string; ordered_at: Date | null; created_at: Date }>`
     select o.lead_id, o.display_id, o.product_line::text as product_line, o.stage, o.created_at,
            (select min(e.created_at) from public.order_status_events e
@@ -43,7 +46,7 @@ export async function loadEntryLeads(executor: Executor, leadIds: readonly strin
     return [lead.id, {
       leadId: lead.id,
       leadRef: lead.lead_ref,
-      customerName: lead.name,
+      customerName: lead.customer_name,
       funnelStage: lead.funnel_stage,
       cycleOrder: order ? { displayId: order.display_id, orderedOn: toSgDate(new Date(order.ordered_at ?? order.created_at)) } : null,
       liveJobs: own.map((job) => ({ displayId: job.display_id, productLine: job.product_line })),
@@ -121,12 +124,11 @@ export async function resolveJobLead(trx: Transaction<DB>, input: JobLeadInput):
     leadId = live?.id ?? null;
   }
   if (!leadId) {
-    const customer = await trx.selectFrom("customers").select(["name", "mobile", "telegram_chat_id"]).where("id", "=", input.customerId).executeTakeFirst();
+    const customer = await trx.selectFrom("customers").select("telegram_chat_id").where("id", "=", input.customerId).executeTakeFirst();
+    // Phase 18D: the customer is the lead's identity, so the lead stores no
+    // name, mobile or Telegram chat.
     const created = await trx.insertInto("leads").values({
       lead_ref: leadRef(),
-      name: customer?.name ?? input.customerName,
-      mobile: customer?.mobile ?? input.mobile,
-      telegram_chat_id: customer?.telegram_chat_id ?? null,
       customer_id: input.customerId,
       first_initiated_at: new Date(),
       // Required by the schema; the before-insert trigger derives the value.

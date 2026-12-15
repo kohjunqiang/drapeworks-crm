@@ -4,12 +4,10 @@
 //   2. DATABASE_URL=postgresql://jason@127.0.0.1:55439/drapeworks_priority_local node --import tsx scripts/setup-priority-local.ts
 //   3. node --import tsx scripts/seed-local-admin.ts postgresql://jason@127.0.0.1:55439/drapeworks_priority_local
 //   4. DATABASE_URL=postgresql://jason@127.0.0.1:55439/drapeworks_priority_local node --import tsx scripts/seed-customer-identity-local.ts
-//   5. Repair, like production (customers are seeded WITHOUT mobile_key and some
-//      leads WITHOUT a customer, i.e. the pre-repair state):
+//   5. Repair, like production (customers are seeded WITHOUT mobile_key, i.e.
+//      the pre-repair state):
 //        npm run phase18:repair -- --step 1 --db-url <url>            (dry run, report)
 //        npm run phase18:repair -- --step 1 --execute --yes --db-url <url>
-//        npm run phase18:repair -- --step 2 --db-url <url>
-//        npm run phase18:repair -- --step 2 --execute --yes --db-url <url>
 // Idempotent (fixed ids, on conflict do nothing). Every person, mobile,
 // Telegram id, Zoho id and reference below is synthetic; names deliberately
 // share no words across fixtures so the same-person rule is exercised.
@@ -21,8 +19,12 @@
 // zoho-qa-beta), an admin-mergeable pair each with a lead, an appointment and a
 // job, one job locked at po_ready (Ines Calloway / Ines Calloway-Reyes), a
 // duplicate-mobile group (Alexis Thorne + Alexis T. = same person, Riley
-// Vantrel = different name), a placeholder 91234567 pair, and leads without a
-// customer for repair step 2 (link, new, name mismatch, Telegram, unreadable).
+// Vantrel = different name) and a placeholder 91234567 pair.
+//
+// Phase 18D: a lead carries no identity of its own (name, mobile and Telegram
+// id live on its customer), and every lead has a customer. The customer-less
+// repair-step-2 leads (link, new, name mismatch, Telegram, unreadable) were
+// removed with step 2 itself: the lead columns it matched on are retired.
 import { Kysely, PostgresDialect, sql } from "kysely";
 import { Pool } from "pg";
 
@@ -47,10 +49,9 @@ type CustomerSeed = {
 type LeadSeed = {
   key: number;
   ref: string;
-  name: string;
-  mobile?: string | null;
-  telegram?: string | null;
-  customerKey?: number | null;
+  customerKey: number;
+  /** Telegram-sourced lead; the chat id itself is on the customer. */
+  telegram?: boolean;
   stage?: string;
   status?: string;
 };
@@ -70,10 +71,10 @@ const LEAD_STATUS: Record<string, string> = { Won: "Closed – Won", Lost: "Clos
 async function insertLead(lead: LeadSeed) {
   const status = LEAD_STATUS[lead.status ?? ""] ?? lead.status ?? "Active";
   await sql`
-    insert into public.leads(id,lead_ref,contact_channel,name,mobile,telegram_chat_id,owner_id,lead_status,funnel_stage,closure_reason,customer_id,first_initiated_at)
+    insert into public.leads(id,lead_ref,contact_channel,owner_id,lead_status,funnel_stage,closure_reason,customer_id,first_initiated_at)
     values (
-      ${id(lead.key)},${lead.ref},${lead.telegram ? "Telegram" : "Other"},${lead.name},${lead.mobile ?? null},${lead.telegram ?? null},
-      ${CONSULTANT},${status}::lead_status,${lead.stage ?? "Qualify Lead"},${lead.stage === "Lost" ? "Other" : null},${lead.customerKey ? id(lead.customerKey) : null},now()
+      ${id(lead.key)},${lead.ref},${lead.telegram ? "Telegram" : "Other"},
+      ${CONSULTANT},${status}::lead_status,${lead.stage ?? "Qualify Lead"},${lead.stage === "Lost" ? "Other" : null},${id(lead.customerKey)},now()
     )
     on conflict (lead_ref) do nothing
   `.execute(db);
@@ -121,7 +122,7 @@ async function main() {
   const customers: CustomerSeed[] = [
     // Acceptance fixtures: past customer, Telegram-only, open lead, closed lead.
     { key: 0x180101, name: "Corvin Ashdale", mobile: "+65 8111 0001" },
-    { key: 0x180102, name: "Talia Brennick", mobile: null },
+    { key: 0x180102, name: "Talia Brennick", mobile: null, telegram: "918273645" },
     { key: 0x180103, name: "Odessa Marlowe", mobile: "81110003" },
     { key: 0x180104, name: "Quentin Harrow", mobile: "81110004" },
 
@@ -142,35 +143,23 @@ async function main() {
     // Placeholder pair: 91234567 must never produce an identity match.
     { key: 0x18010c, name: "Nadia Penhallow", mobile: "91234567" },
     { key: 0x18010d, name: "Oscar Grieve", mobile: "91234567" },
-
-    // Step-2 target with an unrelated name for the suppressed-new-customer case.
-    { key: 0x18010e, name: "Hollis Wrenford", mobile: "81110014" },
   ];
   for (const customer of customers) await insertCustomer(customer);
 
   const leads: LeadSeed[] = [
-    { key: 0x180201, ref: "QA18-PAST", name: "Corvin Ashdale", mobile: "+65 8111 0001", customerKey: 0x180101, stage: "Won", status: "Won" },
-    { key: 0x180202, ref: "QA18-TELEGRAM", name: "Talia Brennick", telegram: "918273645", customerKey: 0x180102, stage: "Qualify Lead" },
-    { key: 0x180203, ref: "QA18-OPEN", name: "Odessa Marlowe", mobile: "81110003", customerKey: 0x180103, stage: "Qualify Lead" },
-    { key: 0x180204, ref: "QA18-CLOSED", name: "Quentin Harrow", mobile: "81110004", customerKey: 0x180104, stage: "Lost", status: "Lost" },
-    { key: 0x180205, ref: "QA18-ZOHO-A", name: "Zora Pellinger", mobile: "81110005", customerKey: 0x180105, stage: "Won", status: "Won" },
-    { key: 0x180206, ref: "QA18-ZOHO-B", name: "Bram Kestrel", mobile: "81110006", customerKey: 0x180106, stage: "Won", status: "Won" },
-    { key: 0x180207, ref: "QA18-MERGE-1", name: "Ines Calloway", mobile: "81110007", customerKey: 0x180107, stage: "Attend Appointment" },
-    { key: 0x180208, ref: "QA18-MERGE-2", name: "Ines Calloway-Reyes", mobile: "81110008", customerKey: 0x180108, stage: "Attend Appointment" },
-    { key: 0x180209, ref: "QA18-DUP-A", name: "Alexis Thorne", mobile: "82220001", customerKey: 0x180109 },
-    { key: 0x18020a, ref: "QA18-DUP-B", name: "Alexis T.", mobile: "+65 8222 0001", customerKey: 0x18010a, stage: "Lost", status: "Lost" },
-    { key: 0x18020b, ref: "QA18-DUP-C", name: "Riley Vantrel", mobile: "8222-0001", customerKey: 0x18010b },
-    { key: 0x18020c, ref: "QA18-PLACEHOLDER-1", name: "Nadia Penhallow", mobile: "91234567", customerKey: 0x18010c },
-    { key: 0x18020d, ref: "QA18-PLACEHOLDER-2", name: "Oscar Grieve", mobile: "91234567", customerKey: 0x18010d },
-
-    // Deliberately customer-less repair-step-2 fixtures (the pre-repair state
-    // production is in). These negative rows are why this fixture inserts
-    // directly instead of through findOrCreateCustomer.
-    { key: 0x18020e, ref: "QA18-REPAIR-MATCH", name: "Odessa M", mobile: "+65 8111 0003", customerKey: null, stage: "Lost", status: "Lost" },
-    { key: 0x18020f, ref: "QA18-REPAIR-NEW", name: "Felix Ambrose", mobile: "81110015", customerKey: null },
-    { key: 0x180210, ref: "QA18-REPAIR-MISMATCH", name: "Gwen Talbot", mobile: "81110014", customerKey: null },
-    { key: 0x180211, ref: "QA18-REPAIR-TELEGRAM", name: "Talia B", telegram: "918273645", customerKey: null, stage: "Lost", status: "Lost" },
-    { key: 0x180212, ref: "QA18-REPAIR-UNREADABLE", name: "Piers Lockwood", mobile: "8111 0016 office", customerKey: null },
+    { key: 0x180201, ref: "QA18-PAST", customerKey: 0x180101, stage: "Won", status: "Won" },
+    { key: 0x180202, ref: "QA18-TELEGRAM", customerKey: 0x180102, telegram: true, stage: "Qualify Lead" },
+    { key: 0x180203, ref: "QA18-OPEN", customerKey: 0x180103, stage: "Qualify Lead" },
+    { key: 0x180204, ref: "QA18-CLOSED", customerKey: 0x180104, stage: "Lost", status: "Lost" },
+    { key: 0x180205, ref: "QA18-ZOHO-A", customerKey: 0x180105, stage: "Won", status: "Won" },
+    { key: 0x180206, ref: "QA18-ZOHO-B", customerKey: 0x180106, stage: "Won", status: "Won" },
+    { key: 0x180207, ref: "QA18-MERGE-1", customerKey: 0x180107, stage: "Attend Appointment" },
+    { key: 0x180208, ref: "QA18-MERGE-2", customerKey: 0x180108, stage: "Attend Appointment" },
+    { key: 0x180209, ref: "QA18-DUP-A", customerKey: 0x180109 },
+    { key: 0x18020a, ref: "QA18-DUP-B", customerKey: 0x18010a, stage: "Lost", status: "Lost" },
+    { key: 0x18020b, ref: "QA18-DUP-C", customerKey: 0x18010b },
+    { key: 0x18020c, ref: "QA18-PLACEHOLDER-1", customerKey: 0x18010c },
+    { key: 0x18020d, ref: "QA18-PLACEHOLDER-2", customerKey: 0x18010d },
   ];
   for (const lead of leads) await insertLead(lead);
 

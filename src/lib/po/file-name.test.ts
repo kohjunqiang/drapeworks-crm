@@ -37,6 +37,12 @@ describe("poFileName", () => {
       "PO-100151-Kenny-Blinds-Rising.pdf",
     );
   });
+
+  it("prints the mesh category as Mesh", () => {
+    expect(poFileName("10142", "Tan", "mesh", "HMER")).toBe(
+      "PO-10142-Tan-Mesh-HMER.pdf",
+    );
+  });
 });
 
 describe("poContentSuffix", () => {

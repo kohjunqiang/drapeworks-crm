@@ -76,6 +76,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   blockLine: { marginBottom: 2, lineHeight: 1.35 },
+  meshVendorLine: { marginBottom: 0.5, lineHeight: 1 },
 
   // ── 订单资料 ──
   details: { marginTop: 12 },
@@ -123,6 +124,29 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     paddingHorizontal: 3,
     width: "100%",
+  },
+  meshHeadCell: {
+    backgroundColor: NAVY,
+    color: "#FFFFFF",
+    fontWeight: 700,
+    borderRightWidth: 0.75,
+    borderBottomWidth: 0.75,
+    borderColor: "#FFFFFF",
+    borderStyle: "solid",
+    paddingVertical: 2,
+    paddingHorizontal: 2,
+    lineHeight: 1.12,
+    fontSize: 7,
+  },
+  meshCell: {
+    borderRightWidth: 0.75,
+    borderBottomWidth: 0.75,
+    borderColor: RULE,
+    borderStyle: "solid",
+    paddingVertical: 3,
+    paddingHorizontal: 2,
+    lineHeight: 1.12,
+    fontSize: 7,
   },
 
   // ── Footer ──
@@ -179,7 +203,250 @@ const DERIVED_HEAD = {
   blind: { cn: "平方（米）", en: "SQM (M)" },
 } as const;
 
+const MESH_WIDTHS = [
+  56, 48, 50, 43, 45, 31, 31, 34,
+  34, 28, 42, 35, 56, 64, 148, 40,
+] as const;
+const MESH_NUMERIC = [
+  false, false, false, false, true, true, true, false,
+  false, false, false, false, false, false, false, false,
+] as const;
+const MESH_FONT_SIZE = 7;
+const MESH_NUMERIC_FONT_SIZE = 6.5;
+const MESH_HEAD = [
+  ["房间", "Room"],
+  ["产品", "Product"],
+  ["型号", "ID"],
+  ["颜色", "Color"],
+  ["平方米", "SQM"],
+  ["宽（米）", "Width (M)"],
+  ["高（米）", "Height (M)"],
+  ["网", "Mesh Type"],
+  ["遮光帘", "Blinds"],
+  ["轨道", "Track Type"],
+  ["纱门底座", "Door"],
+  ["锁", "Lock Type"],
+  ["开发", "Opening"],
+  ["窗型", "Window Type"],
+  ["孔位要求", "Drill Holes"],
+  ["备注", "Remarks"],
+] as const;
+
+const noHyphenation = (word: string) => [word];
+
+function isCjkChar(char: string): boolean {
+  return /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/u.test(char);
+}
+
+function meshCharWidth(char: string, fontSize: number): number {
+  if (isCjkChar(char)) return fontSize;
+  if (/\s/.test(char)) return fontSize * 0.32;
+  if (/[A-Z]/.test(char)) return fontSize * 0.74;
+  if (/[0-9]/.test(char)) return fontSize * 0.56;
+  if (/[mw]/.test(char)) return fontSize * 0.84;
+  if (/[a-z]/.test(char)) return fontSize * 0.55;
+  if (/[%@=+]/.test(char)) return fontSize * 0.65;
+  return fontSize * 0.36;
+}
+
+type MeshToken = { text: string; width: number; spaceBefore: string };
+const NO_BREAK_BEFORE = new Set("，。、；：？！）】》」』");
+
+function meshTokens(line: string, fontSize: number): MeshToken[] {
+  const tokens: MeshToken[] = [];
+  let latin = "";
+  let latinWidth = 0;
+  let latinSpaceBefore = "";
+  let spaceBefore = "";
+  const flushLatin = () => {
+    if (!latin) return;
+    tokens.push({ text: latin, width: latinWidth, spaceBefore: latinSpaceBefore });
+    latin = "";
+    latinWidth = 0;
+    latinSpaceBefore = "";
+  };
+
+  for (const char of Array.from(line)) {
+    if (/\s/.test(char)) {
+      flushLatin();
+      spaceBefore += char;
+      continue;
+    }
+    if (isCjkChar(char)) {
+      flushLatin();
+      const width = meshCharWidth(char, fontSize);
+      if (spaceBefore === "" && NO_BREAK_BEFORE.has(char) && tokens.length > 0) {
+        tokens[tokens.length - 1].text += char;
+        tokens[tokens.length - 1].width += width;
+      } else {
+        tokens.push({ text: char, width, spaceBefore });
+      }
+      spaceBefore = "";
+      continue;
+    }
+    if (!latin) latinSpaceBefore = spaceBefore;
+    latin += char;
+    latinWidth += meshCharWidth(char, fontSize);
+    spaceBefore = "";
+  }
+  flushLatin();
+  return tokens;
+}
+
+function wrapMeshLine(line: string, maxWidth: number, fontSize: number): string[] {
+  if (!line) return [""];
+  const lines: string[] = [];
+  let current = "";
+  let currentWidth = 0;
+  const spaceWidth = meshCharWidth(" ", fontSize);
+
+  for (const token of meshTokens(line, fontSize)) {
+    const separator = token.spaceBefore;
+    const separatorWidth = separator.length * spaceWidth;
+    if (current && currentWidth + separatorWidth + token.width > maxWidth) {
+      lines.push(current);
+      current = token.text;
+      currentWidth = token.width;
+    } else {
+      current += separator + token.text;
+      currentWidth += separatorWidth + token.width;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.length > 0 ? lines : [""];
+}
+
+function splitDrillClause(line: string): string[] {
+  const marker = "，两端";
+  const at = line.indexOf(marker);
+  if (at < 0) return [line];
+  return [line.slice(0, at + 1), line.slice(at + 1)];
+}
+
+function wrapMeshTextLines(
+  text: string,
+  maxWidth: number,
+  fontSize: number,
+  splitDrill: boolean,
+): string[] {
+  return text.split("\n").flatMap((line) => {
+    const pieces = splitDrill ? splitDrillClause(line) : [line];
+    return pieces.flatMap((piece) => wrapMeshLine(piece, maxWidth, fontSize));
+  });
+}
+
+function meshCellLines(
+  text: string,
+  column: number,
+  width: number,
+  fontSize: number,
+): string[] {
+  const available = width - (MESH_NUMERIC[column] ? 5 : 8);
+  return wrapMeshTextLines(text, available, fontSize, column === 14);
+}
+
+function meshVendorLines(vendor: PoDocData["vendor"]): {
+  nameCn: string | null;
+  name: string;
+} {
+  if (vendor.name === "ChengZhong") {
+    return { nameCn: "天蓝蓝", name: "SkyBlue Window Mesh" };
+  }
+  if (vendor.name === "HMER") {
+    return { nameCn: "好梦来", name: "Hmer" };
+  }
+  return { nameCn: vendor.nameCn, name: vendor.name };
+}
+
+function MeshTable({ table, notes }: { table: Extract<PoTable, { columnSet: "mesh" }>; notes: string | null }) {
+  return (
+    <View style={styles.table}>
+      <View style={styles.row} fixed>
+        {MESH_WIDTHS.map((width, i) => (
+          <View
+            key={i}
+            style={[
+              styles.meshHeadCell,
+              { width },
+              MESH_NUMERIC[i] ? styles.numeric : {},
+            ]}
+          >
+            <Text hyphenationCallback={noHyphenation}>{MESH_HEAD[i][0]}</Text>
+            <Text hyphenationCallback={noHyphenation}>{MESH_HEAD[i][1]}</Text>
+          </View>
+        ))}
+      </View>
+
+      {table.rows.map((row, i) => {
+        const cells = [
+          row.room,
+          row.product,
+          row.model,
+          row.colour,
+          row.sqm,
+          row.widthM,
+          row.heightM,
+          row.meshType,
+          row.blinds,
+          row.track,
+          row.door,
+          row.lock,
+          row.opening,
+          row.windowType,
+          row.drillHoles,
+          row.remarks,
+        ];
+        const orderRow = (
+          <View style={styles.row} wrap={false}>
+            {MESH_WIDTHS.map((width, c) => {
+              const fontSize = MESH_NUMERIC[c]
+                ? MESH_NUMERIC_FONT_SIZE
+                : MESH_FONT_SIZE;
+              return (
+                <View
+                  key={c}
+                  style={[
+                    styles.meshCell,
+                    { width },
+                    c === 0 ? styles.firstCell : {},
+                    MESH_NUMERIC[c] ? styles.numeric : {},
+                  ]}
+                >
+                  {meshCellLines(cells[c], c, width, fontSize).map((line, lineIndex) => (
+                    <Text
+                      key={lineIndex}
+                      hyphenationCallback={noHyphenation}
+                      style={{ fontSize }}
+                    >
+                      {line}
+                    </Text>
+                  ))}
+                </View>
+              );
+            })}
+          </View>
+        );
+        return i === table.rows.length - 1 && notes ? (
+          <View key={i} wrap={false}>
+            {orderRow}
+            <Text style={styles.noteRow}>{notes}</Text>
+          </View>
+        ) : (
+          <View key={i}>{orderRow}</View>
+        );
+      })}
+
+      {notes && table.rows.length === 0 ? (
+        <Text style={styles.noteRow}>{notes}</Text>
+      ) : null}
+    </View>
+  );
+}
+
 function Table({ table, notes }: { table: PoTable; notes: string | null }) {
+  if (table.columnSet === "mesh") {
+    return <MeshTable table={table} notes={notes} />;
+  }
   const derived = DERIVED_HEAD[table.columnSet];
 
   return (
@@ -266,6 +533,12 @@ function Table({ table, notes }: { table: PoTable; notes: string | null }) {
 
 export function PoDocument({ data }: { data: PoDocData }) {
   const { settings, vendor, delivery, orderDetails } = data;
+  const displayedVendor = data.category === "mesh"
+    ? meshVendorLines(vendor)
+    : { nameCn: vendor.nameCn, name: vendor.name };
+  const vendorLine = data.category === "mesh"
+    ? styles.meshVendorLine
+    : styles.blockLine;
   const clearance =
     orderDetails == null
       ? ""
@@ -275,7 +548,11 @@ export function PoDocument({ data }: { data: PoDocData }) {
 
   return (
     <Document title={`PO ${data.poNumber} — ${vendor.name}`}>
-      <Page size="A4" style={styles.page}>
+      <Page
+        size="A4"
+        orientation={data.category === "mesh" ? "landscape" : "portrait"}
+        style={styles.page}
+      >
         <Text style={styles.title}>采购订单 (PO)</Text>
 
         <View style={styles.header}>
@@ -298,7 +575,7 @@ export function PoDocument({ data }: { data: PoDocData }) {
             <View style={styles.refRow}>
               <Text style={styles.refLabel}>PO TYPE</Text>
               <Text style={styles.refValue}>
-                {data.category === "day" ? "DAY CURTAIN" : data.category === "night" ? "NIGHT CURTAIN" : "BLINDS"}
+                {data.category === "mesh" ? "MESH" : data.category === "day" ? "DAY CURTAIN" : data.category === "night" ? "NIGHT CURTAIN" : "BLINDS"}
               </Text>
             </View>
             <View style={styles.refRow}>
@@ -322,18 +599,18 @@ export function PoDocument({ data }: { data: PoDocData }) {
             {/* A missing detail OMITS its line rather than printing an empty
                 one: the ZhuYingTai and Rising samples have no Chinese name and
                 simply do not show that row. */}
-            {vendor.nameCn ? (
-              <Text style={styles.blockLine}>{vendor.nameCn}</Text>
+            {displayedVendor.nameCn ? (
+              <Text style={vendorLine}>{displayedVendor.nameCn}</Text>
             ) : null}
-            <Text style={styles.blockLine}>{vendor.name}</Text>
+            <Text style={vendorLine}>{displayedVendor.name}</Text>
             {vendor.addressCn ? (
-              <Text style={styles.blockLine}>{vendor.addressCn}</Text>
+              <Text style={vendorLine}>{vendor.addressCn}</Text>
             ) : null}
             {vendor.phone ? (
-              <Text style={styles.blockLine}>电话： {vendor.phone}</Text>
+              <Text style={vendorLine}>电话： {vendor.phone}</Text>
             ) : null}
             {vendor.internalRef ? (
-              <Text style={styles.blockLine}>
+              <Text style={vendorLine}>
                 Internal Ref: {vendor.internalRef}
               </Text>
             ) : null}
@@ -369,25 +646,27 @@ export function PoDocument({ data }: { data: PoDocData }) {
 
         {/* 订单资料 is curtain-only, but the LABELS print either way: all four
             are on the Blinds sample with nothing after the colon. */}
-        <View style={styles.details}>
-          <Text style={styles.bar}>订单资料 Order Details</Text>
-          <View style={styles.detailRow}>
-            <Text style={styles.detailLabel}>窗帘款式：</Text>
-            <Text>{orderDetails?.styleCn ?? ""}</Text>
+        {data.category !== "mesh" ? (
+          <View style={styles.details}>
+            <Text style={styles.bar}>订单资料 Order Details</Text>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLabel}>窗帘款式：</Text>
+              <Text>{orderDetails?.styleCn ?? ""}</Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLabel}>定型：</Text>
+              <Text>{orderDetails?.heatSettingCn ?? ""}</Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLabel}>窗帘褶皱：</Text>
+              <Text>{orderDetails?.fullnessLabel ?? ""}</Text>
+            </View>
+            <View style={styles.detailRow}>
+              <Text style={styles.detailLabel}>窗帘离地：</Text>
+              <Text>{clearance}</Text>
+            </View>
           </View>
-          <View style={styles.detailRow}>
-            <Text style={styles.detailLabel}>定型：</Text>
-            <Text>{orderDetails?.heatSettingCn ?? ""}</Text>
-          </View>
-          <View style={styles.detailRow}>
-            <Text style={styles.detailLabel}>窗帘褶皱：</Text>
-            <Text>{orderDetails?.fullnessLabel ?? ""}</Text>
-          </View>
-          <View style={styles.detailRow}>
-            <Text style={styles.detailLabel}>窗帘离地：</Text>
-            <Text>{clearance}</Text>
-          </View>
-        </View>
+        ) : null}
 
         {data.tables.map((table, i) => (
           <Table

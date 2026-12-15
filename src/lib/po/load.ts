@@ -18,9 +18,14 @@ import { loadWindowCalcAddons } from "@/lib/db/window-addons";
 import type { RoomType } from "@/lib/db/schema";
 import { blindProcurementLabel } from "@/lib/curtain-types/blind-manifest";
 import { STATUS_LABELS, statusIndex } from "@/lib/status-flow";
-import { windowLabel } from "@/lib/orders/window-label";
+import { meshPanelLabel, windowLabel } from "@/lib/orders/window-label";
 import { customerReference } from "./customer-reference";
 import { resolveTrackOptions } from "./track-options";
+import type { MeshPoInput, MeshPoLabels } from "./mesh-build";
+import {
+  meshPoReadiness,
+  type MeshPoReadinessPanel,
+} from "./mesh-readiness";
 
 import {
   BLIND_CONTROL_LABEL_KEYS,
@@ -35,6 +40,11 @@ import {
 export type PoLoad = {
   /** Null when the order cannot produce a document at all; see `problems`. */
   input: PoInput | null;
+  problems: string[];
+};
+
+export type MeshPoLoad = {
+  input: MeshPoInput | null;
   problems: string[];
 };
 
@@ -258,6 +268,364 @@ export async function loadPoInput(
       roomLabels,
       rooms,
       lines,
+      notesByDocument,
+    },
+    problems: [],
+  };
+}
+
+function resolveMeshPoLabels(
+  rows: readonly { key: string; label_cn: string }[],
+): { labels: MeshPoLabels | null; missing: string[] } {
+  const byKey = new Map(rows.map((row) => [row.key, row.label_cn]));
+  const labels = {
+    lock: byKey.get("lock") ?? null,
+    openingDouble: byKey.get("opening_double") ?? null,
+    openingSingleLeft: byKey.get("opening_single_left") ?? null,
+    openingSingleRight: byKey.get("opening_single_right") ?? null,
+    windowInsetHorizontal: byKey.get("window_inset_horizontal") ?? null,
+    windowInsetVertical: byKey.get("window_inset_vertical") ?? null,
+    windowOutset: byKey.get("window_outset") ?? null,
+    trackNarrow: byKey.get("track_narrow") ?? null,
+    trackWide: byKey.get("track_wide") ?? null,
+    doorSingle: byKey.get("door_single") ?? null,
+    doorDouble: byKey.get("door_double") ?? null,
+    remarksSupportFrame: byKey.get("remarks_support_frame") ?? null,
+    remarksNoSupportFrame: byKey.get("remarks_no_support_frame") ?? null,
+  };
+  const storedKeys: Record<keyof MeshPoLabels, string> = {
+    lock: "lock",
+    openingDouble: "opening_double",
+    openingSingleLeft: "opening_single_left",
+    openingSingleRight: "opening_single_right",
+    windowInsetHorizontal: "window_inset_horizontal",
+    windowInsetVertical: "window_inset_vertical",
+    windowOutset: "window_outset",
+    trackNarrow: "track_narrow",
+    trackWide: "track_wide",
+    doorSingle: "door_single",
+    doorDouble: "door_double",
+    remarksSupportFrame: "remarks_support_frame",
+    remarksNoSupportFrame: "remarks_no_support_frame",
+  };
+  const missing = Object.entries(labels)
+    .filter(([, value]) => value == null)
+    .map(([key]) => storedKeys[key as keyof MeshPoLabels]);
+  if (missing.length > 0) return { labels: null, missing };
+  return { labels: labels as MeshPoLabels, missing: [] };
+}
+
+export async function loadMeshPoInput(
+  orderId: string,
+  generatedAt: Date,
+): Promise<MeshPoLoad> {
+  const order = await db
+    .selectFrom("orders")
+    .innerJoin("customers", "customers.id", "orders.customer_id")
+    .select([
+      "orders.order_reference as order_reference",
+      "orders.po_customer_reference as po_customer_reference",
+      "orders.current_status as current_status",
+      "orders.freight_mode as freight_mode",
+      "orders.product_line as product_line",
+      "orders.mesh_po_enabled as mesh_po_enabled",
+      "orders.delivery_vendor_id as delivery_vendor_id",
+      "orders.development as development",
+      "orders.site_address as site_address",
+      "orders.unit_type as unit_type",
+      "customers.name as customer_name",
+    ])
+    .where("orders.id", "=", orderId)
+    .executeTakeFirst();
+
+  if (!order) return { input: null, problems: ["That order no longer exists."] };
+
+  const problems: string[] = [];
+
+  if (statusIndex(order.current_status) < statusIndex("po_ready")) {
+    problems.push(
+      `This order is at "${STATUS_LABELS[order.current_status]}". Its manufacturing measurements are not frozen yet, so there is nothing to send a vendor.`,
+    );
+  }
+
+  const poNumber = order.order_reference?.trim() ?? "";
+  if (!poNumber) {
+    problems.push(
+      "This order has no PO number. Enter and save a PO number above before generating.",
+    );
+  }
+
+  if (order.product_line !== "mesh") {
+    problems.push(
+      "This is not a mesh order. Mesh purchase orders require a mesh order.",
+    );
+    return { input: null, problems: [...new Set(problems)] };
+  }
+  if (!order.mesh_po_enabled) {
+    problems.push(
+      "This mesh order is not enabled for generated mesh purchase orders. Existing mesh orders continue to be typed by hand.",
+    );
+    return { input: null, problems: [...new Set(problems)] };
+  }
+
+  const [
+    settings,
+    rooms,
+    roomLabelRows,
+    meshLabelRows,
+    vendorRows,
+    delivery,
+    panelRows,
+  ] = await Promise.all([
+    db
+      .selectFrom("procurement_settings")
+      .selectAll()
+      .where("singleton", "=", true)
+      .executeTakeFirst(),
+    db.selectFrom("rooms")
+      .select(["id", "type", "position", "label"])
+      .where("order_id", "=", orderId)
+      .orderBy("position", "asc")
+      .execute(),
+    db.selectFrom("room_type_labels").select(["room_type", "name_cn", "code"]).execute(),
+    db.selectFrom("mesh_po_labels").select(["key", "label_cn"]).execute(),
+    db
+      .selectFrom("vendors")
+      .select(["id", "name", "name_cn", "address_cn", "phone", "internal_ref"])
+      .execute(),
+    order.delivery_vendor_id
+      ? db
+          .selectFrom("delivery_vendors")
+          .select(["shipping_mark_cn", "address_cn", "recipient_cn", "phone"])
+          .where("id", "=", order.delivery_vendor_id)
+          .executeTakeFirst()
+      : db
+          .selectFrom("delivery_vendors")
+          .select(["shipping_mark_cn", "address_cn", "recipient_cn", "phone"])
+          .where("is_default", "=", true)
+          .where("is_active", "=", true)
+          .executeTakeFirst(),
+    db.selectFrom("mesh_panels")
+      .innerJoin("rooms", "rooms.id", "mesh_panels.room_id")
+      .leftJoin("mesh_categories as mc", "mc.id", "mesh_panels.category_id")
+      .leftJoin("mesh_colours as mcol", "mcol.id", "mesh_panels.colour_id")
+      .leftJoin("manufacture_measurements as mm", (join) =>
+        join
+          .onRef("mm.mesh_panel_id", "=", "mesh_panels.id")
+          .on("mm.order_id", "=", orderId),
+      )
+      .select([
+        "mesh_panels.id as id",
+        "mesh_panels.position as position",
+        "mesh_panels.label as label",
+        "mesh_panels.width_cm as width_cm",
+        "mesh_panels.height_cm as height_cm",
+        "mesh_panels.category_id as category_id",
+        "mesh_panels.colour_id as colour_id",
+        "mesh_panels.draw as draw",
+        "mesh_panels.split_left_cm as split_left_cm",
+        "mesh_panels.split_right_cm as split_right_cm",
+        "mesh_panels.has_inset_horizontal as has_inset_horizontal",
+        "mesh_panels.has_inset_vertical as has_inset_vertical",
+        "mesh_panels.top_track_install as top_track_install",
+        "mesh_panels.bottom_track_install as bottom_track_install",
+        "mesh_panels.has_support_frame as has_support_frame",
+        "mesh_panels.frame_top_install as frame_top_install",
+        "mesh_panels.frame_bottom_install as frame_bottom_install",
+        "mesh_panels.frame_side_install as frame_side_install",
+        "mesh_panels.track_width as track_width",
+        "mesh_panels.door_base as door_base",
+        "rooms.id as room_id",
+        "rooms.label as room_label",
+        "mm.mfg_width_cm as mfg_width_cm",
+        "mm.mfg_height_cm as mfg_height_cm",
+        "mc.id as category_config_id",
+        "mc.name as category_name",
+        "mc.vendor_id as category_vendor_id",
+        "mc.po_product_label as category_po_product_label",
+        "mc.po_model_code as category_po_model_code",
+        "mc.po_mesh_type_cn as category_po_mesh_type_cn",
+        "mc.po_blinds_cn as category_po_blinds_cn",
+        "mc.po_track_cn as category_po_track_cn",
+        "mc.po_door_cn as category_po_door_cn",
+        "mc.drill_holes as category_drill_holes",
+        "mc.allows_support_frame as category_allows_support_frame",
+        "mc.allows_track_choice as category_allows_track_choice",
+        "mc.allows_door_choice as category_allows_door_choice",
+        "mc.allows_invert as category_allows_invert",
+        "mcol.id as colour_config_id",
+        "mcol.name as colour_name",
+        "mcol.label_cn as colour_label_cn",
+      ])
+      .where("rooms.order_id", "=", orderId)
+      .orderBy("rooms.position", "asc")
+      .orderBy("mesh_panels.position", "asc")
+      .execute(),
+  ]);
+
+  if (!settings) {
+    problems.push(
+      "The company letterhead has not been set up. Fill it in under Admin → Procurement before generating.",
+    );
+  }
+
+  const roomLabels = new Map<string, PoRoomLabel>(
+    roomLabelRows.map((r) => [
+      r.room_type as RoomType,
+      { nameCn: r.name_cn, code: r.code },
+    ]),
+  );
+  const { labels, missing: missingLabels } = resolveMeshPoLabels(meshLabelRows);
+  if (missingLabels.length > 0) {
+    problems.push(
+      `The mesh PO labels are missing: ${missingLabels.join(", ")}. Complete them under Admin → Procurement before generating.`,
+    );
+  }
+
+  const panels: MeshPoReadinessPanel[] = panelRows.map((row) => ({
+    id: row.id,
+    displayLabel: `${row.room_label} ${meshPanelLabel(row.position, row.label)}`,
+    roomId: row.room_id,
+    position: row.position,
+    draw: row.draw as MeshPoReadinessPanel["draw"],
+    categoryId: row.category_id,
+    colourId: row.colour_id,
+    category: row.category_config_id == null
+      ? null
+      : {
+          id: row.category_config_id,
+          name: row.category_name ?? "",
+          vendorId: row.category_vendor_id ?? null,
+          poProductLabel: row.category_po_product_label ?? null,
+          poModelCode: row.category_po_model_code ?? null,
+          poMeshTypeCn: row.category_po_mesh_type_cn ?? null,
+          poBlindsCn: row.category_po_blinds_cn ?? null,
+          poTrackCn: row.category_po_track_cn ?? null,
+          poDoorCn: row.category_po_door_cn ?? null,
+          drill: row.category_drill_holes === true,
+          supportFrameInput: row.category_allows_support_frame === true,
+          trackInput: row.category_allows_track_choice === true,
+          doorInput: row.category_allows_door_choice === true,
+        },
+    colour: row.colour_config_id == null
+      ? null
+      : {
+          id: row.colour_config_id,
+          name: row.colour_name ?? "",
+          labelCn: row.colour_label_cn ?? null,
+        },
+    mfgWidthCm: row.mfg_width_cm,
+    mfgHeightCm: row.mfg_height_cm,
+    widthCm: row.width_cm,
+    heightCm: row.height_cm,
+    splitLeftCm: row.split_left_cm,
+    splitRightCm: row.split_right_cm,
+    hasInsetHorizontal: row.has_inset_horizontal,
+    hasInsetVertical: row.has_inset_vertical,
+    topTrackInstall: row.top_track_install as MeshPoReadinessPanel["topTrackInstall"],
+    bottomTrackInstall: row.bottom_track_install as MeshPoReadinessPanel["bottomTrackInstall"],
+    hasSupportFrame: row.has_support_frame,
+    topFrameInstall: row.frame_top_install as MeshPoReadinessPanel["topFrameInstall"],
+    bottomFrameInstall: row.frame_bottom_install as MeshPoReadinessPanel["bottomFrameInstall"],
+    sideFrameInstall: row.frame_side_install as MeshPoReadinessPanel["sideFrameInstall"],
+    trackWidth: row.track_width as MeshPoReadinessPanel["trackWidth"],
+    doorBase: row.door_base as MeshPoReadinessPanel["doorBase"],
+  }));
+
+  const vendorIds = new Set(vendorRows.map((vendor) => vendor.id));
+  for (const panel of panels) {
+    const readinessProblems = meshPoReadiness(panel, {
+      rooms,
+      roomLabels,
+      drillEdgeMm: settings?.mesh_drill_edge_mm ?? 0,
+    });
+    problems.push(...readinessProblems.map((readiness) => readiness.message));
+
+    if (panel.mfgWidthCm == null || panel.mfgHeightCm == null) {
+      problems.push(
+        `${panel.displayLabel} has no frozen manufacturing measurement row. Freeze manufacturing before generating; measured sizes are never a PO fallback.`,
+      );
+    }
+    if (panel.category != null) {
+      if (!panel.category.vendorId) {
+        problems.push(
+          `${panel.displayLabel} has no vendor. Set one on its mesh category before generating.`,
+        );
+      } else if (!vendorIds.has(panel.category.vendorId)) {
+        problems.push(
+          `${panel.displayLabel} points at a vendor that no longer exists. Set its mesh category to a current vendor before generating.`,
+        );
+      }
+    }
+  }
+
+  if (panels.length === 0) {
+    problems.push(
+      "This order has no mesh panels, so there is nothing to order for it.",
+    );
+  }
+
+  if (problems.length > 0 || !settings || !labels) {
+    return { input: null, problems: [...new Set(problems)] };
+  }
+
+  const current = await db
+    .selectFrom("manufacture_pos")
+    .select(["vendor_id", "category", "notes"])
+    .where("order_id", "=", orderId)
+    .where("superseded_at", "is", null)
+    .execute();
+  const notesByDocument = new Map<string, string | null>();
+  for (const row of current) {
+    if (row.vendor_id && row.category) {
+      notesByDocument.set(`${row.vendor_id}:${row.category}`, row.notes);
+    }
+  }
+
+  const vendors: PoVendor[] = vendorRows.map((v) => ({
+    id: v.id,
+    name: v.name,
+    nameCn: v.name_cn,
+    addressCn: v.address_cn,
+    phone: v.phone,
+    internalRef: v.internal_ref,
+  }));
+
+  return {
+    input: {
+      settings: {
+        companyName: settings.company_name,
+        companyUen: settings.company_uen,
+        addressLine1: settings.address_line1,
+        addressLine2: settings.address_line2,
+        phone: settings.phone,
+        wechat: settings.wechat,
+        website: settings.website,
+        curtainStyleCn: settings.curtain_style_cn,
+        heatSettingCn: settings.heat_setting_cn,
+        floorClearanceCm: settings.floor_clearance_cm,
+      },
+      poNumber,
+      custRef: customerReference(order),
+      generatedAt,
+      freightMode: order.freight_mode,
+      delivery: delivery
+        ? {
+            airShippingMark: delivery.shipping_mark_cn,
+            warehouseAddressCn: delivery.address_cn,
+            recipientCn: delivery.recipient_cn,
+            phone: delivery.phone,
+          }
+        : null,
+      vendors,
+      roomLabels,
+      rooms,
+      labels,
+      drillConfig: {
+        edgeMm: settings.mesh_drill_edge_mm,
+        spacingMm: settings.mesh_drill_spacing_mm,
+      },
+      panels,
       notesByDocument,
     },
     problems: [],

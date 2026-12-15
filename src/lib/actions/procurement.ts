@@ -12,8 +12,9 @@ import { db } from "@/lib/db/kysely";
 import { assertOrderIdVisible, orderVisibleTo } from "@/lib/orders/visibility";
 import { poContentSuffix, poFileName } from "@/lib/po/file-name";
 import { userMessage } from "@/lib/errors";
-import { buildPos } from "@/lib/po/build";
-import { loadPoInput } from "@/lib/po/load";
+import { buildPos, type PoDocData } from "@/lib/po/build";
+import { buildMeshPos } from "@/lib/po/mesh-build";
+import { loadMeshPoInput, loadPoInput } from "@/lib/po/load";
 import { renderPo } from "@/lib/po/render";
 import { adminClient } from "@/lib/supabase/admin";
 import {
@@ -453,13 +454,29 @@ export async function generateOrderPos(
   // are all the same instant.
   const generatedAt = new Date();
 
+  const order = await db
+    .selectFrom("orders")
+    .select(["product_line", "mesh_po_enabled"])
+    .where("id", "=", parsedId)
+    .executeTakeFirst();
+  const useMeshPo = order?.product_line === "mesh" && order.mesh_po_enabled === true;
+
   // PO numbering is manual for now. The loader rejects an unset number rather
   // than silently allocating a random reference.
-  const loaded = await loadPoInput(parsedId, generatedAt);
-  if (!loaded.input) throw new Error(refusal(loaded.problems));
-
-  const { pos, problems } = buildPos(loaded.input);
-  if (problems.length > 0) throw new Error(refusal(problems));
+  let pos: PoDocData[];
+  if (useMeshPo) {
+    const loaded = await loadMeshPoInput(parsedId, generatedAt);
+    if (!loaded.input) throw new Error(refusal(loaded.problems));
+    const built = buildMeshPos(loaded.input);
+    if (built.problems.length > 0) throw new Error(refusal(built.problems));
+    pos = built.pos;
+  } else {
+    const loaded = await loadPoInput(parsedId, generatedAt);
+    if (!loaded.input) throw new Error(refusal(loaded.problems));
+    const built = buildPos(loaded.input);
+    if (built.problems.length > 0) throw new Error(refusal(built.problems));
+    pos = built.pos;
+  }
   if (pos.length === 0) {
     throw new Error(
       "There is nothing to put on a purchase order for this order.",

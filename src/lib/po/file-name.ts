@@ -2,6 +2,7 @@ const CATEGORY_LABEL = {
   day: "Day",
   night: "Night",
   blind: "Blinds",
+  mesh: "Mesh",
 } as const;
 
 /** The three covering kinds a window can carry, for the order-content suffix. */

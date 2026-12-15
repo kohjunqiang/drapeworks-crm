@@ -19,6 +19,7 @@ import type { SFoldBeads } from "@/lib/manufacture/sfold-beads";
 import { windowLabel } from "@/lib/orders/window-label";
 
 import { SIDE_INSTALLATION_NOTE_CN } from "./track-options";
+import type { MeshPoRow } from "./mesh-build";
 
 /** The singleton procurement_settings row, as the document needs it. */
 export type PoSettings = {
@@ -69,7 +70,7 @@ export type PoLine = {
   /** Decides the fourth column: fabric length for curtains, area for blinds. */
   kind: "curtain" | "blind";
   /** Determines which separate vendor document this covering belongs to. */
-  category: PoCategory;
+  category: LegacyPoCategory;
   /**
    * 窗帘款式 cell — "窗帘 Night", "纱窗 Day", "卷帘". Printed verbatim.
    *
@@ -215,8 +216,11 @@ export type PoRow = {
  * header cannot honestly cover both. The samples never mix, but
  * curtain_series.vendor_id permits it.
  */
-export type PoTable = { columnSet: "curtain" | "blind"; rows: PoRow[] };
-export type PoCategory = "day" | "night" | "blind";
+export type LegacyPoTable = { columnSet: "curtain" | "blind"; rows: PoRow[] };
+export type MeshPoTable = { columnSet: "mesh"; rows: MeshPoRow[] };
+export type PoTable = LegacyPoTable | MeshPoTable;
+export type LegacyPoCategory = "day" | "night" | "blind";
+export type PoCategory = LegacyPoCategory | "mesh";
 
 const LEGACY_SFOLD_REMARKS = new Set([
   "蛇形，待供应商确认走珠数量",
@@ -281,6 +285,11 @@ export type PoDocData = {
   orderDetails: PoOrderDetails | null;
   tables: PoTable[];
   notes: string | null;
+};
+
+export type LegacyPoDocData = Omit<PoDocData, "category" | "tables"> & {
+  category: LegacyPoCategory;
+  tables: LegacyPoTable[];
 };
 
 // ── Numbers ────────────────────────────────────────────────────────────────
@@ -605,7 +614,7 @@ function toRows(ready: ReadyLine, room: string, fullnessBps: number): PoRow[] {
 }
 
 function documentNotes(
-  category: PoCategory,
+  category: LegacyPoCategory,
   existing: string | null | undefined,
   hasSideInstallation: boolean,
 ): string | null {
@@ -638,7 +647,7 @@ function deliveryOf(input: PoInput): PoDelivery | null {
 }
 
 export function buildPos(input: PoInput): {
-  pos: PoDocData[];
+  pos: LegacyPoDocData[];
   problems: string[];
 } {
   const problems: string[] = [];
@@ -657,7 +666,7 @@ export function buildPos(input: PoInput): {
   // Vendor grouping in first-appearance order. The split is by VENDOR, not by
   // product type: an order whose day and night curtains share a vendor is one
   // document, which is what that vendor wants.
-  const groups = new Map<string, { vendorId: string; category: PoCategory; lines: ReadyLine[] }>();
+  const groups = new Map<string, { vendorId: string; category: LegacyPoCategory; lines: ReadyLine[] }>();
 
   for (const line of ordered) {
     const label = input.roomLabels.get(line.roomType);
@@ -734,7 +743,7 @@ export function buildPos(input: PoInput): {
   const dateLabel = formatPoDate(input.generatedAt);
   const delivery = deliveryOf(input);
 
-  const pos: PoDocData[] = [];
+  const pos: LegacyPoDocData[] = [];
   for (const { vendorId, category, lines: ready } of groups.values()) {
     const rowsFor = (kind: PoLine["kind"]): PoRow[] =>
       ready
@@ -750,7 +759,7 @@ export function buildPos(input: PoInput): {
     const curtainRows = rowsFor("curtain");
     const blindRows = rowsFor("blind");
 
-    const tables: PoTable[] = [];
+    const tables: LegacyPoTable[] = [];
     if (curtainRows.length > 0) {
       tables.push({ columnSet: "curtain", rows: curtainRows });
     }

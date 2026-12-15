@@ -2,6 +2,12 @@ import "server-only";
 
 import { db } from "@/lib/db/kysely";
 import type { RoomType } from "@/lib/db/schema";
+import {
+  MESH_DRILL_EDGE_DEFAULT_MM,
+  MESH_DRILL_SPACING_DEFAULT_MM,
+  MESH_PO_LABEL_KEYS,
+  type MeshPoLabelKey,
+} from "@/lib/validation/procurement";
 
 // Reads for the Admin → Procurement screen, plus the generated documents one
 // order's frozen-measurements screen lists. Everything configuration-shaped here
@@ -64,6 +70,8 @@ export type ProcurementSettingsRow = {
   heat_setting_cn: string | null;
   floor_clearance_cm: number | null;
   track_note_cn: string | null;
+  mesh_drill_edge_mm: number;
+  mesh_drill_spacing_mm: number;
 };
 
 /** One 收货地址. `label` is ours, for this screen — it is never printed. */
@@ -123,10 +131,21 @@ export async function loadProcurementSettings(): Promise<ProcurementSettingsRow 
       "heat_setting_cn",
       "floor_clearance_cm",
       "track_note_cn",
+      "mesh_drill_edge_mm",
+      "mesh_drill_spacing_mm",
     ])
     .where("singleton", "=", true)
     .executeTakeFirst();
-  return row ?? null;
+  if (!row) return null;
+  return {
+    ...row,
+    // The columns are NOT NULL with these defaults in the migration. Falling
+    // back here only keeps a partially-mocked or otherwise incomplete row
+    // renderable; it never writes the defaults back over a stored setting.
+    mesh_drill_edge_mm: row.mesh_drill_edge_mm ?? MESH_DRILL_EDGE_DEFAULT_MM,
+    mesh_drill_spacing_mm:
+      row.mesh_drill_spacing_mm ?? MESH_DRILL_SPACING_DEFAULT_MM,
+  };
 }
 
 export type RoomTypeLabelRow = {
@@ -166,6 +185,57 @@ export async function loadPoOpeningLabels(): Promise<PoOpeningLabelRow[]> {
     .selectFrom("po_opening_labels")
     .select(["draw", "label_cn"])
     .orderBy("draw", "asc")
+    .execute();
+}
+
+export type MeshPoLabelRow = {
+  key: MeshPoLabelKey;
+  label_cn: string | null;
+};
+
+/**
+ * All thirteen fixed mesh PO labels in seed order, including keys whose row is
+ * absent. A missing row must be visible as missing configuration rather than
+ * quietly narrowing the vocabulary the admin sees; arbitrary unknown keys are
+ * not returned because the migration constrains the complete set.
+ */
+export async function loadMeshPoLabels(): Promise<MeshPoLabelRow[]> {
+  const rows = await db
+    .selectFrom("mesh_po_labels")
+    .select(["key", "label_cn"])
+    .execute();
+  const knownKeys = new Set<string>(MESH_PO_LABEL_KEYS);
+  const byKey = new Map<MeshPoLabelKey, string>();
+  for (const row of rows) {
+    if (knownKeys.has(row.key)) {
+      byKey.set(row.key as MeshPoLabelKey, row.label_cn);
+    }
+  }
+  return MESH_PO_LABEL_KEYS.map((key) => ({
+    key,
+    label_cn: byKey.get(key) ?? null,
+  }));
+}
+
+export type MeshColourLabelRow = {
+  id: string;
+  name: string;
+  label_cn: string | null;
+  is_active: boolean;
+  position: number;
+};
+
+/**
+ * Every mesh colour's printed Chinese wording. Archived colours stay visible:
+ * an old order can still reference one, and its PO still needs the wording.
+ */
+export async function loadMeshColourLabels(): Promise<MeshColourLabelRow[]> {
+  return db
+    .selectFrom("mesh_colours")
+    .select(["id", "name", "label_cn", "is_active", "position"])
+    .orderBy("is_active", "desc")
+    .orderBy("position", "asc")
+    .orderBy("name", "asc")
     .execute();
 }
 

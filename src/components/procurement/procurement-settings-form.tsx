@@ -30,6 +30,8 @@ type Values = {
   curtainStyleCn: string;
   heatSettingCn: string;
   floorClearanceCm: string;
+  meshDrillEdgeMm: string;
+  meshDrillSpacingMm: string;
 };
 
 type FieldKey = keyof Values;
@@ -50,6 +52,8 @@ function toValues(row: ProcurementSettingsRow): Values {
     heatSettingCn: row.heat_setting_cn ?? "",
     floorClearanceCm:
       row.floor_clearance_cm == null ? "" : String(row.floor_clearance_cm),
+    meshDrillEdgeMm: String(row.mesh_drill_edge_mm),
+    meshDrillSpacingMm: String(row.mesh_drill_spacing_mm),
   };
 }
 
@@ -218,6 +222,37 @@ export function ProcurementSettingsForm({
           placeholder="多陪连接器和滑轨"
           multiline
         />
+      </div>
+
+      <div className="px-4 py-4 space-y-4 border-t border-slate-200">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">
+            Mesh drill holes — 孔位要求
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            AirGuard and HomeGuard only. The first hole is this distance from
+            each end, and the calculated centre spacing never exceeds the
+            maximum below.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Field
+            label="End distance — 两端第一孔距杆端 (mm)"
+            hint="Positive whole millimetres. Default 300 mm."
+            name="meshDrillEdgeMm"
+            value={draft.meshDrillEdgeMm}
+            onChange={onChange}
+            placeholder="300"
+          />
+          <Field
+            label="Maximum spacing — 孔中心间距 (mm)"
+            hint="Positive whole millimetres. Default 600 mm; uneven lengths use a tighter spacing."
+            name="meshDrillSpacingMm"
+            value={draft.meshDrillSpacingMm}
+            onChange={onChange}
+            placeholder="600"
+          />
+        </div>
       </div>
 
       <div className="px-4 py-4 space-y-4 border-t border-slate-200">

@@ -6,6 +6,8 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import {
+  saveMeshColourLabel,
+  saveMeshPoLabel,
   savePoOpeningLabel,
   savePoTypeLabel,
   saveRoomTypeLabel,
@@ -13,6 +15,8 @@ import {
 } from "@/lib/actions/procurement";
 import type {
   BlindSeriesNameRow,
+  MeshColourLabelRow,
+  MeshPoLabelRow,
   PoOpeningLabelRow,
   PoTypeLabelRow,
   RoomTypeLabelRow,
@@ -20,7 +24,9 @@ import type {
 import { ROOM_TYPE_VALUES } from "@/lib/validation/order";
 import {
   containsChinese,
+  MESH_PO_LABEL_KEYS,
   PO_TYPE_KEYS,
+  type MeshPoLabelKey,
   type PoTypeKey,
 } from "@/lib/validation/procurement";
 
@@ -58,7 +64,55 @@ const BLIND_CONTROL_TITLES: Record<string, string> = {
   "Blind Pulley Right": "Pulley right",
 };
 
-type RowKind = "room" | "type" | "opening" | "series";
+const MESH_LABEL_TEXT: Record<MeshPoLabelKey, { title: string; hint?: string }> = {
+  lock: {
+    title: "Lock — every mesh panel",
+    hint: "Printed on every mesh row, regardless of draw.",
+  },
+  opening_double: {
+    title: "Opening — Double draw",
+    hint: "Used when there is no split, or the scaled leaves are equal.",
+  },
+  opening_single_left: {
+    title: "Opening — Single Left",
+    hint: "Intentionally 右锁: the lock sits opposite the draw. Do not “fix” it.",
+  },
+  opening_single_right: {
+    title: "Opening — Single Right",
+    hint: "Intentionally 左锁: the lock sits opposite the draw. Do not “fix” it.",
+  },
+  window_inset_horizontal: {
+    title: "Window type — inset left/right",
+  },
+  window_inset_vertical: {
+    title: "Window type — inset top/bottom",
+  },
+  window_outset: {
+    title: "Window type — outset",
+  },
+  track_narrow: {
+    title: "Track — narrow (窄边)",
+  },
+  track_wide: {
+    title: "Track — wide (宽边)",
+  },
+  door_single: {
+    title: "Door base — single (单面)",
+  },
+  door_double: {
+    title: "Door base — double (双面)",
+  },
+  remarks_support_frame: {
+    title: "Remarks — support frame",
+    hint: "AirGuard only. 带幅框 is the intentional factory wording.",
+  },
+  remarks_no_support_frame: {
+    title: "Remarks — no support frame",
+    hint: "AirGuard only. 不带护栏 is intentional even though it names 护栏 rather than 幅框.",
+  },
+};
+
+type RowKind = "room" | "type" | "opening" | "series" | "mesh" | "colour";
 
 type LabelRow = {
   kind: RowKind;
@@ -74,8 +128,45 @@ type LabelRow = {
 
 type Draft = Record<string, string>;
 
+type SaveFailure = {
+  title: string;
+  message: string;
+};
+
+type SaveOutcome = {
+  total: number;
+  successCount: number;
+  failures: SaveFailure[];
+};
+
 const cnKey = (r: { kind: RowKind; id: string }) => `${r.kind}:${r.id}`;
 const codeKey = (id: string) => `code:${id}`;
+
+/**
+ * The pre-existing curtain/blind labels keep their long-standing blank/trimmed
+ * semantics. Mesh labels are different because the factory wording is printed
+ * verbatim: a leading or trailing space in a non-blank value is real data and
+ * must count as a change. For the optional colour label, whitespace-only and
+ * empty are the same stored state — null — so they do not differ here.
+ */
+function sameCnValue(row: LabelRow, a: string, b: string): boolean {
+  if (row.kind === "mesh") return a === b;
+  if (row.kind === "colour") {
+    const aBlank = a.trim().length === 0;
+    const bBlank = b.trim().length === 0;
+    return (aBlank && bBlank) || a === b;
+  }
+  return a.trim() === b.trim();
+}
+
+function valueForSave(row: LabelRow, draft: Draft): string {
+  const raw = draft[cnKey(row)] ?? "";
+  return row.kind === "mesh" || row.kind === "colour" ? raw : raw.trim();
+}
+
+function savedValueAfterSave(row: LabelRow, sent: string): string {
+  return row.kind === "colour" && sent.trim().length === 0 ? "" : sent;
+}
 
 function StatusBadge({ value }: { value: string }) {
   const trimmed = value.trim();
@@ -195,11 +286,15 @@ export function PoLabelsPanel({
   typeLabels,
   openingLabels,
   blindSeries,
+  meshLabels,
+  meshColours,
 }: {
   roomLabels: RoomTypeLabelRow[];
   typeLabels: PoTypeLabelRow[];
   openingLabels: PoOpeningLabelRow[];
   blindSeries: BlindSeriesNameRow[];
+  meshLabels: MeshPoLabelRow[];
+  meshColours: MeshColourLabelRow[];
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -268,9 +363,40 @@ export function PoLabelsPanel({
     [blindSeries],
   );
 
+  const mesh: LabelRow[] = useMemo(() => {
+    const byKey = new Map(meshLabels.map((row) => [row.key, row]));
+    return MESH_PO_LABEL_KEYS.map((key) => ({
+      kind: "mesh" as const,
+      id: key,
+      title: MESH_LABEL_TEXT[key].title,
+      hint: MESH_LABEL_TEXT[key].hint,
+      cn: byKey.get(key)?.label_cn ?? null,
+    }));
+  }, [meshLabels]);
+
+  const colours: LabelRow[] = useMemo(
+    () =>
+      meshColours.map((colour) => ({
+        kind: "colour" as const,
+        id: colour.id,
+        title: colour.name,
+        hint: colour.is_active ? undefined : "Archived colour.",
+        cn: colour.label_cn,
+      })),
+    [meshColours],
+  );
+
   const allRows = useMemo(
-    () => [...rooms, ...types, ...openings, ...blindControls, ...series],
-    [rooms, types, openings, blindControls, series],
+    () => [
+      ...rooms,
+      ...types,
+      ...openings,
+      ...blindControls,
+      ...series,
+      ...mesh,
+      ...colours,
+    ],
+    [rooms, types, openings, blindControls, series, mesh, colours],
   );
 
   // `saved` is what the server holds; `draft` is what the admin has typed. Kept
@@ -287,6 +413,7 @@ export function PoLabelsPanel({
 
   const [saved, setSaved] = useState<Draft>(stored);
   const [draft, setDraft] = useState<Draft>(stored);
+  const [saveOutcome, setSaveOutcome] = useState<SaveOutcome | null>(null);
 
   function onChange(key: string, value: string) {
     setDraft((d) => ({ ...d, [key]: value }));
@@ -296,7 +423,7 @@ export function PoLabelsPanel({
     () =>
       allRows.filter((row) => {
         const k = cnKey(row);
-        const cnDiffers = (draft[k] ?? "").trim() !== (saved[k] ?? "").trim();
+        const cnDiffers = !sameCnValue(row, draft[k] ?? "", saved[k] ?? "");
         if (row.kind !== "room") return cnDiffers;
         const ck = codeKey(row.id);
         return cnDiffers || (draft[ck] ?? "").trim() !== (saved[ck] ?? "").trim();
@@ -312,35 +439,104 @@ export function PoLabelsPanel({
 
   function saveAll() {
     if (changed.length === 0) return;
-    startTransition(async () => {
-      try {
-        for (const row of changed) {
-          const cn = (draft[cnKey(row)] ?? "").trim();
+
+    // Snapshot the draft for this attempt. Typing may continue while the save
+    // is in flight; anything newer still differs from `saved` afterwards and
+    // remains marked unsaved instead of being overwritten here.
+    const submittedDraft = draft;
+    const jobs = changed.map((row) => {
+      const cn = valueForSave(row, submittedDraft);
+      const code = row.kind === "room"
+        ? (submittedDraft[codeKey(row.id)] ?? "").trim()
+        : undefined;
+      return {
+        row,
+        cn,
+        code,
+        run: async () => {
           if (row.kind === "room") {
             await saveRoomTypeLabel({
               roomType: row.id,
               nameCn: cn,
-              code: draft[codeKey(row.id)] ?? "",
+              code: code ?? "",
             });
           } else if (row.kind === "type") {
             await savePoTypeLabel({ key: row.id, labelCn: cn });
           } else if (row.kind === "opening") {
             await savePoOpeningLabel({ draw: row.id, labelCn: cn });
-          } else {
+          } else if (row.kind === "series") {
             await saveSeriesNameCn({ seriesId: row.id, nameCn: cn });
+          } else if (row.kind === "mesh") {
+            await saveMeshPoLabel({ key: row.id, labelCn: cn });
+          } else {
+            await saveMeshColourLabel({ colourId: row.id, labelCn: cn });
           }
+        },
+      };
+    });
+
+    startTransition(async () => {
+      setSaveOutcome(null);
+      try {
+        // Rows are independent. Settle them all so one bad label neither
+        // discards the successful writes nor leaves the admin guessing how far
+        // the save got.
+        const settled = await Promise.allSettled(jobs.map((job) => job.run()));
+        const successful: typeof jobs = [];
+        const failures: SaveFailure[] = [];
+        settled.forEach((result, index) => {
+          const job = jobs[index];
+          if (!job) return;
+          if (result.status === "fulfilled") {
+            successful.push(job);
+          } else {
+            failures.push({
+              title: job.row.title,
+              message:
+                result.reason instanceof Error && result.reason.message
+                  ? result.reason.message
+                  : "Save failed",
+            });
+          }
+        });
+
+        if (successful.length > 0) {
+          setSaved((current) => {
+            const next = { ...current };
+            for (const job of successful) {
+              next[cnKey(job.row)] = savedValueAfterSave(job.row, job.cn);
+              if (job.row.kind === "room") {
+                next[codeKey(job.row.id)] = job.code ?? "";
+              }
+            }
+            return next;
+          });
+          router.refresh();
         }
-        setSaved(draft);
-        toast.success(
-          changed.length === 1
-            ? "Label saved"
-            : `${changed.length} labels saved`,
+
+        if (failures.length === 0) {
+          toast.success(
+            jobs.length === 1 ? "Label saved" : `${jobs.length} labels saved`,
+          );
+          return;
+        }
+
+        const outcome = {
+          total: jobs.length,
+          successCount: successful.length,
+          failures,
+        };
+        setSaveOutcome(outcome);
+        const failedTitles = failures.map((failure) => failure.title).join(", ");
+        toast.error(
+          successful.length > 0
+            ? `Saved ${successful.length} of ${jobs.length} labels. Failed: ${failedTitles}.`
+            : `No labels saved. Failed: ${failedTitles}.`,
         );
-        router.refresh();
       } catch (e) {
-        // The draft is deliberately left alone: whatever was typed stays on
-        // screen so the admin can fix the one row the message names instead of
-        // retyping the other nine.
+        // The draft is deliberately left alone in every failure path: whatever
+        // was typed stays on screen so the admin can fix the row the message
+        // names instead of retyping the rest.
         toast.error(e instanceof Error ? e.message : "Save failed");
       }
     });
@@ -409,6 +605,42 @@ export function PoLabelsPanel({
         draft={draft}
         onChange={onChange}
       />
+      <LabelGroup
+        title="Mesh universal labels — 纱窗"
+        description="The fixed wording every mesh PO uses. The opposite lock wording on Single Left and Single Right is deliberate, and the AirGuard remarks are evidence — not typos to harmonise."
+        rows={mesh}
+        draft={draft}
+        onChange={onChange}
+      />
+      <LabelGroup
+        title="Mesh colours — 颜色"
+        description="Printed verbatim in the Color column. The catalogue name stays unchanged; this is only the Chinese factory wording. Archived colours remain because an old order can still reference them."
+        rows={colours}
+        draft={draft}
+        onChange={onChange}
+      />
+
+      {saveOutcome && saveOutcome.failures.length > 0 && (
+        <div className="px-4 py-3 border-t border-red-100 bg-red-50">
+          <p className="text-sm font-medium text-red-700">
+            {saveOutcome.successCount > 0
+              ? `Previous save attempt — partial: ${saveOutcome.successCount} of ${saveOutcome.total} labels were saved.`
+              : "Previous save attempt — no labels were saved."}
+          </p>
+          <p className="text-xs text-red-700 mt-1">
+            Successful rows were kept. The rows below failed in that attempt;
+            nothing typed in that attempt was cleared. Check the current
+            unsaved count before saving again.
+          </p>
+          <ul className="mt-2 list-disc pl-5 space-y-1 text-xs text-red-700">
+            {saveOutcome.failures.map((failure, index) => (
+              <li key={`${failure.title}-${index}`}>
+                <span className="font-medium">{failure.title}</span> — {failure.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-4 py-3 border-t border-slate-200 bg-slate-50">
         <p className="text-xs text-slate-500 max-w-xl">

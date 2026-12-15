@@ -74,6 +74,35 @@ const floorClearanceCm = z.preprocess(
     .nullable(),
 );
 
+export const MESH_DRILL_EDGE_DEFAULT_MM = 300;
+export const MESH_DRILL_SPACING_DEFAULT_MM = 600;
+const POSTGRES_INTEGER_MAX = 2_147_483_647;
+
+/**
+ * A positive PostgreSQL integer typed on a form. Numeric strings are read as
+ * numbers because that is what the input submits; anything else — including a
+ * blank string — reaches the number schema unchanged and is rejected there.
+ */
+function positivePostgresIntegerMm(field: string) {
+  const message = `${field} must be a positive whole number of millimetres.`;
+  return z.preprocess(
+    (v) => {
+      if (typeof v !== "string") return v;
+      const trimmed = v.trim();
+      if (!/^-?\d+$/.test(trimmed)) return v;
+      return Number(trimmed);
+    },
+    z
+      .number({ error: message })
+      .int(message)
+      .positive(message)
+      .max(
+        POSTGRES_INTEGER_MAX,
+        `${field} must fit in a PostgreSQL integer.`,
+      ),
+  );
+}
+
 /** The singleton `procurement_settings` row, as the admin screen submits it. */
 export const procurementSettingsSchema = z.object({
   // The letterhead. NOT NULL in the database and required here: a PO with no
@@ -98,6 +127,12 @@ export const procurementSettingsSchema = z.object({
   curtainStyleCn: optionalText(60, "Curtain style"),
   heatSettingCn: optionalText(60, "Heat setting"),
   floorClearanceCm,
+
+  // Mesh drill-hole spacing. Optional only so a legacy payload that predates
+  // Phase 19 can omit them; the action updates exactly the keys it receives,
+  // so omission preserves the stored values instead of resetting the defaults.
+  meshDrillEdgeMm: positivePostgresIntegerMm("Drill edge distance").optional(),
+  meshDrillSpacingMm: positivePostgresIntegerMm("Drill spacing").optional(),
 });
 
 export type ProcurementSettingsInput = z.infer<
@@ -136,6 +171,70 @@ export const poTypeLabelSchema = z.object({
 });
 
 export type PoTypeLabelInput = z.infer<typeof poTypeLabelSchema>;
+
+/**
+ * A factory-facing label is printed verbatim. Unlike the older optional labels
+ * above, a non-blank value is stored exactly as typed — leading and trailing
+ * spaces included — because these strings are wording the business means the
+ * factory to read, not identifiers for us to normalise.
+ */
+function requiredVerbatimText(max: number, field: string) {
+  return z
+    .string({ error: `${field} is required.` })
+    .max(max, `${field} must be ${max} characters or fewer.`)
+    .refine((value) => value.trim().length > 0, `${field} is required.`);
+}
+
+/**
+ * Blank still means "not known" for an optional label, but a non-blank value
+ * is otherwise returned untouched.
+ */
+function optionalVerbatimText(max: number, field: string) {
+  return z.preprocess(
+    (v) => {
+      if (v == null) return null;
+      if (typeof v === "string" && v.trim().length === 0) return null;
+      return v;
+    },
+    z
+      .string()
+      .max(max, `${field} must be ${max} characters or fewer.`)
+      .nullable(),
+  );
+}
+
+/** The fixed mesh PO vocabulary seeded by 20261215140200_mesh_colour_and_po_labels. */
+export const MESH_PO_LABEL_KEYS = [
+  "lock",
+  "opening_double",
+  "opening_single_left",
+  "opening_single_right",
+  "window_inset_horizontal",
+  "window_inset_vertical",
+  "window_outset",
+  "track_narrow",
+  "track_wide",
+  "door_single",
+  "door_double",
+  "remarks_support_frame",
+  "remarks_no_support_frame",
+] as const;
+export type MeshPoLabelKey = (typeof MESH_PO_LABEL_KEYS)[number];
+
+export const meshPoLabelSchema = z.object({
+  key: z.enum(MESH_PO_LABEL_KEYS),
+  labelCn: requiredVerbatimText(120, "Mesh PO label"),
+});
+
+export type MeshPoLabelInput = z.infer<typeof meshPoLabelSchema>;
+
+/** One mesh colour's Chinese wording, keyed by colour id because names are editable. */
+export const meshColourLabelSchema = z.object({
+  colourId: z.string().uuid("That is not a valid mesh colour."),
+  labelCn: optionalVerbatimText(120, "Mesh colour label"),
+});
+
+export type MeshColourLabelInput = z.infer<typeof meshColourLabelSchema>;
 
 /**
  * One row of `po_opening_labels` — 开法.

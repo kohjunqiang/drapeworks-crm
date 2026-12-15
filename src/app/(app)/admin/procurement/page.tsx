@@ -5,6 +5,8 @@ import { requireRole } from "@/lib/auth/require-role";
 import {
   loadBlindSeriesNames,
   loadDeliveryVendors,
+  loadMeshColourLabels,
+  loadMeshPoLabels,
   loadPoOpeningLabels,
   loadPoTypeLabels,
   loadProcurementSettings,
@@ -29,6 +31,8 @@ export default async function ProcurementPage() {
     openingLabels,
     blindSeries,
     deliveryAddresses,
+    meshLabels,
+    meshColours,
   ] = await Promise.all([
     loadProcurementSettings(),
     loadRoomTypeLabels(),
@@ -36,6 +40,8 @@ export default async function ProcurementPage() {
     loadPoOpeningLabels(),
     loadBlindSeriesNames(),
     loadDeliveryVendors(),
+    loadMeshPoLabels(),
+    loadMeshColourLabels(),
   ]);
 
   return (
@@ -58,6 +64,8 @@ export default async function ProcurementPage() {
           typeLabels={typeLabels}
           openingLabels={openingLabels}
           blindSeries={blindSeries}
+          meshLabels={meshLabels}
+          meshColours={meshColours}
         />
 
         <DeliveryVendorsPanel addresses={deliveryAddresses} />

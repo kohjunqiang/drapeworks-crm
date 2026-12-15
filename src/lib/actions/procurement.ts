@@ -22,6 +22,8 @@ import { statusIndex } from "@/lib/status-flow";
 import { adminClient } from "@/lib/supabase/admin";
 import {
   deliveryVendorSchema,
+  meshColourLabelSchema,
+  meshPoLabelSchema,
   poCustomerReferenceSchema,
   poOpeningLabelSchema,
   poTypeLabelSchema,
@@ -88,6 +90,20 @@ export async function saveProcurementSettings(input: unknown): Promise<void> {
   );
 
   try {
+    // A pre-Phase-19 client does not know the drill fields exist. Omitted keys
+    // are therefore left out of UPDATE entirely — never defaulted and never
+    // nulled — so saving the letterhead cannot reset a spacing the admin set.
+    const drillSettings: {
+      mesh_drill_edge_mm?: number;
+      mesh_drill_spacing_mm?: number;
+    } = {};
+    if (parsed.meshDrillEdgeMm !== undefined) {
+      drillSettings.mesh_drill_edge_mm = parsed.meshDrillEdgeMm;
+    }
+    if (parsed.meshDrillSpacingMm !== undefined) {
+      drillSettings.mesh_drill_spacing_mm = parsed.meshDrillSpacingMm;
+    }
+
     const result = await db
       .updateTable("procurement_settings")
       .set({
@@ -102,6 +118,7 @@ export async function saveProcurementSettings(input: unknown): Promise<void> {
         curtain_style_cn: parsed.curtainStyleCn,
         heat_setting_cn: parsed.heatSettingCn,
         floor_clearance_cm: parsed.floorClearanceCm,
+        ...drillSettings,
       })
       .where("singleton", "=", true)
       .execute();
@@ -193,6 +210,68 @@ export async function savePoTypeLabel(input: unknown): Promise<void> {
   } catch (e) {
     if (e instanceof AuthoredError) throw new Error(e.message);
     throw new Error(userMessage(e, "Could not save the type label."));
+  }
+
+  revalidatePath(PROCUREMENT_PATH);
+}
+
+/**
+ * One fixed mesh PO label. The key set is constrained in the database and
+ * validated above, so an upsert can only restore or update an approved row —
+ * never introduce a new vocabulary key. The value is stored verbatim: spaces
+ * that are part of the business's wording are not ours to remove.
+ */
+export async function saveMeshPoLabel(input: unknown): Promise<void> {
+  await requireRole(["admin"]);
+  const parsed = parseOrThrow(
+    meshPoLabelSchema,
+    input,
+    "That mesh PO label is not valid.",
+  );
+
+  try {
+    await db
+      .insertInto("mesh_po_labels")
+      .values({ key: parsed.key, label_cn: parsed.labelCn })
+      .onConflict((oc) =>
+        oc.column("key").doUpdateSet({ label_cn: parsed.labelCn }),
+      )
+      .execute();
+  } catch (e) {
+    throw new Error(userMessage(e, "Could not save the mesh PO label."));
+  }
+
+  revalidatePath(PROCUREMENT_PATH);
+}
+
+/**
+ * One mesh colour's printed Chinese wording, keyed by id because the catalogue
+ * name itself is editable. Null remains meaningful: the colour is not ready for
+ * a generated PO until somebody supplies the wording.
+ */
+export async function saveMeshColourLabel(input: unknown): Promise<void> {
+  await requireRole(["admin"]);
+  const parsed = parseOrThrow(
+    meshColourLabelSchema,
+    input,
+    "That mesh colour label is not valid.",
+  );
+
+  try {
+    const result = await db
+      .updateTable("mesh_colours")
+      .set({ label_cn: parsed.labelCn })
+      .where("id", "=", parsed.colourId)
+      .execute();
+
+    if (Number(result[0]?.numUpdatedRows ?? 0) === 0) {
+      throw new AuthoredError(
+        "That mesh colour no longer exists. Reload and try again.",
+      );
+    }
+  } catch (e) {
+    if (e instanceof AuthoredError) throw new Error(e.message);
+    throw new Error(userMessage(e, "Could not save the mesh colour label."));
   }
 
   revalidatePath(PROCUREMENT_PATH);

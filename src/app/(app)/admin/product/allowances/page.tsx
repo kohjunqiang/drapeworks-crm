@@ -15,7 +15,12 @@ const ORDER = ["curtain", "blind", "mesh"] as const;
 export default async function AllowancesPage() {
   const rows = await db
     .selectFrom("manufacture_allowances")
-    .select(["product_line", "width_delta_cm", "height_delta_cm"])
+    .select([
+      "product_line",
+      "width_delta_cm",
+      "height_delta_cm",
+      "mfg_inset_deduction_cm",
+    ])
     .execute();
 
   const byLine = new Map(rows.map((r) => [r.product_line, r]));
@@ -23,6 +28,7 @@ export default async function AllowancesPage() {
     productLine: line,
     widthDeltaCm: byLine.get(line)?.width_delta_cm ?? null,
     heightDeltaCm: byLine.get(line)?.height_delta_cm ?? null,
+    mfgInsetDeductionCm: byLine.get(line)?.mfg_inset_deduction_cm ?? null,
   }));
 
   return <AllowancesTable rows={ordered} />;

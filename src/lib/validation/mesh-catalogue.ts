@@ -88,6 +88,153 @@ export const meshCategoryDrawRulesSchema = z
     },
   );
 
+// PO wording is printed verbatim. In particular, do not use z.string().trim():
+// spaces typed by an admin are part of the supplier-facing text. A value is
+// invalid only when it has no non-space characters at all.
+const poRequiredLabel = z
+  .string()
+  .max(120)
+  .refine((v) => v.trim().length > 0, "Required");
+const poSourceLabel = z.string().max(120).optional();
+
+export type MeshCategoryPoCapabilityFlags = {
+  allowsTrackChoice: boolean;
+  allowsDoorChoice: boolean;
+  poRequiresBlindChoice: boolean;
+};
+
+export type MeshCategoryPoConfigEligibilityRow = {
+  is_active: boolean;
+  po_product_label: string | null;
+  po_model_code: string | null;
+  po_mesh_type_cn: string | null;
+  po_blinds_cn: string | null;
+  po_track_cn: string | null;
+  po_door_cn: string | null;
+};
+
+const PO_CONFIG_TEXT_FIELDS = [
+  "po_product_label",
+  "po_model_code",
+  "po_mesh_type_cn",
+  "po_blinds_cn",
+  "po_track_cn",
+  "po_door_cn",
+] as const;
+
+/**
+ * Active categories are eligible regardless of whether their wording has been
+ * filled in. An archived category is eligible only when it already carries PO
+ * configuration; untouched archived legacy rows stay out of this editor. The
+ * test is deliberately field-based, never name-based.
+ */
+export function meshCategoryPoConfigEligible(
+  row: MeshCategoryPoConfigEligibilityRow,
+): boolean {
+  return (
+    row.is_active ||
+    PO_CONFIG_TEXT_FIELDS.some((field) => row[field] != null)
+  );
+}
+
+// Shape-only validation. Whether Blinds/Track/Door may carry fixed text is not
+// client input: the action reads those flags from the locked category row and
+// then applies meshCategoryPoConfigSchemaForFlags. strict() is deliberate — a
+// crafted allows_* or po_requires_blind_choice field must be rejected, not
+// silently stripped and acted on.
+export const meshCategoryPoConfigSchema = z
+  .object({
+    id: z.string().uuid(),
+    po_product_label: poRequiredLabel,
+    po_model_code: poRequiredLabel,
+    po_mesh_type_cn: poRequiredLabel,
+    po_blinds_cn: poSourceLabel,
+    po_track_cn: poSourceLabel,
+    po_door_cn: poSourceLabel,
+  })
+  .strict();
+
+export type MeshCategoryPoConfigInput = z.infer<typeof meshCategoryPoConfigSchema>;
+
+const PO_SOURCE_RULES = [
+  {
+    choice: "allowsTrackChoice",
+    field: "po_track_cn",
+    label: "Track",
+  },
+  {
+    choice: "allowsDoorChoice",
+    field: "po_door_cn",
+    label: "Door base",
+  },
+  {
+    choice: "poRequiresBlindChoice",
+    field: "po_blinds_cn",
+    label: "Blinds",
+  },
+] as const;
+
+/** Validate fixed/chosen consistency against server-authoritative capability flags. */
+export function meshCategoryPoConfigSchemaForFlags(
+  flags: MeshCategoryPoCapabilityFlags,
+) {
+  return meshCategoryPoConfigSchema.superRefine((value, ctx) => {
+    for (const rule of PO_SOURCE_RULES) {
+      const raw = value[rule.field];
+      if (flags[rule.choice]) {
+        if (raw !== undefined && raw !== "") {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [rule.field],
+            message: `${rule.label} is chosen on the form; leave the fixed text empty`,
+          });
+        }
+      } else if (raw == null || raw.trim().length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [rule.field],
+          message: "Required",
+        });
+      }
+    }
+  });
+}
+
+export type MeshCategoryPoUpdateValues = {
+  po_product_label: string;
+  po_model_code: string;
+  po_mesh_type_cn: string;
+  po_blinds_cn?: string | null;
+  po_track_cn: string | null;
+  po_door_cn: string | null;
+};
+
+const blankToNull = (v: string | undefined): string | null =>
+  v === undefined || v === "" ? null : v;
+
+/**
+ * Build the single atomic category update. A form-chosen track/door is always
+ * stored as null. A form-chosen blind is absent instead: the legacy TBD seed is
+ * neither shown nor overwritten now that the per-panel blind_code is authoritative.
+ */
+export function meshCategoryPoUpdateValues(
+  input: MeshCategoryPoConfigInput,
+  flags: MeshCategoryPoCapabilityFlags,
+): MeshCategoryPoUpdateValues {
+  return {
+    po_product_label: input.po_product_label,
+    po_model_code: input.po_model_code,
+    po_mesh_type_cn: input.po_mesh_type_cn,
+    ...(flags.poRequiresBlindChoice
+      ? {}
+      : { po_blinds_cn: blankToNull(input.po_blinds_cn) }),
+    po_track_cn: flags.allowsTrackChoice
+      ? null
+      : blankToNull(input.po_track_cn),
+    po_door_cn: flags.allowsDoorChoice ? null : blankToNull(input.po_door_cn),
+  };
+}
+
 /** Metres as typed → integer centimetres. Blank → null (no limit). */
 export function metresToCm(v: string | undefined): number | null {
   if (v === undefined || v === "") return null;

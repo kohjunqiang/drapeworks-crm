@@ -103,14 +103,27 @@ export async function saveManufactureAllowance(input: unknown): Promise<void> {
 
   try {
     // updated_at is stamped by the manufacture_allowances_set_updated_at
-    // trigger, so it is deliberately absent here.
+    // trigger, so it is deliberately absent here. mfg_inset_deduction_cm is
+    // absent too unless the payload explicitly carries it: omitting the key is
+    // how an older admin client preserves the mesh setting it does not know
+    // about. Zod has already rejected the key on curtain/blind rows.
+    const values: {
+      width_delta_cm: number;
+      height_delta_cm: number;
+      updated_by: string;
+      mfg_inset_deduction_cm?: number;
+    } = {
+      width_delta_cm: parsed.widthDeltaCm,
+      height_delta_cm: parsed.heightDeltaCm,
+      updated_by: session.user.id,
+    };
+    if (parsed.mfgInsetDeductionCm !== undefined) {
+      values.mfg_inset_deduction_cm = parsed.mfgInsetDeductionCm;
+    }
+
     const result = await db
       .updateTable("manufacture_allowances")
-      .set({
-        width_delta_cm: parsed.widthDeltaCm,
-        height_delta_cm: parsed.heightDeltaCm,
-        updated_by: session.user.id,
-      })
+      .set(values)
       .where("product_line", "=", parsed.productLine)
       .execute();
 

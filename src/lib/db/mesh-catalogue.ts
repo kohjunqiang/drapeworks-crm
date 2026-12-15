@@ -33,6 +33,18 @@ export type MeshCategoryRow = {
   over_limit_action: string;
   allows_sliding_door: boolean;
   allows_l_shape: boolean;
+  po_product_label: string | null;
+  po_model_code: string | null;
+  po_mesh_type_cn: string | null;
+  po_blinds_cn: string | null;
+  po_track_cn: string | null;
+  po_door_cn: string | null;
+  drill_holes: boolean;
+  allows_support_frame: boolean;
+  allows_track_choice: boolean;
+  allows_door_choice: boolean;
+  allows_invert: boolean;
+  po_requires_blind_choice: boolean;
   position: number;
   is_active: boolean;
 };
@@ -228,6 +240,18 @@ export async function loadMeshCategories(): Promise<MeshCategoryRow[]> {
       "mesh_categories.over_limit_action as over_limit_action",
       "mesh_categories.allows_sliding_door as allows_sliding_door",
       "mesh_categories.allows_l_shape as allows_l_shape",
+      "mesh_categories.po_product_label as po_product_label",
+      "mesh_categories.po_model_code as po_model_code",
+      "mesh_categories.po_mesh_type_cn as po_mesh_type_cn",
+      "mesh_categories.po_blinds_cn as po_blinds_cn",
+      "mesh_categories.po_track_cn as po_track_cn",
+      "mesh_categories.po_door_cn as po_door_cn",
+      "mesh_categories.drill_holes as drill_holes",
+      "mesh_categories.allows_support_frame as allows_support_frame",
+      "mesh_categories.allows_track_choice as allows_track_choice",
+      "mesh_categories.allows_door_choice as allows_door_choice",
+      "mesh_categories.allows_invert as allows_invert",
+      "mesh_categories.po_requires_blind_choice as po_requires_blind_choice",
       "mesh_categories.position as position",
       "mesh_categories.is_active as is_active",
     ])

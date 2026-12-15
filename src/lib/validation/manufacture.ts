@@ -3,6 +3,16 @@ import { z } from "zod";
 
 export const ALLOWANCE_LINES = ["curtain", "blind", "mesh"] as const;
 
+/** Signed base-allowance text: decimal digits only, no hex or exponent notation. */
+export function isSignedIntegerCmText(value: string): boolean {
+  return /^[+-]?\d+$/.test(value.trim());
+}
+
+/** Positive decimal text: decimal digits only, no hex or exponent notation. */
+export function isPlainDecimalCmText(value: string): boolean {
+  return /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim());
+}
+
 // Bounded at ±100cm. A metre of allowance is not a plausible hem or clearance;
 // anything larger is a typo, and catching it here is cheaper than catching it
 // on a vendor's cutting table.
@@ -12,11 +22,56 @@ const deltaCm = z
   .min(-100, "Allowance must be between -100 and 100 cm")
   .max(100, "Allowance must be between -100 and 100 cm");
 
-export const allowanceSchema = z.object({
-  productLine: z.enum(ALLOWANCE_LINES),
-  widthDeltaCm: deltaCm,
-  heightDeltaCm: deltaCm,
-});
+// The Phase 19 inset deduction is unlike the base allowances: those are signed
+// whole centimetres added to the opening, while this is a positive length (up
+// to hundredths) subtracted from an inset mesh axis. It is optional in the
+// payload so an older admin client can update the base allowances without
+// overwriting the setting; the current admin screen always sends it for mesh.
+function isSafeNumericHundredth(value: number): boolean {
+  if (!Number.isFinite(value)) return false;
+  const hundredths = value * 100;
+  if (!Number.isFinite(hundredths)) return false;
+  if (!Number.isSafeInteger(Math.round(hundredths))) return false;
+
+  // For a decimal literal, toString() never lengthens its fractional part:
+  // 1.15 stays "1.15", while 1.155 and binary arithmetic residue such as
+  // 0.30000000000000004 are exposed exactly. Exponent notation is rejected too,
+  // so tiny or astronomically large crafted numbers cannot slip in as "1e-11".
+  const text = value.toString().toLowerCase();
+  if (text.includes("e")) return false;
+  const fraction = text.split(".")[1];
+  return fraction === undefined || fraction.length <= 2;
+}
+
+const insetDeductionCm = z
+  .number()
+  .min(0.01, "Inset deduction must be at least 0.01 cm")
+  .refine(
+    isSafeNumericHundredth,
+    "Use a safe number with up to 2 decimal places",
+  )
+  .optional();
+
+export const allowanceSchema = z
+  .object({
+    productLine: z.enum(ALLOWANCE_LINES),
+    widthDeltaCm: deltaCm,
+    heightDeltaCm: deltaCm,
+    mfgInsetDeductionCm: insetDeductionCm,
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (
+      value.productLine !== "mesh" &&
+      value.mfgInsetDeductionCm !== undefined
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["mfgInsetDeductionCm"],
+        message: "Inset deduction only applies to mesh",
+      });
+    }
+  });
 
 // S-fold bead counts are positive EVEN integers — runners space at 6 cm per
 // side and the vendor supplies them in pairs. A single draw sends one count,

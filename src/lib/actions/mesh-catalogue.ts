@@ -3,6 +3,7 @@
 import "server-only";
 
 import { revalidatePath } from "next/cache";
+import { ZodError } from "zod";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
@@ -11,6 +12,10 @@ import { dollarsToCents } from "@/lib/money";
 import {
   cmToMm,
   meshCategoryDrawRulesSchema,
+  meshCategoryPoConfigEligible,
+  meshCategoryPoConfigSchema,
+  meshCategoryPoConfigSchemaForFlags,
+  meshCategoryPoUpdateValues,
   meshCategorySchema,
   meshColourSchema,
   meshMinimumCellSchema,
@@ -111,6 +116,73 @@ export async function updateMeshCategoryDrawRules(input: unknown) {
   revalidatePath(PATH);
   revalidatePath("/pricing-calculator");
   revalidatePath("/orders/new");
+}
+
+/**
+ * Save the six PO wording fields for one category. Capability flags are never
+ * accepted from the client: the row is locked, its authoritative flags are
+ * read, and only then is the fixed-versus-form-chosen shape validated. The
+ * wording update itself is one row update, so a validation or write failure
+ * cannot leave a half-saved configuration.
+ */
+export async function updateMeshCategoryPoConfig(input: unknown) {
+  await requireRole(["admin"]);
+  const shape = meshCategoryPoConfigSchema.parse(input);
+
+  try {
+    await db.transaction().execute(async (trx) => {
+      const category = await trx
+        .selectFrom("mesh_categories")
+        .select([
+          "is_active",
+          "po_product_label",
+          "po_model_code",
+          "po_mesh_type_cn",
+          "po_blinds_cn",
+          "po_track_cn",
+          "po_door_cn",
+          "allows_track_choice",
+          "allows_door_choice",
+          "po_requires_blind_choice",
+        ])
+        .where("id", "=", shape.id)
+        .forUpdate()
+        .executeTakeFirst();
+
+      if (!category) throw new Error("Mesh category not found");
+      if (!meshCategoryPoConfigEligible(category)) {
+        throw new Error(
+          "This archived category has no purchase order configuration to edit.",
+        );
+      }
+
+      const flags = {
+        allowsTrackChoice: category.allows_track_choice,
+        allowsDoorChoice: category.allows_door_choice,
+        poRequiresBlindChoice: category.po_requires_blind_choice,
+      };
+      const parsed = meshCategoryPoConfigSchemaForFlags(flags).parse(shape);
+      const values = meshCategoryPoUpdateValues(parsed, flags);
+
+      const result = await trx
+        .updateTable("mesh_categories")
+        .set(values)
+        .where("id", "=", parsed.id)
+        .executeTakeFirst();
+
+      if (Number(result.numUpdatedRows ?? 0) !== 1) {
+        throw new Error("Mesh category not found");
+      }
+    });
+  } catch (err) {
+    if (err instanceof ZodError) throw err;
+    if (err instanceof Error && /Mesh category not found/.test(err.message)) {
+      throw err;
+    }
+    throw new Error(userMessage(err, "Could not save purchase order wording"));
+  }
+
+  revalidatePath(PATH);
 }
 
 // ── colours ──────────────────────────────────────────────────────────────

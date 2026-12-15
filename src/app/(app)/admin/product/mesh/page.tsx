@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { MeshCategoriesTable } from "@/components/mesh/mesh-categories-table";
 import { MeshDrawRulesTable } from "@/components/mesh/mesh-draw-rules-table";
+import { MeshPoConfigTable } from "@/components/mesh/mesh-po-config-table";
 import { MeshColoursTable } from "@/components/mesh/mesh-colours-table";
 import { MeshSystemBandsTable } from "@/components/mesh/mesh-system-bands-table";
 import { MeshMinimumsGrid } from "@/components/mesh/mesh-minimums-grid";
@@ -92,6 +93,7 @@ export async function MeshPricingContent() {
         vendors={vendors.filter((v) => v.is_active)}
       />
       <MeshDrawRulesTable categories={categories} />
+      <MeshPoConfigTable categories={categories} />
       <MeshColoursTable colours={colours} />
       <MeshSystemBandsTable bands={systemBands} />
       <MeshSystemsTable systems={systems} />

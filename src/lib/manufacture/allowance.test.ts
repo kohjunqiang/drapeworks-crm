@@ -5,6 +5,7 @@ import type { CurtainHeightPreference } from "@/lib/curtain-height-preference";
 import {
   applyAllowance,
   effectiveAllowance,
+  finalManufacturingSize,
   isManufacturable,
   type Allowance,
   type AllowanceBook,
@@ -117,6 +118,173 @@ describe("effectiveAllowance — a saved drop replaces the height allowance", ()
       const effective = effectiveAllowance(line, "touch", CONFIGURED);
       expect(effective.allowance).toBe(CONFIGURED);
       expect(effective.heightPreference).toBeNull();
+    }
+  });
+});
+
+describe("effectiveAllowance — Phase 19 mesh inset deductions", () => {
+  const ZERO: Allowance = { widthDeltaCm: 0, heightDeltaCm: 0 };
+  const horizontal = {
+    meshPoEnabled: true,
+    hasInsetHorizontal: true,
+    hasInsetVertical: false,
+    mfgInsetDeductionCm: 1.5,
+  };
+
+  function manufactureWidth(
+    widthCm: number,
+    allowance: Allowance,
+    inset: typeof horizontal,
+  ) {
+    const effective = effectiveAllowance("mesh", null, allowance, inset);
+    return applyAllowance(
+      { widthCm, heightCm: 130 },
+      effective.allowance,
+    )!;
+  }
+
+  it("horizontal inset turns a 185 cm opening into a 183.5 cm manufacturing width", () => {
+    const applied = manufactureWidth(185, ZERO, horizontal);
+    expect(applied.mfgWidthCm).toBe(183.5);
+    expect(applied.widthDeltaCm).toBe(-1.5);
+    expect(applied.mfgHeightCm).toBe(130);
+  });
+
+  it("vertical inset touches the height only", () => {
+    const applied = manufactureWidth(185, ZERO, {
+      ...horizontal,
+      hasInsetHorizontal: false,
+      hasInsetVertical: true,
+    });
+    expect(applied.mfgWidthCm).toBe(185);
+    expect(applied.widthDeltaCm).toBe(0);
+    expect(applied.mfgHeightCm).toBe(128.5);
+    expect(applied.heightDeltaCm).toBe(-1.5);
+  });
+
+  it("deducts once on each axis when both insets are flagged", () => {
+    const applied = manufactureWidth(185, ZERO, {
+      ...horizontal,
+      hasInsetVertical: true,
+    });
+    expect(applied.mfgWidthCm).toBe(183.5);
+    expect(applied.mfgHeightCm).toBe(128.5);
+    expect(applied.widthDeltaCm).toBe(-1.5);
+    expect(applied.heightDeltaCm).toBe(-1.5);
+  });
+
+  it("leaves a flagged order unchanged when neither inset is flagged", () => {
+    const applied = manufactureWidth(185, ZERO, {
+      ...horizontal,
+      hasInsetHorizontal: false,
+    });
+    expect(applied.mfgWidthCm).toBe(185);
+    expect(applied.mfgHeightCm).toBe(130);
+  });
+
+  it("stacks on a non-zero mesh allowance instead of replacing it", () => {
+    const applied = manufactureWidth(
+      185,
+      { widthDeltaCm: -0.5, heightDeltaCm: -1 },
+      { ...horizontal, hasInsetVertical: true },
+    );
+    expect(applied.mfgWidthCm).toBe(183);
+    expect(applied.widthDeltaCm).toBe(-2);
+    expect(applied.mfgHeightCm).toBe(127.5);
+    expect(applied.heightDeltaCm).toBe(-2.5);
+  });
+
+  it("an override replaces the calculated size and is not deducted again", () => {
+    const applied = manufactureWidth(185, ZERO, horizontal);
+    expect(applied.mfgWidthCm).toBe(183.5);
+
+    const finalSize = finalManufacturingSize({
+      sourceWidthCm: applied.sourceWidthCm,
+      sourceHeightCm: applied.sourceHeightCm,
+      calculatedWidthCm: applied.mfgWidthCm,
+      calculatedHeightCm: applied.mfgHeightCm,
+      overrideWidthCm: 184,
+      roundDeltasToHundredths: true,
+    });
+
+    expect(finalSize).toEqual({
+      mfgWidthCm: 184,
+      mfgHeightCm: 130,
+      widthDeltaCm: -1,
+      heightDeltaCm: 0,
+    });
+    expect(finalSize.mfgWidthCm).not.toBe(182.5);
+  });
+
+  it("rounds flagged-mesh stored source differences to exact hundredths", () => {
+    const finalSize = finalManufacturingSize({
+      sourceWidthCm: 185.2,
+      sourceHeightCm: 130.2,
+      calculatedWidthCm: 183.55,
+      calculatedHeightCm: 128.55,
+      roundDeltasToHundredths: true,
+    });
+
+    expect(finalSize.widthDeltaCm).toBe(-1.65);
+    expect(finalSize.heightDeltaCm).toBe(-1.65);
+  });
+
+  it("keeps legacy unrounded difference arithmetic when the mesh order is not flagged", () => {
+    const finalSize = finalManufacturingSize({
+      sourceWidthCm: 185.2,
+      sourceHeightCm: 130.2,
+      calculatedWidthCm: 183.55,
+      calculatedHeightCm: 128.55,
+      roundDeltasToHundredths: false,
+    });
+
+    expect(finalSize.widthDeltaCm).toBe(183.55 - 185.2);
+    expect(finalSize.heightDeltaCm).toBe(128.55 - 130.2);
+  });
+
+  it("an unflagged mesh order keeps the legacy manufacturing size", () => {
+    const applied = manufactureWidth(185, ZERO, {
+      ...horizontal,
+      meshPoEnabled: false,
+    });
+    expect(applied.mfgWidthCm).toBe(185);
+    expect(applied.mfgHeightCm).toBe(130);
+  });
+
+  it("uses a configured non-default deduction", () => {
+    const applied = manufactureWidth(185, ZERO, {
+      ...horizontal,
+      mfgInsetDeductionCm: 2.25,
+    });
+    expect(applied.mfgWidthCm).toBe(182.75);
+    expect(applied.widthDeltaCm).toBe(-2.25);
+  });
+
+  it("reports a missing deduction setting on each affected axis instead of silently deducting zero", () => {
+    const effective = effectiveAllowance("mesh", null, ZERO, {
+      ...horizontal,
+      hasInsetVertical: true,
+      mfgInsetDeductionCm: null,
+    });
+    expect(effective.missingInsetDeductionAxes).toEqual(["width", "height"]);
+    expect(effective.allowance).toEqual(ZERO);
+  });
+
+  it("does not require or apply the setting when no inset axis is flagged", () => {
+    const effective = effectiveAllowance("mesh", null, ZERO, {
+      ...horizontal,
+      hasInsetHorizontal: false,
+      mfgInsetDeductionCm: null,
+    });
+    expect(effective.missingInsetDeductionAxes).toEqual([]);
+    expect(effective.allowance).toEqual(ZERO);
+  });
+
+  it("ignores inset inputs on non-mesh lines", () => {
+    for (const line of ["curtain", "blind"] as const) {
+      const effective = effectiveAllowance(line, null, ZERO, horizontal);
+      expect(effective.allowance).toEqual(ZERO);
+      expect(effective.missingInsetDeductionAxes).toEqual([]);
     }
   });
 });

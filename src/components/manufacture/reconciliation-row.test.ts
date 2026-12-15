@@ -1,12 +1,17 @@
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import {
+  ReconciliationRow,
+  allowsDecimalDeltas,
   deltaTone,
   draftFor,
   evaluateRow,
   expectsPoSplit,
+  insetCaptionForAxis,
   parseDelta,
   syncDraft,
+  visibleInsetCaption,
   type ReconLine,
 } from "./reconciliation-row";
 
@@ -459,6 +464,209 @@ describe("deltaTone — the allowance box is coloured by sign", () => {
 it("keeps a decimal mesh panel ready for manufacture", () => {
   const panel = line({ kind: "mesh_panel", sourceWidthCm: 120.25, mfgWidthCm: 118.25 });
   expect(evaluateRow(panel, draftFor(panel)).errors).toEqual([]);
+});
+
+describe("Phase 19 flagged mesh decimal allowances", () => {
+  const flaggedMesh = (over: Partial<ReconLine> = {}): ReconLine =>
+    line({
+      kind: "mesh_panel",
+      label: "Panel 1",
+      sourceWidthCm: 185,
+      sourceHeightCm: 130,
+      mfgWidthCm: 183.5,
+      mfgHeightCm: 128.5,
+      meshPoEnabled: true,
+      hasInsetHorizontal: true,
+      hasInsetVertical: true,
+      insetDeductionCm: 1.5,
+      ...over,
+    });
+
+  it("allows decimal deltas only on a Phase 19 mesh panel", () => {
+    expect(allowsDecimalDeltas(flaggedMesh())).toBe(true);
+    expect(allowsDecimalDeltas(flaggedMesh({ meshPoEnabled: false }))).toBe(false);
+    expect(allowsDecimalDeltas(line())).toBe(false);
+  });
+
+  it("parseDelta accepts up to two decimal places only when decimal deltas are enabled", () => {
+    expect(parseDelta("-1.5", true)).toBe(-1.5);
+    expect(parseDelta("0", true)).toBe(0);
+    expect(parseDelta("2.25", true)).toBe(2.25);
+    expect(parseDelta("-1.555", true)).toBeNull();
+    expect(parseDelta("1.555", true)).toBeNull();
+    expect(parseDelta("9007199254740993", true)).toBeNull();
+    expect(parseDelta("-9007199254740993", true)).toBeNull();
+    expect(parseDelta("abc", true)).toBeNull();
+    expect(parseDelta("-", true)).toBeNull();
+    expect(parseDelta("-1.5")).toBeNull();
+  });
+
+  it("seeds the automatic inset deduction as a valid −1.5 cm allowance", () => {
+    const panel = flaggedMesh();
+    const draft = draftFor(panel);
+    expect(draft.widthDelta).toBe("-1.5");
+    expect(draft.heightDelta).toBe("-1.5");
+    const state = evaluateRow(panel, draft);
+    expect(state.errors).toEqual([]);
+    expect(state.widthDeltaInvalid).toBe(false);
+    expect(state.heightDeltaInvalid).toBe(false);
+    expect(state.widthDeltaCm).toBe(-1.5);
+    expect(state.heightDeltaCm).toBe(-1.5);
+  });
+
+  it("syncs a manual decimal delta to the manufacturing size in both directions", () => {
+    const panel = flaggedMesh();
+    const smaller = syncDraft(panel, draftFor(panel), { widthDelta: "-2.25" });
+    expect(smaller.width).toBe("182.75");
+
+    const larger = syncDraft(panel, draftFor(panel), { widthDelta: "1.5" });
+    expect(larger.width).toBe("186.5");
+
+    const fromSize = syncDraft(panel, draftFor(panel), { width: "182.75" });
+    expect(fromSize.widthDelta).toBe("-2.25");
+  });
+
+  it("syncs a manual decimal height delta to the manufacturing height", () => {
+    const panel = flaggedMesh();
+    const out = syncDraft(panel, draftFor(panel), { heightDelta: "-2.25" });
+    expect(out.height).toBe("127.75");
+    const back = syncDraft(panel, draftFor(panel), { height: "127.75" });
+    expect(back.heightDelta).toBe("-2.25");
+  });
+
+  it("accepts a manual two-decimal adjustment without an error", () => {
+    const panel = flaggedMesh();
+    const state = evaluateRow(
+      panel,
+      syncDraft(panel, draftFor(panel), { widthDelta: "-2.25" }),
+    );
+    expect(state.errors).toEqual([]);
+    expect(state.widthCm).toBe(182.75);
+    expect(state.widthDeltaCm).toBe(-2.25);
+    expect(state.widthOverridden).toBe(true);
+  });
+
+  it("rejects more than two decimal places with decimal-specific copy on flagged mesh", () => {
+    const panel = flaggedMesh();
+    const state = evaluateRow(panel, { ...draftFor(panel), widthDelta: "-1.555" });
+    expect(state.widthDeltaInvalid).toBe(true);
+    expect(state.errors).toContain(
+      "The width allowance must be a number of centimetres with up to 2 decimal places.",
+    );
+  });
+
+  it("preserves whole-centimetre validation and copy on legacy mesh and other lines", () => {
+    for (const legacy of [
+      flaggedMesh({ meshPoEnabled: false }),
+      line(),
+    ]) {
+      const state = evaluateRow(legacy, { ...draftFor(legacy), widthDelta: "-1.5" });
+      expect(state.widthDeltaInvalid).toBe(true);
+      expect(state.errors).toContain(
+        "The width allowance must be a whole number of centimetres.",
+      );
+    }
+  });
+
+  it("colours decimal allowances by sign", () => {
+    expect(deltaTone("-1.5", true)).toMatch(/rose/);
+    expect(deltaTone("1.5", true)).toMatch(/emerald/);
+    expect(deltaTone("0", true)).not.toMatch(/rose|emerald/);
+  });
+
+  it("keeps signed allowance inputs on text mode and unsigned sizes on decimal mode", () => {
+    const renderRow = (reconLine: ReconLine) => {
+      const draft = draftFor(reconLine);
+      return renderToStaticMarkup(
+        ReconciliationRow({
+          line: reconLine,
+          roomLabel: "Balcony",
+          draft,
+          state: evaluateRow(reconLine, draft),
+          disabled: false,
+          onChange: () => undefined,
+          onReset: () => undefined,
+        }),
+      );
+    };
+
+    for (const html of [
+      renderRow(flaggedMesh()),
+      renderRow(flaggedMesh({ meshPoEnabled: false })),
+      renderRow(line()),
+    ]) {
+      expect(html).toMatch(
+        /<input(?=[^>]*id="line-1-width-delta")(?=[^>]*inputmode="text")/i,
+      );
+      expect(html).toMatch(
+        /<input(?=[^>]*id="line-1-height-delta")(?=[^>]*inputmode="text")/i,
+      );
+      expect(html).toMatch(
+        /<input(?=[^>]*id="line-1-width")(?=[^>]*inputmode="decimal")/i,
+      );
+      expect(html).toMatch(
+        /<input(?=[^>]*id="line-1-height")(?=[^>]*inputmode="decimal")/i,
+      );
+    }
+  });
+});
+
+describe("Phase 19 inset captions", () => {
+  const captioned = (over: Partial<ReconLine> = {}): ReconLine =>
+    line({
+      kind: "mesh_panel",
+      meshPoEnabled: true,
+      hasInsetHorizontal: true,
+      hasInsetVertical: false,
+      insetDeductionCm: 1.5,
+      ...over,
+    });
+
+  it("shows the horizontal caption with the actual configured deduction", () => {
+    expect(insetCaptionForAxis(captioned(), "width")).toBe(
+      "Includes inset left & right (−1.5 cm)",
+    );
+    expect(insetCaptionForAxis(captioned({ insetDeductionCm: 2.25 }), "width")).toBe(
+      "Includes inset left & right (−2.25 cm)",
+    );
+  });
+
+  it("shows the vertical caption only when the vertical inset is flagged", () => {
+    expect(insetCaptionForAxis(captioned(), "height")).toBeNull();
+    expect(insetCaptionForAxis(captioned({ hasInsetVertical: true }), "height")).toBe(
+      "Includes inset top & bottom (−1.5 cm)",
+    );
+  });
+
+  it("shows no caption on legacy mesh, non-mesh lines, or a missing setting", () => {
+    expect(insetCaptionForAxis(captioned({ meshPoEnabled: false }), "width")).toBeNull();
+    expect(insetCaptionForAxis(line(), "width")).toBeNull();
+    expect(insetCaptionForAxis(captioned({ insetDeductionCm: null }), "width")).toBeNull();
+  });
+
+  it("hides the caption while its axis is overridden and restores it at the computed draft", () => {
+    const panel = captioned({
+      sourceWidthCm: 185,
+      mfgWidthCm: 183.5,
+    });
+    expect(visibleInsetCaption(panel, "width", false)).toBe(
+      "Includes inset left & right (−1.5 cm)",
+    );
+    expect(visibleInsetCaption(panel, "width", true)).toBeNull();
+
+    const adjusted = evaluateRow(
+      panel,
+      syncDraft(panel, draftFor(panel), { widthDelta: "-2" }),
+    );
+    expect(adjusted.widthOverridden).toBe(true);
+    expect(visibleInsetCaption(panel, "width", adjusted.widthOverridden)).toBeNull();
+
+    const reset = evaluateRow(panel, draftFor(panel));
+    expect(reset.widthOverridden).toBe(false);
+    expect(visibleInsetCaption(panel, "width", reset.widthOverridden)).toBe(
+      "Includes inset left & right (−1.5 cm)",
+    );
+  });
 });
 
 describe("track-only rail — width-only confirm", () => {

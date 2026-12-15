@@ -13,16 +13,30 @@ export type Allowance = {
   heightDeltaCm: number;
 };
 
+/** The configured base allowance plus the separately administered mesh inset deduction. */
+export type ConfiguredAllowance = Allowance & {
+  mfgInsetDeductionCm?: number | null;
+};
+
 // null means UNCONFIGURED. A configured allowance of 0/0 is a real answer
 // ("manufacture at the measured size") and must not be confused with it.
-export type AllowanceBook = Record<AllowanceLine, Allowance | null>;
+export type AllowanceBook = Record<AllowanceLine, ConfiguredAllowance | null>;
 
 export function resolveAllowance(
   book: AllowanceBook,
   line: AllowanceLine,
-): Allowance | null {
+): ConfiguredAllowance | null {
   return book[line] ?? null;
 }
+
+export type MeshInsetAllowanceInput = {
+  meshPoEnabled?: boolean | null;
+  hasInsetHorizontal?: boolean | null;
+  hasInsetVertical?: boolean | null;
+  mfgInsetDeductionCm?: number | null;
+};
+
+export type InsetDeductionAxis = "width" | "height";
 
 export type LineAllowance = {
   /** The allowance to apply — height delta already substituted when a preference governs it. */
@@ -30,7 +44,13 @@ export type LineAllowance = {
   /** What produced the height delta: the window's saved drop, or the configured allowance. */
   heightSource: "preference" | "configured";
   heightPreference: CurtainHeightPreference | null;
+  /** Inset axes that need the admin-configured deduction but cannot use it because it is absent or invalid. */
+  missingInsetDeductionAxes: InsetDeductionAxis[];
 };
+
+function roundCm(n: number): number {
+  return Math.round(n * 100) / 100;
+}
 
 /**
  * The allowance a line item actually manufactures to.
@@ -46,20 +66,65 @@ export type LineAllowance = {
 export function effectiveAllowance(
   line: AllowanceLine,
   heightPreference: CurtainHeightPreference | null | undefined,
-  allowance: Allowance,
+  allowance: ConfiguredAllowance,
+  inset: MeshInsetAllowanceInput = {},
 ): LineAllowance {
   const preference =
     line === "curtain" ? (heightPreference ?? null) : null;
-  if (preference == null) {
-    return { allowance, heightSource: "configured", heightPreference: null };
-  }
-  return {
-    allowance: {
-      widthDeltaCm: allowance.widthDeltaCm,
-      heightDeltaCm: CURTAIN_HEIGHT_DELTA_CM[preference],
-    },
-    heightSource: "preference",
+  const base: Allowance = preference == null
+    ? "mfgInsetDeductionCm" in allowance
+      ? {
+          widthDeltaCm: allowance.widthDeltaCm,
+          heightDeltaCm: allowance.heightDeltaCm,
+        }
+      : allowance
+    : {
+        widthDeltaCm: allowance.widthDeltaCm,
+        heightDeltaCm: CURTAIN_HEIGHT_DELTA_CM[preference],
+      };
+  const result = {
+    heightSource: preference == null
+      ? ("configured" as const)
+      : ("preference" as const),
     heightPreference: preference,
+  };
+
+  const insetApplies = line === "mesh" && inset.meshPoEnabled === true;
+  if (!insetApplies) {
+    return { ...result, allowance: base, missingInsetDeductionAxes: [] };
+  }
+
+  const affectsWidth = inset.hasInsetHorizontal === true;
+  const affectsHeight = inset.hasInsetVertical === true;
+  if (!affectsWidth && !affectsHeight) {
+    return { ...result, allowance: base, missingInsetDeductionAxes: [] };
+  }
+
+  const deduction = inset.mfgInsetDeductionCm;
+  const configured =
+    typeof deduction === "number" && Number.isFinite(deduction) && deduction > 0;
+  if (!configured) {
+    return {
+      ...result,
+      allowance: base,
+      missingInsetDeductionAxes: [
+        ...(affectsWidth ? ["width" as const] : []),
+        ...(affectsHeight ? ["height" as const] : []),
+      ],
+    };
+  }
+
+  return {
+    ...result,
+    allowance: {
+      widthDeltaCm: roundCm(
+        base.widthDeltaCm - (affectsWidth ? deduction : 0),
+      ),
+      heightDeltaCm: roundCm(
+        base.heightDeltaCm - (affectsHeight ? deduction : 0),
+      ),
+    },
+    missingInsetDeductionAxes: [],
   };
 }
 
@@ -76,6 +141,50 @@ export type AppliedAllowance = {
   mfgWidthCm: number;
   mfgHeightCm: number;
 };
+
+export type FinalManufacturingSize = {
+  mfgWidthCm: number;
+  mfgHeightCm: number;
+  widthDeltaCm: number;
+  heightDeltaCm: number;
+};
+
+/**
+ * Resolve the final manufacturing size after a human override.
+ *
+ * The calculated size already includes every automatic deduction. An override
+ * therefore replaces it outright rather than receiving those deductions a
+ * second time. Delta rounding is opt-in for Phase 19 mesh, whose sizes are
+ * hundredths; legacy lines keep their historical raw subtraction exactly.
+ */
+export function finalManufacturingSize({
+  sourceWidthCm,
+  sourceHeightCm,
+  calculatedWidthCm,
+  calculatedHeightCm,
+  overrideWidthCm,
+  overrideHeightCm,
+  roundDeltasToHundredths = false,
+}: {
+  sourceWidthCm: number;
+  sourceHeightCm: number;
+  calculatedWidthCm: number;
+  calculatedHeightCm: number;
+  overrideWidthCm?: number | null;
+  overrideHeightCm?: number | null;
+  roundDeltasToHundredths?: boolean;
+}): FinalManufacturingSize {
+  const mfgWidthCm = overrideWidthCm ?? calculatedWidthCm;
+  const mfgHeightCm = overrideHeightCm ?? calculatedHeightCm;
+  const widthDeltaCm = mfgWidthCm - sourceWidthCm;
+  const heightDeltaCm = mfgHeightCm - sourceHeightCm;
+  return {
+    mfgWidthCm,
+    mfgHeightCm,
+    widthDeltaCm: roundDeltasToHundredths ? roundCm(widthDeltaCm) : widthDeltaCm,
+    heightDeltaCm: roundDeltasToHundredths ? roundCm(heightDeltaCm) : heightDeltaCm,
+  };
+}
 
 /**
  * Apply an allowance to a measured opening.
@@ -99,8 +208,8 @@ export function applyAllowance(
     sourceHeightCm: heightCm,
     widthDeltaCm: allowance.widthDeltaCm,
     heightDeltaCm: allowance.heightDeltaCm,
-    mfgWidthCm: Math.round((widthCm + allowance.widthDeltaCm) * 100) / 100,
-    mfgHeightCm: Math.round((heightCm + allowance.heightDeltaCm) * 100) / 100,
+    mfgWidthCm: roundCm(widthCm + allowance.widthDeltaCm),
+    mfgHeightCm: roundCm(heightCm + allowance.heightDeltaCm),
   };
 }
 
@@ -127,9 +236,9 @@ export function applyTrackAllowance(
     sourceHeightCm: hasHeight ? heightCm : 0,
     widthDeltaCm: allowance.widthDeltaCm,
     heightDeltaCm: hasHeight ? allowance.heightDeltaCm : 0,
-    mfgWidthCm: Math.round((widthCm + allowance.widthDeltaCm) * 100) / 100,
+    mfgWidthCm: roundCm(widthCm + allowance.widthDeltaCm),
     mfgHeightCm: hasHeight
-      ? Math.round((heightCm + allowance.heightDeltaCm) * 100) / 100
+      ? roundCm(heightCm + allowance.heightDeltaCm)
       : 0,
   };
 }

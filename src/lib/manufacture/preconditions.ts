@@ -132,10 +132,26 @@ export function checkConfirmPreconditions(
     // The window's saved curtain drop REPLACES the configured height delta —
     // the same effectiveAllowance the screen and the confirm action use, so
     // the check cannot refuse a number the action would have accepted.
+    const effective = effectiveAllowance(
+      line.line,
+      line.curtainHeightPreference,
+      allowance,
+      {
+        meshPoEnabled: line.meshPoEnabled,
+        hasInsetHorizontal: line.hasInsetHorizontal,
+        hasInsetVertical: line.hasInsetVertical,
+        mfgInsetDeductionCm: allowance.mfgInsetDeductionCm,
+      },
+    );
+    if (effective.missingInsetDeductionAxes.length > 0) {
+      const axes = effective.missingInsetDeductionAxes;
+      reasons.push(
+        `${locate(line)} has an inset affecting the ${axes.length === 2 ? "width and height" : axes[0]}, but the mesh inset deduction is not configured. Set it under Product → Allowances before confirming.`,
+      );
+    }
     const applied = applyAllowance(
       { widthCm: line.widthCm, heightCm: line.heightCm },
-      effectiveAllowance(line.line, line.curtainHeightPreference, allowance)
-        .allowance,
+      effective.allowance,
     );
     if (!applied) {
       reasons.push(

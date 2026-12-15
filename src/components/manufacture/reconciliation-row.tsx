@@ -59,6 +59,12 @@ export type ReconLine = {
   openingType?: MeshOpeningType | null;
   isLShape?: boolean;
   drawRulesExempt?: boolean;
+  /** Phase 19 order and panel inset inputs; undefined/false keeps legacy mesh behaviour. */
+  meshPoEnabled?: boolean;
+  hasInsetHorizontal?: boolean;
+  hasInsetVertical?: boolean;
+  /** The admin-configured manufacturing inset deduction, for the caption only. */
+  insetDeductionCm?: number | null;
   /** Whether this curtain takes S-fold runners — false on blinds and panels. */
   sFold: boolean;
   /** The window's draw direction; decides one bead count or a left/right pair. */
@@ -169,13 +175,26 @@ export function parseCm(s: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+/** Phase 19 mesh is the only line whose manufacturing allowance may need decimal precision. */
+export function allowsDecimalDeltas(
+  line: Partial<Pick<ReconLine, "kind" | "meshPoEnabled">>,
+): boolean {
+  return line.kind === "mesh_panel" && line.meshPoEnabled === true;
+}
+
 // A delta may be negative, zero, or positive — the sign is the whole point.
-// Whole centimetres only, matching the integer contract of the configured
-// allowances; a fraction like "-2.5" is as unparseable as "abc". Returns null
+// Whole centimetres only except on a Phase 19 mesh panel, where inset-driven
+// manufacturing sizes legitimately need up to two decimal places. Returns null
 // for anything unparseable, including a lone "-" mid-typing, so the caller can
 // leave the paired field alone rather than blanking it.
-export function parseDelta(s: string): number | null {
+export function parseDelta(s: string, allowDecimals = false): number | null {
   const t = s.trim();
+  if (allowDecimals) {
+    if (!/^-?\d+(?:\.\d{1,2})?$/.test(t)) return null;
+    const n = Number(t);
+    if (!Number.isFinite(n)) return null;
+    return Number.isSafeInteger(Math.round(n * 100)) ? n : null;
+  }
   if (!/^-?\d+$/.test(t)) return null;
   const n = Number(t);
   return Number.isSafeInteger(n) ? n : null;
@@ -188,8 +207,12 @@ export function deltaFromSize(size: string, sourceCm: number): string | null {
 }
 
 /** The manufacturing size implied by a typed delta. null when it does not parse. */
-export function sizeFromDelta(delta: string, sourceCm: number): string | null {
-  const d = parseDelta(delta);
+export function sizeFromDelta(
+  delta: string,
+  sourceCm: number,
+  allowDecimals = false,
+): string | null {
+  const d = parseDelta(delta, allowDecimals);
   return d == null ? null : String(Math.round((sourceCm + d) * 100) / 100);
 }
 
@@ -207,17 +230,23 @@ export function sizeFromDelta(delta: string, sourceCm: number): string | null {
  * reach it.
  */
 export function syncDraft(
-  line: Pick<ReconLine, "sourceWidthCm" | "sourceHeightCm">,
+  line: Pick<ReconLine, "sourceWidthCm" | "sourceHeightCm"> &
+    Partial<Pick<ReconLine, "kind" | "meshPoEnabled">>,
   current: RowDraft,
   next: Partial<RowDraft>,
 ): RowDraft {
   const merged = { ...current, ...next };
+  const decimalDeltas = allowsDecimalDeltas(line);
 
   if (next.width !== undefined) {
     const delta = deltaFromSize(merged.width, line.sourceWidthCm);
     if (delta !== null) merged.widthDelta = delta;
   } else if (next.widthDelta !== undefined) {
-    const size = sizeFromDelta(merged.widthDelta, line.sourceWidthCm);
+    const size = sizeFromDelta(
+      merged.widthDelta,
+      line.sourceWidthCm,
+      decimalDeltas,
+    );
     if (size !== null) merged.width = size;
   }
 
@@ -228,7 +257,11 @@ export function syncDraft(
     const delta = deltaFromSize(merged.height, line.sourceHeightCm);
     if (delta !== null) merged.heightDelta = delta;
   } else if (next.heightDelta !== undefined) {
-    const size = sizeFromDelta(merged.heightDelta, line.sourceHeightCm);
+    const size = sizeFromDelta(
+      merged.heightDelta,
+      line.sourceHeightCm,
+      decimalDeltas,
+    );
     if (size !== null) merged.height = size;
   }
 
@@ -262,9 +295,10 @@ export function evaluateRow(
   // The allowance is validated in its own right, not just by the size it
   // implies: an unparseable draft leaves the paired size untouched, so without
   // this check a lone "-" would confirm the stale Make it never recomputed.
-  const widthDeltaInvalid = parseDelta(draft.widthDelta) == null;
+  const decimalDeltas = allowsDecimalDeltas(line);
+  const widthDeltaInvalid = parseDelta(draft.widthDelta, decimalDeltas) == null;
   const heightDeltaInvalid =
-    !heightless && parseDelta(draft.heightDelta) == null;
+    !heightless && parseDelta(draft.heightDelta, decimalDeltas) == null;
   const expectsSplit = expectsPoSplit(line);
   const splitLeftCm = expectsSplit ? parseCm(draft.splitLeft) : null;
   const splitRightCm = expectsSplit ? parseCm(draft.splitRight) : null;
@@ -308,11 +342,14 @@ export function evaluateRow(
 
   const errors: string[] = [];
   const warnings: string[] = [];
+  const deltaCopy = decimalDeltas
+    ? "a number of centimetres with up to 2 decimal places"
+    : "a whole number of centimetres";
   if (widthDeltaInvalid) {
-    errors.push("The width allowance must be a whole number of centimetres.");
+    errors.push(`The width allowance must be ${deltaCopy}.`);
   }
   if (heightDeltaInvalid) {
-    errors.push("The height allowance must be a whole number of centimetres.");
+    errors.push(`The height allowance must be ${deltaCopy}.`);
   }
   if (widthCm == null) {
     errors.push(dimError("width", draft.width, line.mfgWidthCm));
@@ -430,12 +467,51 @@ function toneFor(invalid: boolean, adjusted: boolean): string {
  * this go", not "is something wrong"; errors still surface on the
  * manufacturing box and in the row's error list.
  */
-export function deltaTone(delta: string): string {
-  const d = parseDelta(delta);
+export function deltaTone(delta: string, allowDecimals = false): string {
+  const d = parseDelta(delta, allowDecimals);
   if (d == null) return "border-slate-300 bg-white text-slate-900";
   if (d < 0) return "border-rose-300 bg-rose-50 text-rose-700";
   if (d > 0) return "border-emerald-300 bg-emerald-50 text-emerald-700";
   return "border-slate-200 bg-white text-slate-400";
+}
+
+/** The inset explanation under an affected axis, using the configured deduction verbatim. */
+export function insetCaptionForAxis(
+  line: Partial<Pick<
+    ReconLine,
+    | "kind"
+    | "meshPoEnabled"
+    | "hasInsetHorizontal"
+    | "hasInsetVertical"
+    | "insetDeductionCm"
+  >>,
+  axis: "width" | "height",
+): string | null {
+  if (line.kind !== "mesh_panel" || line.meshPoEnabled !== true) return null;
+  const affected =
+    axis === "width"
+      ? line.hasInsetHorizontal === true
+      : line.hasInsetVertical === true;
+  const deduction = line.insetDeductionCm;
+  if (
+    !affected ||
+    typeof deduction !== "number" ||
+    !Number.isFinite(deduction) ||
+    deduction <= 0
+  ) {
+    return null;
+  }
+  const placement = axis === "width" ? "left & right" : "top & bottom";
+  return `Includes inset ${placement} (−${deduction} cm)`;
+}
+
+/** An overridden axis no longer includes its automatic inset deduction, so its caption goes with it. */
+export function visibleInsetCaption(
+  line: Parameters<typeof insetCaptionForAxis>[0],
+  axis: "width" | "height",
+  overridden: boolean,
+): string | null {
+  return overridden ? null : insetCaptionForAxis(line, axis);
 }
 
 /**
@@ -461,6 +537,7 @@ function AxisRow({
   adjusted,
   disabled,
   basisCaption,
+  decimalDeltas,
   onSize,
   onDelta,
 }: {
@@ -477,6 +554,8 @@ function AxisRow({
   disabled: boolean;
   /** Where the seeded delta came from — a saved drop or the standard allowance. */
   basisCaption?: string | null;
+  /** Whether this line accepts up to two decimal places in its allowance inputs. */
+  decimalDeltas: boolean;
   onSize: (v: string) => void;
   onDelta: (v: string) => void;
 }) {
@@ -508,7 +587,7 @@ function AxisRow({
               disabled={disabled}
               value={delta}
               onChange={(e) => onDelta(e.target.value)}
-              className={`w-16 text-center ${INPUT_BASE} ${deltaInvalid ? "border-rose-400 bg-rose-50 text-rose-900" : deltaTone(delta)}`}
+              className={`w-16 text-center ${INPUT_BASE} ${deltaInvalid ? "border-rose-400 bg-rose-50 text-rose-900" : deltaTone(delta, decimalDeltas)}`}
             />
             <span className="text-xs text-slate-400">cm</span>
           </span>
@@ -571,6 +650,7 @@ export function ReconciliationRow({
     ? state.splitLeftCm + state.splitRightCm
     : null;
   const splitValid = splitTotal != null && state.widthCm != null && Math.abs(splitTotal - state.widthCm) < 0.000001;
+  const decimalDeltas = allowsDecimalDeltas(line);
 
   return (
     <div className={`border-t border-slate-100 px-4 py-3 ${tone}`}>
@@ -607,9 +687,15 @@ export function ReconciliationRow({
           deltaInvalid={state.widthDeltaInvalid}
           adjusted={state.widthOverridden}
           disabled={disabled}
+          basisCaption={visibleInsetCaption(
+            line,
+            "width",
+            state.widthOverridden,
+          )}
+          decimalDeltas={decimalDeltas}
           onSize={(width) => onChange({ width })}
-        onDelta={(widthDelta) => onChange({ widthDelta })}
-      />
+          onDelta={(widthDelta) => onChange({ widthDelta })}
+        />
         {hasSplit && (
           <fieldset className="sm:col-span-3 rounded-md bg-slate-50 px-3 py-3 ring-1 ring-inset ring-slate-200">
             <legend className="sr-only">Double-draw width split</legend>
@@ -708,7 +794,11 @@ export function ReconciliationRow({
             deltaInvalid={state.heightDeltaInvalid}
             adjusted={state.heightOverridden}
             disabled={disabled}
-            basisCaption={line.heightBasisLabel}
+            basisCaption={
+              line.heightBasisLabel ??
+              visibleInsetCaption(line, "height", state.heightOverridden)
+            }
+            decimalDeltas={decimalDeltas}
             onSize={(height) => onChange({ height })}
             onDelta={(heightDelta) => onChange({ heightDelta })}
           />

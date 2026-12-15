@@ -571,7 +571,26 @@ async function EditableView({
       line.line,
       line.trackOnly ? null : line.curtainHeightPreference,
       allowance,
+      {
+        meshPoEnabled: line.meshPoEnabled,
+        hasInsetHorizontal: line.hasInsetHorizontal,
+        hasInsetVertical: line.hasInsetVertical,
+        mfgInsetDeductionCm: allowance.mfgInsetDeductionCm,
+      },
     );
+    if (effective.missingInsetDeductionAxes.length > 0) {
+      const axes = effective.missingInsetDeductionAxes;
+      const axisText = axes.length === 2 ? "width and height" : axes[0];
+      const problem = `${line.roomLabel} — ${labelOf(line)} has an inset affecting the ${axisText}, but the mesh inset deduction is not configured.`;
+      blockers.push({
+        message: isAdmin
+          ? problem
+          : `${problem} Ask an admin to set it under Product → Allowances.`,
+        href: isAdmin ? "/admin/product/allowances" : undefined,
+        hrefLabel: isAdmin ? "Set the inset deduction" : undefined,
+      });
+      continue;
+    }
     const applied = line.trackOnly
       ? applyTrackAllowance(
           { widthCm: line.widthCm, heightCm: line.heightCm },
@@ -612,6 +631,10 @@ async function EditableView({
       openingType: line.openingType,
       isLShape: line.isLShape,
       drawRulesExempt: line.drawRulesExempt,
+      meshPoEnabled: line.meshPoEnabled === true,
+      hasInsetHorizontal: line.hasInsetHorizontal === true,
+      hasInsetVertical: line.hasInsetVertical === true,
+      insetDeductionCm: allowance.mfgInsetDeductionCm ?? null,
       sFold: line.sFold,
       draw: line.draw,
       // What produced the height delta — the saved drop, or the configured

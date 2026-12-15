@@ -19,6 +19,7 @@ import {
   applyAllowance,
   applyTrackAllowance,
   effectiveAllowance,
+  finalManufacturingSize,
   resolveAllowance,
 } from "@/lib/manufacture/allowance";
 import {
@@ -215,6 +216,12 @@ export async function confirmManufactureMeasurements(
               line.line,
               line.trackOnly ? null : line.curtainHeightPreference,
               allowance,
+              {
+                meshPoEnabled: line.meshPoEnabled,
+                hasInsetHorizontal: line.hasInsetHorizontal,
+                hasInsetVertical: line.hasInsetVertical,
+                mfgInsetDeductionCm: allowance.mfgInsetDeductionCm,
+              },
             )
           : null;
         const applied = line.trackOnly
@@ -240,8 +247,18 @@ export async function confirmManufactureMeasurements(
         }
 
         const override = overrides.get(line.lineId);
-        const mfgWidthCm = override?.overrideWidthCm ?? applied.mfgWidthCm;
-        const mfgHeightCm = override?.overrideHeightCm ?? applied.mfgHeightCm;
+        const finalSize = finalManufacturingSize({
+          sourceWidthCm: applied.sourceWidthCm,
+          sourceHeightCm: applied.sourceHeightCm,
+          calculatedWidthCm: applied.mfgWidthCm,
+          calculatedHeightCm: applied.mfgHeightCm,
+          overrideWidthCm: override?.overrideWidthCm,
+          overrideHeightCm: override?.overrideHeightCm,
+          roundDeltasToHundredths:
+            line.kind === "mesh_panel" && line.meshPoEnabled === true,
+        });
+        const mfgWidthCm = finalSize.mfgWidthCm;
+        const mfgHeightCm = finalSize.mfgHeightCm;
         const defaultSplit = scaleDoubleDrawSplit(
           mfgWidthCm,
           line.splitLeftCm,
@@ -341,8 +358,8 @@ export async function confirmManufactureMeasurements(
           // Derived from the stored result, not copied from the allowance, so
           // source + delta = mfg holds on an overridden row too. A reader must
           // never have to wonder why the three numbers disagree.
-          width_delta_cm: mfgWidthCm - applied.sourceWidthCm,
-          height_delta_cm: mfgHeightCm - applied.sourceHeightCm,
+          width_delta_cm: finalSize.widthDeltaCm,
+          height_delta_cm: finalSize.heightDeltaCm,
           mfg_width_cm: mfgWidthCm,
           mfg_height_cm: mfgHeightCm,
           // The preference that produced the height — null for a legacy window
@@ -701,6 +718,14 @@ export async function amendManufactureMeasurements(
           );
         }
         const amendedHeightCm = line.mfgHeightCm ?? 0;
+        const finalSize = finalManufacturingSize({
+          sourceWidthCm: row.source_width_cm,
+          sourceHeightCm: row.source_height_cm,
+          calculatedWidthCm: line.mfgWidthCm,
+          calculatedHeightCm: amendedHeightCm,
+          roundDeltasToHundredths:
+            facts?.kind === "mesh_panel" && facts.meshPoEnabled === true,
+        });
 
         // Amending width can move a mesh panel outside its category rules even
         // though the order itself is locked. Apply the same manufacturing-width
@@ -787,14 +812,14 @@ export async function amendManufactureMeasurements(
         await trx
           .updateTable("manufacture_measurements")
           .set({
-            mfg_width_cm: line.mfgWidthCm,
-            mfg_height_cm: amendedHeightCm,
+            mfg_width_cm: finalSize.mfgWidthCm,
+            mfg_height_cm: finalSize.mfgHeightCm,
             mfg_split_left_cm:
               facts?.kind === "mesh_panel" ? null : (resizedSplit?.leftCm ?? null),
             mfg_split_right_cm:
               facts?.kind === "mesh_panel" ? null : (resizedSplit?.rightCm ?? null),
-            width_delta_cm: line.mfgWidthCm - row.source_width_cm,
-            height_delta_cm: amendedHeightCm - row.source_height_cm,
+            width_delta_cm: finalSize.widthDeltaCm,
+            height_delta_cm: finalSize.heightDeltaCm,
             ...beadSet,
             is_overridden: true,
             override_reason: parsed.reason,

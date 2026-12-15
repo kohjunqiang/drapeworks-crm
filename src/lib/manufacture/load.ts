@@ -56,6 +56,11 @@ export type ManufactureLine = {
   openingType?: MeshOpeningType | null;
   isLShape?: boolean;
   drawRulesExempt?: boolean;
+  /** Phase 19 opt-in copied from the order onto every mesh panel line. */
+  meshPoEnabled?: boolean;
+  /** Physical inset flags measured on the panel; they only deduct on a Phase 19 order. */
+  hasInsetHorizontal?: boolean;
+  hasInsetVertical?: boolean;
   /**
    * windows.draw — authoritative. The confirm action decides the bead shape
    * (single count, or left/right per leaf) from this, not from the payload.
@@ -98,7 +103,7 @@ export async function loadManufactureLines(
 ): Promise<ManufactureLine[]> {
   const order = await executor
     .selectFrom("orders")
-    .select("product_line")
+    .select(["product_line", "mesh_po_enabled"])
     .where("id", "=", orderId)
     .executeTakeFirst();
   if (!order) return [];
@@ -126,6 +131,8 @@ export async function loadManufactureLines(
         "mesh_panels.opening_type as opening_type",
         "mesh_panels.is_l_shape as is_l_shape",
         "mesh_panels.draw_rules_exempt as draw_rules_exempt",
+        "mesh_panels.has_inset_horizontal as has_inset_horizontal",
+        "mesh_panels.has_inset_vertical as has_inset_vertical",
         "rooms.label as room_label",
         "rooms.position as room_position",
         "mc.name as category_name",
@@ -158,6 +165,9 @@ export async function loadManufactureLines(
       openingType: meshOpeningTypeOf(p.opening_type),
       isLShape: p.is_l_shape,
       drawRulesExempt: p.draw_rules_exempt,
+      meshPoEnabled: order.mesh_po_enabled === true,
+      hasInsetHorizontal: p.has_inset_horizontal,
+      hasInsetVertical: p.has_inset_vertical,
       draw: null,
       sFold: false,
       curtainHeightPreference: null,
@@ -313,7 +323,12 @@ export async function loadAllowanceBook(
 ): Promise<AllowanceBook> {
   const rows = await executor
     .selectFrom("manufacture_allowances")
-    .select(["product_line", "width_delta_cm", "height_delta_cm"])
+    .select([
+      "product_line",
+      "width_delta_cm",
+      "height_delta_cm",
+      "mfg_inset_deduction_cm",
+    ])
     .execute();
 
   // Start every line unconfigured, so a row that has gone missing reads as
@@ -331,6 +346,7 @@ export async function loadAllowanceBook(
     book[line] = {
       widthDeltaCm: row.width_delta_cm,
       heightDeltaCm: row.height_delta_cm,
+      mfgInsetDeductionCm: row.mfg_inset_deduction_cm,
     };
   }
 

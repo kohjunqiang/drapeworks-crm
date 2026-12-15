@@ -10,6 +10,7 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("@/lib/actions/leads", () => ({ archiveLead: vi.fn() }));
+vi.mock("@/lib/actions/leads-remark", () => ({ saveLeadRemark: vi.fn() }));
 vi.mock("@/components/leads/batch-edit-context", () => ({
   useBatchEdit: () => null,
   batchRowDomId: (id: string, variant: string) => `batch-${variant}-${id}`,

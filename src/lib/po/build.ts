@@ -405,7 +405,7 @@ function claimedRoomNumber(label: string): { raw: string; n: number } | null {
  * A number two bedrooms claim, or one that is not a positive whole number, is
  * a problem — an explicit label is never silently renumbered.
  */
-function numberRooms(roster: readonly PoRoom[]): {
+export function numberRooms(roster: readonly PoRoom[]): {
   indexes: Map<string, number | null>;
   problems: string[];
 } {

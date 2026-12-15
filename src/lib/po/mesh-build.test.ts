@@ -80,6 +80,7 @@ const AIRGUARD: MeshPoCategoryConfig = {
   poModelCode: "YX25",
   poMeshTypeCn: "PET 宠物",
   poBlindsCn: "N/A",
+  requiresBlindChoice: false,
   poTrackCn: "上下轨",
   poDoorCn: "N/A",
   drill: true,
@@ -120,6 +121,7 @@ const TWO_IN_ONE: MeshPoCategoryConfig = {
   poModelCode: "HM7812FZ",
   poTrackCn: null,
   poBlindsCn: "TBD",
+  requiresBlindChoice: true,
   trackInput: true,
   doorInput: true,
 };
@@ -182,6 +184,7 @@ function panel(overrides: Partial<MeshPoPanel> = {}): MeshPoPanel {
     topFrameInstall: null,
     bottomFrameInstall: null,
     sideFrameInstall: null,
+    blindCode: null,
     trackWidth: null,
     doorBase: null,
     ...overrides,
@@ -270,6 +273,7 @@ function fixturePanels(): MeshPoPanel[] {
       topTrackInstall: null,
       bottomTrackInstall: null,
       hasSupportFrame: null,
+      blindCode: "NF-0107",
       trackWidth: "wide",
       doorBase: "single",
     }),
@@ -414,7 +418,7 @@ describe("buildMeshPos — frozen golden rows", () => {
         widthM: "2.1",
         heightM: "2.4",
         meshType: "GDF强力丝",
-        blinds: "TBD",
+        blinds: "沙色全遮光 NF-0107",
         track: "宽边",
         door: "配纱窗底轨，单面",
         lock: "双面锁，居中",
@@ -618,13 +622,14 @@ describe("buildMeshPos — room labels", () => {
 });
 
 describe("buildMeshPos — product columns and stale choices", () => {
-  it("maps the 2-in-1 track and door choices through the admin labels", () => {
+  it("maps the 2-in-1 blind, track and door choices through the panel and admin labels", () => {
     const { row, problems } = singleRow(panel({
       categoryId: TWO_IN_ONE.id,
       category: TWO_IN_ONE,
       topTrackInstall: null,
       bottomTrackInstall: null,
       hasSupportFrame: null,
+      blindCode: "LV03-0101",
       trackWidth: "narrow",
       doorBase: "double",
     }));
@@ -633,18 +638,76 @@ describe("buildMeshPos — product columns and stale choices", () => {
     expect(row).toMatchObject({
       track: "窄边",
       door: "配纱窗底轨，双面",
-      blinds: "TBD",
+      blinds: "白色半遮光 LV03-0101",
     });
   });
 
-  it("ignores stale panel choices where the category has fixed values", () => {
+  it.each([
+    ["NF-0107", "沙色全遮光 NF-0107"],
+    ["LV03-0107", "沙色半遮光 LV03-0107"],
+    ["LV03-0101", "白色半遮光 LV03-0101"],
+    ["NF-0101", "白色全遮光 NF-0101"],
+    ["NF-0105", "灰白全遮光 NF-0105"],
+    ["LV03-0105", "灰白半遮光 LV03-0105"],
+    ["LV03-0404", "黑色半遮光 LV03-0404"],
+    ["NF-0404", "黑色全遮光 NF-0404"],
+  ] as const)("prints blind choice %s exactly as %s", (blindCode, expectedBlinds) => {
     const { row, problems } = singleRow(panel({
+      categoryId: TWO_IN_ONE.id,
+      category: TWO_IN_ONE,
+      topTrackInstall: null,
+      bottomTrackInstall: null,
+      hasSupportFrame: null,
+      blindCode,
       trackWidth: "narrow",
       doorBase: "double",
     }));
 
     expect(problems).toEqual([]);
-    expect(row).toMatchObject({ track: "上下轨", door: "N/A" });
+    expect(row).toMatchObject({ blinds: expectedBlinds });
+    expect(Object.keys(row ?? {})).toHaveLength(16);
+    expect(row?.blinds).not.toContain("Blackout");
+    expect(row?.blinds).not.toContain("TBD");
+  });
+
+  it("keeps two different 2-in-1 blind choices on their own rows", () => {
+    const twoPanel = (id: string, position: number, blindCode: string) => panel({
+      id,
+      roomId: "balcony",
+      position,
+      categoryId: TWO_IN_ONE.id,
+      category: TWO_IN_ONE,
+      topTrackInstall: null,
+      bottomTrackInstall: null,
+      hasSupportFrame: null,
+      blindCode,
+      trackWidth: position === 0 ? "wide" : "narrow",
+      doorBase: position === 0 ? "single" : "double",
+    });
+    const { pos, problems } = buildMeshPos(input({
+      panels: [
+        twoPanel("two-a", 0, "LV03-0107"),
+        twoPanel("two-b", 1, "NF-0404"),
+      ],
+    }));
+
+    expect(problems).toEqual([]);
+    const rows = pos[0]?.tables[0]?.rows ?? [];
+    expect(rows.map((row) => row.blinds)).toEqual([
+      "沙色半遮光 LV03-0107",
+      "黑色全遮光 NF-0404",
+    ]);
+  });
+
+  it("ignores stale panel choices where the category has fixed values", () => {
+    const { row, problems } = singleRow(panel({
+      blindCode: "STALE",
+      trackWidth: "narrow",
+      doorBase: "double",
+    }));
+
+    expect(problems).toEqual([]);
+    expect(row).toMatchObject({ blinds: "N/A", track: "上下轨", door: "N/A" });
   });
 
   it("ignores stale support-frame values outside AirGuard", () => {
@@ -777,6 +840,7 @@ describe("buildMeshPos — generation problems", () => {
         topTrackInstall: null,
         bottomTrackInstall: null,
         hasSupportFrame: null,
+        blindCode: "NF-0107",
         trackWidth: null,
         doorBase: "single",
       })],
@@ -824,20 +888,43 @@ describe("buildMeshPos — generation problems", () => {
     },
   );
 
-  it("accepts literal TBD with panel-supplied track and door choices", () => {
+  it.each([
+    ["missing", null],
+    ["invalid", "not-a-factory-code"],
+  ] as const)("refuses a %s 2-in-1 blind choice", (_state, blindCode) => {
+    const { pos, problems } = buildMeshPos(input({
+      panels: [panel({
+        categoryId: TWO_IN_ONE.id,
+        category: TWO_IN_ONE,
+        topTrackInstall: null,
+        bottomTrackInstall: null,
+        hasSupportFrame: null,
+        blindCode,
+        trackWidth: "narrow",
+        doorBase: "double",
+      })],
+    }));
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("blind choice");
+    expect(pos).toEqual([]);
+  });
+
+  it("ignores literal TBD when the category requires a panel blind choice", () => {
     const { row, problems } = singleRow(panel({
       categoryId: TWO_IN_ONE.id,
       category: { ...TWO_IN_ONE, poBlindsCn: "TBD" },
       topTrackInstall: null,
       bottomTrackInstall: null,
       hasSupportFrame: null,
+      blindCode: "LV03-0105",
       trackWidth: "narrow",
       doorBase: "double",
     }));
 
     expect(problems).toEqual([]);
     expect(row).toMatchObject({
-      blinds: "TBD",
+      blinds: "灰白半遮光 LV03-0105",
       track: "窄边",
       door: "配纱窗底轨，双面",
     });

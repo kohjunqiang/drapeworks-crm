@@ -118,7 +118,7 @@ function seedMeshRows() {
     has_inset_horizontal: true, has_inset_vertical: false,
     top_track_install: null, bottom_track_install: null, has_support_frame: null,
     frame_top_install: null, frame_bottom_install: null, frame_side_install: null,
-    track_width: null, door_base: "double",
+    track_width: null, door_base: "double", blind_code: null,
     room_id: "mesh-room", room_label: "Bedroom 1",
     mfg_width_cm: 186.5, mfg_height_cm: 260,
     category_config_id: "category", category_name: "MaxGuard",
@@ -127,6 +127,7 @@ function seedMeshRows() {
     category_po_blinds_cn: "N/A", category_po_track_cn: "窄边", category_po_door_cn: null,
     category_drill_holes: false, category_allows_support_frame: false,
     category_allows_track_choice: false, category_allows_door_choice: true,
+    category_po_requires_blind_choice: false,
     category_allows_invert: false,
     colour_config_id: "colour", colour_name: "Brown", colour_label_cn: "金属咖啡 Bronze",
   }];
@@ -179,8 +180,14 @@ describe("loadMeshPoInput", () => {
         mfgHeightCm: 260,
         splitLeftCm: 64,
         splitRightCm: 124,
+        blindCode: null,
       }),
     ]);
+    const meshQuery = state.queries.find((query) => query.table === "mesh_panels");
+    expect(meshQuery?.columns[0]?.[0]).toEqual(expect.arrayContaining([
+      "mesh_panels.blind_code as blind_code",
+      "mc.po_requires_blind_choice as category_po_requires_blind_choice",
+    ]));
     expect(loaded.input?.panels[0].category).toMatchObject({
       name: "MaxGuard",
       vendorId: "mesh-vendor",
@@ -194,6 +201,7 @@ describe("loadMeshPoInput", () => {
       supportFrameInput: false,
       trackInput: false,
       doorInput: true,
+      requiresBlindChoice: false,
     });
     const built = buildMeshPos(loaded.input!);
     expect(built.problems).toEqual([]);
@@ -269,6 +277,18 @@ describe("loadMeshPoInput", () => {
     );
   });
 
+  it.each([
+    ["missing", null],
+    ["invalid", "not-a-factory-code"],
+  ] as const)("refuses a flagged panel with a %s blind choice", async (_state, blindCode) => {
+    seedMeshRows();
+    state.rows.mesh_panels[0].category_po_requires_blind_choice = true;
+    state.rows.mesh_panels[0].blind_code = blindCode;
+    const loaded = await loadMeshPoInput("order-qa", new Date("2026-10-18T00:00:00Z"));
+    expect(loaded.input).toBeNull();
+    expect(loaded.problems.join("\n")).toContain("blind choice");
+  });
+
   it("refuses an incomplete panel when its category has no vendor", async () => {
     seedMeshRows();
     state.rows.mesh_panels[0].category_vendor_id = null;
@@ -293,6 +313,7 @@ function sampleCategoryFields(
   const shared = {
     category_vendor_id: vendorId,
     category_allows_invert: false,
+    category_po_requires_blind_choice: false,
   };
   if (product === "air") {
     return {
@@ -360,6 +381,7 @@ function sampleCategoryFields(
     category_allows_track_choice: true,
     category_allows_door_choice: true,
     category_allows_invert: true,
+    category_po_requires_blind_choice: true,
   };
 }
 
@@ -396,6 +418,7 @@ function samplePanelRow(
     frame_side_install: null,
     track_width: null,
     door_base: null,
+    blind_code: null,
     room_id: "living",
     room_label: "Living Room",
     mfg_width_cm: 240,
@@ -534,6 +557,7 @@ function seedMeshSampleRows(vendor: { id: string; name: string; internalRef: str
       has_support_frame: null,
       track_width: "wide",
       door_base: "single",
+      blind_code: "LV03-0107",
     }),
     samplePanelRow("two", vendor.id, {
       id: "two-2",
@@ -549,6 +573,7 @@ function seedMeshSampleRows(vendor: { id: string; name: string; internalRef: str
       has_support_frame: null,
       track_width: "narrow",
       door_base: "double",
+      blind_code: "NF-0107",
     }),
   ];
 }
@@ -597,6 +622,11 @@ describe("mesh PO PDF sample fixture", () => {
     const loaded = await loadMeshPoInput("order-qa", new Date("2026-10-18T00:00:00Z"));
     expect(loaded.problems).toEqual([]);
 
+    expect(loaded.input?.panels.filter((panel) => panel.category?.requiresBlindChoice)).toEqual([
+      expect.objectContaining({ id: "two-1", blindCode: "LV03-0107" }),
+      expect.objectContaining({ id: "two-2", blindCode: "NF-0107" }),
+    ]);
+
     const built = buildMeshPos(loaded.input!);
     expect(built.problems).toEqual([]);
     expect(built.pos).toHaveLength(1);
@@ -621,8 +651,15 @@ describe("mesh PO PDF sample fixture", () => {
     expect(documentText).toContain(expectedVendor.name);
     const vendorBlock = documentText.split("供应商 Vendor")[1]?.split("Internal Ref")[0] ?? "";
     expect(vendorBlock).not.toContain(vendor.name);
+    expect(rows.map((row) => row.blinds)).toContain("沙色半遮光 LV03-0107");
+    expect(rows.map((row) => row.blinds)).toContain("沙色全遮光 NF-0107");
     expect(documentText).toContain("MESH");
     expect(documentText).toContain("开发");
+    const compactDocumentText = documentText.replace(/\s+/g, "");
+    expect(compactDocumentText).toContain("沙色半遮光LV03-0107");
+    expect(compactDocumentText).toContain("沙色全遮光NF-0107");
+    expect(documentText).not.toContain("Blackout");
+    expect(documentText).not.toContain("TBD");
     expect(documentText).not.toContain("订单资料");
 
     const pdf = await renderPo(built.pos[0]);

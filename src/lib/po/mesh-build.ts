@@ -4,6 +4,10 @@
 
 import type { FreightMode } from "@/lib/db/schema";
 import { scaleDoubleDrawSplit } from "@/lib/manufacture/double-draw-split";
+import {
+  meshBlindChoiceByCode,
+  meshBlindChoicePoText,
+} from "@/lib/orders/mesh-blind-choices";
 
 import {
   formatPoDate,
@@ -188,6 +192,14 @@ function doorLabel(panel: MeshPoPanel, labels: MeshPoLabels): string | null {
   return panel.doorBase === "single" ? labels.doorSingle : panel.doorBase === "double" ? labels.doorDouble : null;
 }
 
+function blindsLabel(panel: MeshPoPanel): string | null {
+  const category = panel.category;
+  if (category == null) return null;
+  if (!category.requiresBlindChoice) return category.poBlindsCn;
+  const choice = meshBlindChoiceByCode(panel.blindCode);
+  return choice == null ? null : meshBlindChoicePoText(choice);
+}
+
 function meshRoomLabel(
   label: PoRoomLabel,
   roomNumber: number | null,
@@ -265,11 +277,12 @@ function rowFor(
   ) {
     return { row: null, problem: `${panel.displayLabel} is missing resolved PO values.` };
   }
+  const blinds = blindsLabel(panel);
   if (
     category.poProductLabel == null ||
     category.poModelCode == null ||
     category.poMeshTypeCn == null ||
-    category.poBlindsCn == null ||
+    blinds == null ||
     colour.labelCn == null
   ) {
     return { row: null, problem: `${panel.displayLabel} is missing resolved PO values.` };
@@ -321,7 +334,7 @@ function rowFor(
       widthM: metres(panel.mfgWidthCm),
       heightM: metres(panel.mfgHeightCm),
       meshType: category.poMeshTypeCn,
-      blinds: category.poBlindsCn,
+      blinds,
       track,
       door,
       lock: labels.lock,

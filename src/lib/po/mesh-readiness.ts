@@ -1,6 +1,7 @@
 // Shared Phase 19 confirmation gate for mesh panels. Pure and input-only so
 // the manufacture page, confirm precondition and PO loader cannot drift apart.
 
+import { meshBlindChoiceByCode } from "@/lib/orders/mesh-blind-choices";
 import type { MeshDraw } from "@/lib/validation/mesh";
 
 import {
@@ -29,6 +30,8 @@ export type MeshPoCategoryConfig = {
   poModelCode: string | null;
   poMeshTypeCn: string | null;
   poBlindsCn: string | null;
+  /** MaxGuard 2-in-1 takes the blind fabric from each panel, never its legacy category literal. */
+  requiresBlindChoice: boolean;
   poTrackCn: string | null;
   poDoorCn: string | null;
   /** AirGuard and HomeGuard are the drilled products. */
@@ -79,6 +82,7 @@ export type MeshPoReadinessPanel = {
   topFrameInstall: MeshTopFrameInstall | null;
   bottomFrameInstall: MeshBottomFrameInstall | null;
   sideFrameInstall: MeshSideFrameInstall | null;
+  blindCode: string | null;
   trackWidth: MeshTrackWidth | null;
   doorBase: MeshDoorBase | null;
 };
@@ -102,6 +106,8 @@ export type MeshPoReadinessProblemCode =
   | "missing-top-frame-install"
   | "missing-bottom-frame-install"
   | "missing-side-frame-install"
+  | "missing-blind-choice"
+  | "invalid-blind-choice"
   | "missing-track-width"
   | "missing-door-base"
   | "drill-width-too-short"
@@ -140,10 +146,12 @@ function drillLengthTooShort(lengthCm: number, edgeMm: number): boolean {
 }
 
 /**
- * Printable category configuration gaps. Literal values such as N/A and TBD
- * are complete configuration; only null means the PO cannot print the cell.
- * A null fixed track or door is a gap only when the category does not take
- * that value from the panel.
+ * Printable category configuration gaps. On a fixed-blind product, literal
+ * values such as N/A and TBD are complete configuration; only null means the
+ * PO cannot print the cell. A blind-choice product ignores that legacy column
+ * entirely because each panel carries the printable factory code. A null fixed
+ * track or door is a gap only when the category does not take that value from
+ * the panel.
  */
 export function meshPoCategoryConfigGaps(
   category: MeshPoCategoryConfig,
@@ -152,7 +160,7 @@ export function meshPoCategoryConfigGaps(
   if (category.poProductLabel == null) missing.push("product label");
   if (category.poModelCode == null) missing.push("model code");
   if (category.poMeshTypeCn == null) missing.push("mesh type");
-  if (category.poBlindsCn == null) missing.push("blinds");
+  if (!category.requiresBlindChoice && category.poBlindsCn == null) missing.push("blinds");
   if (!category.trackInput && category.poTrackCn == null) missing.push("track type");
   if (!category.doorInput && category.poDoorCn == null) missing.push("door base");
   return missing;
@@ -251,6 +259,18 @@ export function meshPoReadiness(
             `manufacturing height is too short for drilling the side frames at the configured edge distance; the measurement needs checking.`,
           );
         }
+      }
+    }
+
+    if (category.requiresBlindChoice) {
+      if (panel.blindCode == null) {
+        add("A", "missing-blind-choice", "blind choice is not set.");
+      } else if (meshBlindChoiceByCode(panel.blindCode) == null) {
+        add(
+          "A",
+          "invalid-blind-choice",
+          `blind choice ${panel.blindCode} is not a recognised factory blind code.`,
+        );
       }
     }
 

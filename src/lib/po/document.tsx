@@ -205,7 +205,7 @@ const DERIVED_HEAD = {
 
 const MESH_WIDTHS = [
   56, 48, 50, 43, 45, 31, 31, 34,
-  34, 28, 42, 35, 56, 64, 148, 40,
+  44, 28, 42, 35, 56, 64, 138, 40,
 ] as const;
 const MESH_NUMERIC = [
   false, false, false, false, true, true, true, false,

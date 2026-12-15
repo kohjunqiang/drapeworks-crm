@@ -18,6 +18,7 @@ const AIRGUARD: MeshPoCategoryConfig = {
   poModelCode: "YX25",
   poMeshTypeCn: "PET 宠物",
   poBlindsCn: "N/A",
+  requiresBlindChoice: false,
   poTrackCn: "上下轨",
   poDoorCn: "N/A",
   drill: true,
@@ -58,6 +59,7 @@ const TWO_IN_ONE: MeshPoCategoryConfig = {
   poProductLabel: "MaxGuard 2-in-1",
   poModelCode: "HM7812FZ",
   poBlindsCn: "TBD",
+  requiresBlindChoice: true,
   poTrackCn: null,
   trackInput: true,
   doorInput: true,
@@ -99,6 +101,7 @@ function panel(overrides: Partial<MeshPoReadinessPanel> = {}): MeshPoReadinessPa
     topFrameInstall: null,
     bottomFrameInstall: null,
     sideFrameInstall: null,
+    blindCode: null,
     trackWidth: null,
     doorBase: null,
     ...overrides,
@@ -146,6 +149,7 @@ describe("meshPoReadiness — valid panels", () => {
           topTrackInstall: null,
           bottomTrackInstall: null,
           hasSupportFrame: null,
+          blindCode: "LV03-0101",
           trackWidth: "wide",
           doorBase: "single",
         }),
@@ -295,6 +299,7 @@ describe("meshPoReadiness — §8 A panel inputs", () => {
         topTrackInstall: null,
         bottomTrackInstall: null,
         hasSupportFrame: null,
+        blindCode: "NF-0107",
         trackWidth: null,
         doorBase: "single",
       }),
@@ -308,6 +313,32 @@ describe("meshPoReadiness — §8 A panel inputs", () => {
         context(),
       ),
     ).toEqual([]);
+  });
+
+  it.each([
+    ["missing", null, "missing-blind-choice"],
+    ["invalid", "not-a-factory-code", "invalid-blind-choice"],
+  ] as const)("reports a %s blind choice as a group A panel input", (_state, blindCode, code) => {
+    const problems = meshPoReadiness(
+      panel({
+        categoryId: TWO_IN_ONE.id,
+        category: TWO_IN_ONE,
+        topTrackInstall: null,
+        bottomTrackInstall: null,
+        hasSupportFrame: null,
+        blindCode,
+        trackWidth: "narrow",
+        doorBase: "double",
+      }),
+      context(),
+    );
+
+    expect(codes(problems)).toEqual([code]);
+    expect(problems[0].group).toBe("A");
+  });
+
+  it("ignores a stale blind choice on a product that does not require one", () => {
+    expect(meshPoReadiness(panel({ blindCode: "STALE" }), context())).toEqual([]);
   });
 
   it("requires door_base only on a door-choice product", () => {
@@ -404,15 +435,16 @@ describe("meshPoReadiness — §8 B configuration", () => {
     expect(problems[0].message).toContain(part);
   });
 
-  it("accepts literal TBD and panel-supplied track and door choices", () => {
+  it.each(["TBD", null] as const)("ignores category blinds value %s when a panel choice is required", (poBlindsCn) => {
     expect(
       meshPoReadiness(
         panel({
           categoryId: TWO_IN_ONE.id,
-          category: { ...TWO_IN_ONE, poBlindsCn: "TBD" },
+          category: { ...TWO_IN_ONE, poBlindsCn },
           topTrackInstall: null,
           bottomTrackInstall: null,
           hasSupportFrame: null,
+          blindCode: "LV03-0105",
           trackWidth: "narrow",
           doorBase: "double",
         }),

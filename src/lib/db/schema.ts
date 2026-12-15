@@ -971,6 +971,7 @@ export interface MeshCategories {
   po_mesh_type_cn: string | null;
   po_model_code: string | null;
   po_product_label: string | null;
+  po_requires_blind_choice: Generated<boolean>;
   po_track_cn: string | null;
   position: Generated<number>;
   sale_sgd_cents_per_sqm: number | null;
@@ -1002,6 +1003,7 @@ export interface MeshMinimumAreas {
 }
 
 export interface MeshPanels {
+  blind_code: string | null;
   bottom_track_concrete: boolean | null;
   bottom_track_install: string | null;
   category_id: string | null;

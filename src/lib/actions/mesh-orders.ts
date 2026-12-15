@@ -49,6 +49,7 @@ import {
 import { queueZohoSalutationSync, syncZohoSalutation } from "@/lib/zoho/salutation-sync";
 import { syncAppointment } from "@/lib/calendar/sync";
 import { liveLeadWriteError } from "@/lib/leads/job-band";
+import { assertOrderAmountWritesOpen } from "@/lib/payments/amount-write-guard";
 
 // Mesh consultations. Parallel to actions/orders.ts rather than branching
 // inside it: the line-item half shares nothing with curtains, while the order
@@ -370,6 +371,11 @@ export async function updateMeshOrder(
         "This order is locked — it has been sent to the vendor. Ask an admin to amend the manufacturing measurements instead.",
       );
     }
+
+    await assertOrderAmountWritesOpen(trx, orderId, {
+      priceQuotedCents: parsed.order.price_quoted_cents,
+      depositCents: parsed.order.deposit_cents,
+    });
 
     // Grandfathering is evaluated under the order lock, before any row is
     // rewritten. A panel keeps its exemption only while every rule-relevant

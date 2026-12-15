@@ -373,6 +373,23 @@ describe.skipIf(!url)("Phase 18B jobs and cycles against real Postgres", () => {
     });
   });
 
+  describe("appointment integrity", () => {
+    it("enforces one scheduled appointment per lead across enquiry cycles", async () => {
+      const c = await customer("Appointment Integrity");
+      const l = await lead(c, { cycle: 2 });
+      await expect(db.transaction().execute(async (trx) => {
+        await sql`
+          insert into public.appointments(lead_id,customer_id,cycle,scheduled_at,duration_mins,address,status,created_by)
+          values (${l}::uuid,${c}::uuid,1,now() + interval '7 days',90,'1 Fixture Way','scheduled',${consultant}::uuid)
+        `.execute(trx);
+        await sql`
+          insert into public.appointments(lead_id,customer_id,cycle,scheduled_at,duration_mins,address,status,created_by)
+          values (${l}::uuid,${c}::uuid,2,now() + interval '8 days',90,'1 Fixture Way','scheduled',${consultant}::uuid)
+        `.execute(trx);
+      })).rejects.toMatchObject({ code: "23505", constraint: "appointments_one_scheduled_per_lead" });
+    });
+  });
+
   describe("job-derived lead bands", () => {
 
     it("covers the sent-quote, manual Collect Deposit, deposit, revert, and no-op note bands", async () => {

@@ -7,7 +7,7 @@ type Row = Record<string, unknown>;
 // rather than merely asserted to exist.
 const mocks = vi.hoisted(() => {
   type R = Record<string, unknown>;
-  const state = { datasets: {} as Record<string, R[]>, rawWheres: [] as unknown[] };
+  const state = { datasets: {} as Record<string, R[]>, rawWheres: [] as unknown[], joinRefs: [] as unknown[][] };
 
   function cell(row: R, col: string): unknown {
     return row[col];
@@ -45,12 +45,16 @@ const mocks = vi.hoisted(() => {
 
   function makeSelect(rows: R[]): FakeSelect {
     const filters: { col: string; op: string; val: unknown }[] = [];
+    const rawFilters: ((row: R) => boolean)[] = [];
+    const joinFilters: ((row: R) => boolean)[] = [];
     const sorts: { col: string; dir: "asc" | "desc" }[] = [];
     let distinct: string[] = [];
 
     function applyAll(): R[] {
       let result = rows.filter((row) =>
-        filters.every((f) => matches(row, f.col, f.op, f.val)),
+        filters.every((f) => matches(row, f.col, f.op, f.val))
+          && rawFilters.every((filter) => filter(row))
+          && joinFilters.every((filter) => filter(row)),
       );
       // Stable sort, least-significant key first.
       for (const s of [...sorts].reverse()) {
@@ -71,7 +75,30 @@ const mocks = vi.hoisted(() => {
     }
 
     const chain: FakeSelect = {
-      innerJoin: () => chain,
+      innerJoin: (...args) => {
+        type FakeJoin = {
+          onRef: (...joinArgs: unknown[]) => FakeJoin;
+          on: (...joinArgs: unknown[]) => FakeJoin;
+        };
+        const join: FakeJoin = {
+          onRef: (...joinArgs) => {
+            state.joinRefs.push(joinArgs);
+            if (joinArgs[0] === "appointments.cycle" && joinArgs[2] === "leads.cycle") {
+              joinFilters.push((row) => row["appointments.cycle"] === row["leads.cycle"]);
+            }
+            return join;
+          },
+          on: (...joinArgs) => {
+            if (joinArgs[0] === "appointments.status" && joinArgs[1] === "=") {
+              joinFilters.push((row) => row["appointments.status"] === joinArgs[2]);
+            }
+            return join;
+          },
+        };
+        const callback = args.find((arg): arg is (input: FakeJoin) => unknown => typeof arg === "function");
+        callback?.(join);
+        return chain;
+      },
       leftJoin: () => chain,
       select: () => chain,
       selectAll: () => chain,
@@ -87,8 +114,22 @@ const mocks = vi.hoisted(() => {
         if (typeof col === "string") {
           filters.push({ col, op: op as string, val });
         } else {
-          // Raw SQL predicates are recorded so a test can assert the gate.
+          // Raw SQL predicates are recorded so a test can assert the gate. The
+          // first-job gate is also modelled here, so the picker tests exercise
+          // the stage-or-existing-job semantics rather than only the SQL text.
           state.rawWheres.push(col);
+          const rawText = JSON.stringify(
+            (col as { toOperationNode?: () => unknown }).toOperationNode?.() ?? col,
+          );
+          if (rawText.includes("leads.funnel_stage")) {
+            rawFilters.push((row) =>
+              row["leads.funnel_stage"] === "Attend Appointment"
+                || (
+                  row["orders.id"] != null
+                  && row["orders.is_draft"] !== true
+                  && (row["orders.lead_cycle"] ?? row["leads.cycle"]) === row["leads.cycle"]
+                ));
+          }
         }
         return chain;
       },
@@ -179,6 +220,7 @@ function customerOrderRow(opts: {
 beforeEach(() => {
   mocks.state.datasets = {};
   mocks.state.rawWheres = [];
+  mocks.state.joinRefs = [];
 });
 
 describe("loadRepeatCustomerRows", () => {
@@ -412,13 +454,23 @@ describe("loadConsultationLeadRows", () => {
     leadId: string;
     customerId: string;
     withOrder?: boolean;
+    draftOrder?: boolean;
+    orderCycle?: number;
+    appointmentCycle?: number;
   }): Row {
     return {
       "leads.id": opts.leadId,
+      "leads.cycle": 1,
       "leads.is_archived": false,
       "leads.funnel_stage": ATTEND_APPOINTMENT_STAGE,
       "leads.updated_at": new Date("2026-03-01"),
-      ...(opts.withOrder ? { "orders.id": `o-${opts.leadId}` } : {}),
+      "appointments.cycle": opts.appointmentCycle ?? 1,
+      "appointments.status": "scheduled",
+      ...(opts.withOrder ? {
+        "orders.id": `o-${opts.leadId}`,
+        "orders.is_draft": opts.draftOrder ?? false,
+        "orders.lead_cycle": opts.orderCycle ?? 1,
+      } : {}),
       lead_id: opts.leadId,
       lead_name: "QA Lead",
       customer_id: opts.customerId,
@@ -447,6 +499,44 @@ describe("loadConsultationLeadRows", () => {
     const raw = JSON.stringify(mocks.state.rawWheres.map((where) =>
       (where as { toOperationNode?: () => unknown }).toOperationNode?.() ?? where));
     expect(raw).toContain("o.lead_cycle = leads.cycle");
+    expect(raw).toContain("o.is_draft = false");
+    expect(raw).toContain("or exists");
+    expect(mocks.state.joinRefs).toContainEqual(["appointments.cycle", "=", "leads.cycle"]);
+  });
+
+  it("does not offer a scheduled appointment left in an earlier enquiry cycle", async () => {
+    mocks.state.datasets.leads = [
+      leadRow({ leadId: "l-old-visit", customerId: "c-quote", appointmentCycle: 0 }),
+    ];
+    await expect(loadConsultationLeadRows()).resolves.toEqual([]);
+  });
+
+  it("matches the save action's first-job rule: a live quote keeps the follow-up booking eligible", async () => {
+    mocks.state.datasets.leads = [
+      {
+        ...leadRow({ leadId: "l-follow-up", customerId: "c-quote", withOrder: true }),
+        "leads.funnel_stage": "Decision Pending",
+      },
+    ];
+    const rows = await loadConsultationLeadRows();
+    expect(rows.map((row) => row.lead_id)).toEqual(["l-follow-up"]);
+    const raw = JSON.stringify(mocks.state.rawWheres.map((where) =>
+      (where as { toOperationNode?: () => unknown }).toOperationNode?.() ?? where));
+    expect(raw).toContain("or exists");
+    expect(raw).toContain("o.is_draft = false");
+  });
+
+  it.each([
+    ["a draft only", { draftOrder: true }],
+    ["a job from an earlier enquiry", { orderCycle: 0 }],
+  ] as const)("does not bypass the first-job stage gate with %s", async (_label, order) => {
+    mocks.state.datasets.leads = [
+      {
+        ...leadRow({ leadId: "l-not-eligible", customerId: "c-quote", withOrder: true, ...order }),
+        "leads.funnel_stage": "Decision Pending",
+      },
+    ];
+    await expect(loadConsultationLeadRows()).resolves.toEqual([]);
   });
 });
 

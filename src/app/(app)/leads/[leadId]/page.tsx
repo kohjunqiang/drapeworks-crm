@@ -12,8 +12,9 @@ import { isCalendarConfigured } from "@/lib/calendar/google";
 import { db } from "@/lib/db/kysely";
 import { survivorLeadId } from "@/lib/leads/live-lead";
 import { followedJobFor, jobBand, loadCurrentCycleJobs } from "@/lib/leads/job-band";
+import { estimateForAppointment, loadLeadAppointmentCards } from "@/lib/leads/appointment-cards";
 import { deriveLead } from "@/lib/leads/funnel-engine";
-import { leadFollowUpLabel } from "@/lib/leads/follow-up";
+import { leadFollowUpLabel, loadLastCompletedAppointments } from "@/lib/leads/follow-up";
 import { loadPastCustomers } from "@/lib/customers/past-customer";
 import { LeadCustomerMarkers } from "@/components/customers/lead-customer-markers";
 import { todayInSingapore, type SgDate } from "@/lib/leads/sg-date";
@@ -27,6 +28,7 @@ import type { FulfilmentStatus } from "@/lib/db/schema";
 import type { EnquiryJobRow } from "@/components/leads/this-enquiry";
 import { EarlierQuoteNotes } from "@/components/leads/earlier-quote-notes";
 import { loadEarlierQuoteNotes } from "@/lib/leads/legacy-quotes";
+import { EARLIER_ENQUIRY_VISIT_GUIDANCE } from "@/lib/leads/booking";
 
 export const dynamic = "force-dynamic";
 
@@ -97,37 +99,11 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   });
   const expiredJob = derived.recommendations.find(item => item.code === "quote-expired")?.job;
   const expiredRow = expiredJob ? enquiryJobs.find(job => job.id === expiredJob.id) : undefined;
-  const appointment = await db.selectFrom("appointments")
-    .leftJoin("orders", join => join
-      .onRef("orders.lead_id", "=", "appointments.lead_id")
-      .on("orders.is_draft", "=", true))
-    .leftJoin("appointment_estimates as estimate", join => join
-      .onRef("estimate.appointment_id", "=", "appointments.id")
-      .on("estimate.archived_at", "is", null))
-    .leftJoin("profiles as estimate_updater", "estimate_updater.id", "estimate.updated_by")
-    .selectAll("appointments")
-    .select([
-      "orders.id as draft_order_id",
-      "estimate.final_price_cents as estimate_final_price_cents",
-      "estimate.updated_at as estimate_updated_at",
-      "estimate_updater.full_name as estimate_updated_by_name",
-    ])
-    .where("appointments.lead_id", "=", id)
-    .orderBy("appointments.created_at", "desc")
-    .executeTakeFirst();
-  const appointmentEstimate = appointment?.estimate_final_price_cents != null ? {
-    finalPriceCents: appointment.estimate_final_price_cents,
-    updatedAt: appointment.estimate_updated_at!,
-    updatedByName: appointment.estimate_updated_by_name ?? "Unknown",
-  } : null;
+  const { current: appointment, earlierScheduled } = await loadLeadAppointmentCards(db, id, lead.cycle);
   // Separate from the appointment card query above: the label counts days
-  // from the latest ATTENDED consultation, whatever the newest appointment's
-  // status is.
-  const lastCompleted = await db.selectFrom("appointments")
-    .select(sql<Date | null>`max(scheduled_at)`.as("last_at"))
-    .where("lead_id", "=", id)
-    .where("status", "=", "completed")
-    .executeTakeFirst();
+  // from the latest ATTENDED consultation in this enquiry, whatever the newest
+  // appointment's status is.
+  const lastCompletedAt = (await loadLastCompletedAppointments(db, [id])).get(id) ?? null;
   // Phase 18A: Past customer badge (computed) and the link to the customer page.
   const pastCustomer = (await loadPastCustomers(db, [lead.id])).has(lead.id);
   // Phase 18 §D: the job the lead's stage follows, if any.
@@ -139,9 +115,22 @@ export default async function Page({ params, searchParams }: { params: Promise<{
     : null;
   // PM 1: the imported quote text (this lead's and any lead merged into it).
   const earlierQuoteNotes = await loadEarlierQuoteNotes(db, id);
-  const followUpLabel = leadFollowUpLabel({ funnelStage: lead.funnel_stage, isArchived: lead.is_archived, lastCompletedAt: lastCompleted?.last_at ?? null, today: todayInSingapore() });
+  const followUpLabel = leadFollowUpLabel({ funnelStage: lead.funnel_stage, isArchived: lead.is_archived, lastCompletedAt, today: todayInSingapore() });
   const consultants = profiles.filter(profile => profile.is_active && (profile.role === "consultant" || profile.role === "admin")).map(profile => ({ id: profile.id, full_name: profile.full_name }));
   const stats = [["Status", lead.lead_status], ["Action", derived.actionRequired], ["Due", derived.dueStatus], ["Funnel readiness", derived.buyingReadiness ?? "—"], ["Owner", derived.currentOwnerId ? names.get(derived.currentOwnerId) ?? "Unknown" : "Unassigned"], ["Follow-ups", String(lead.unanswered_followups)]];
+  const visibleAppointments = [
+    ...(appointment ? [{ row: appointment, earlier: false as const }] : []),
+    ...earlierScheduled.map(row => ({ row, earlier: true as const })),
+  ];
+  const calendarConfigured = isCalendarConfigured();
+  const appointmentCards = visibleAppointments.length ? <>
+    {visibleAppointments.map(({ row, earlier }, index) => (
+      <div key={`${row.id}-${new Date(row.updated_at).toISOString()}`} className={index > 0 ? "mt-3" : undefined}>
+        {earlier ? <p className="mb-2 text-xs font-medium text-amber-700">{EARLIER_ENQUIRY_VISIT_GUIDANCE}</p> : null}
+        <AppointmentCard appointment={row} estimate={estimateForAppointment(row)} calendarConfigured={calendarConfigured} allowStartConsultation={!earlier}/>
+      </div>
+    ))}
+  </> : null;
 
   return <main className="mx-auto max-w-5xl px-4 py-6 sm:px-6 sm:py-8">
     <Link
@@ -152,7 +141,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
     <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">{stats.map(([label, value]) => <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm" key={label}><div className="text-xs font-medium text-slate-500">{label}</div><div className="mt-1 break-words text-sm font-semibold text-slate-900">{value}</div></div>)}</div>
     <PriorityBreakdown lead={priorityLead}/>
     {derived.recommendations.length > 0 && <div className="mb-4 space-y-2">{derived.recommendations.map(recommendation => <RecommendationBanner key={recommendation.code} leadId={id} recommendation={recommendation} canExtend={expiredRow?.canExtend ?? false} canDecline={expiredRow?.canDecline ?? false} help={expiredRow?.expiredHelp ?? null}/>)}</div>}
-    <LeadDetailPanels lead={lead} followedJob={followedJob} enquiryJobs={enquiryJobs} estimatedValueCents={lead.estimated_value_cents} sentQuotesCents={sentQuotesTotalCents(currentQuotes)} leadCustomer={leadCustomer} consultants={consultants} hasScheduledAppointment={appointment?.status === "scheduled"} appointmentCard={appointment ? <AppointmentCard key={`${appointment.id}-${new Date(appointment.updated_at).toISOString()}`} appointment={appointment} estimate={appointmentEstimate} calendarConfigured={isCalendarConfigured()}/> : null}/>
+    <LeadDetailPanels lead={lead} followedJob={followedJob} enquiryJobs={enquiryJobs} estimatedValueCents={lead.estimated_value_cents} sentQuotesCents={sentQuotesTotalCents(currentQuotes)} leadCustomer={leadCustomer} consultants={consultants} hasScheduledAppointment={appointment?.status === "scheduled"} hasEarlierScheduledAppointment={earlierScheduled.length > 0} appointmentCard={appointmentCards}/>
     <section className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"><h2 className="mb-4 font-semibold">Timeline</h2>{interactions.length === 0 && !reopenedMarker ? <p className="text-sm text-slate-500">No activity recorded yet.</p> : <div className="space-y-4">{interactions.map(interaction => <div key={interaction.id} className="border-l-2 border-slate-200 pl-3"><div className="text-sm font-medium">{interaction.interaction_type} {interaction.direction && `· ${interaction.direction}`}</div><div className="text-xs text-slate-500">{new Date(interaction.occurred_at).toLocaleString("en-SG")} · {interaction.full_name ?? "System"}</div>{interaction.note && <p className="mt-1 whitespace-pre-wrap text-sm">{interaction.note}</p>}</div>)}{reopenedMarker ? <div className="border-l-2 border-teal-300 pl-3"><div className="text-sm font-medium">Reopened — new enquiry</div><div className="text-xs text-slate-500">{new Date(reopenedMarker.changed_at).toLocaleString("en-SG")} · last enquiry ended {reopenedMarker.to_stage}</div>{reopenedMarker.note ? <p className="mt-1 whitespace-pre-wrap text-sm">{reopenedMarker.note}</p> : null}</div> : null}</div>}</section>
     {earlierEnquiries.length > 0 && <section aria-label="Earlier enquiries" className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"><h2 className="mb-3 font-semibold">Earlier enquiries</h2><div className="space-y-2">{earlierEnquiries.map(enquiry => <details key={enquiry.cycle} className="rounded-lg border border-slate-200 bg-slate-50/60"><summary className="flex min-h-11 cursor-pointer items-center px-4 py-2 text-sm font-medium text-slate-700">Enquiry {enquiry.cycle} · {enquiryDateRange(enquiry.from, enquiry.to)}{enquiry.ended ? ` · ${enquiry.ended}` : ""}</summary><div className="space-y-3 border-t border-slate-200 p-4 text-sm">{enquiry.jobs.length ? <ul className="space-y-1">{enquiry.jobs.map(job => <li key={job.id} className="flex flex-wrap items-center gap-2"><Link href={`/orders/${job.id}`} className="inline-flex min-h-11 items-center font-mono text-teal-700 underline underline-offset-2 sm:min-h-0">{job.displayId}</Link><StatusBadge status={job.currentStatus as FulfilmentStatus} declined={job.stage === "declined"}/><span className="tabular-nums text-slate-600">{formatSGD(job.totalCents)}</span>{job.declinedReason ? <span className="text-xs text-slate-500">{job.declinedReason}</span> : null}</li>)}</ul> : <p className="text-slate-500">No quotes in this enquiry.</p>}{enquiry.note ? <p className="text-slate-600">{enquiry.note}</p> : null}{enquiry.interactions.length ? <div className="space-y-3">{enquiry.interactions.map(interaction => <div key={interaction.id} className="border-l-2 border-slate-200 pl-3"><div className="font-medium">{interaction.interaction_type} {interaction.direction && `· ${interaction.direction}`}</div><div className="text-xs text-slate-500">{new Date(interaction.occurred_at).toLocaleString("en-SG")} · {interaction.full_name ?? "System"}</div>{interaction.note && <p className="mt-1 whitespace-pre-wrap">{interaction.note}</p>}</div>)}</div> : <p className="text-slate-500">No interactions in this enquiry.</p>}</div></details>)}</div></section>}
     <EarlierQuoteNotes notes={earlierQuoteNotes}/>

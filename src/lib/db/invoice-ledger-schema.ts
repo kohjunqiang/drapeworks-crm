@@ -93,6 +93,8 @@ export interface OrderMoney {
   readonly in_flight: boolean;
   readonly invoice_mismatch: boolean;
   readonly invoice_number: string | null;
+  readonly invoice_present: boolean;
+  readonly invoice_unresolved: boolean;
   readonly invoiced_cents: number | null;
   readonly order_id: string;
   readonly outstanding_cents: number;
@@ -114,6 +116,7 @@ export interface OrderPayments {
   reference: string | null;
   source: string;
   state: Generated<string>;
+  submission_key: string | null;
   updated_at: Generated<Timestamp>;
   void_reason: string | null;
   voided_at: Timestamp | null;

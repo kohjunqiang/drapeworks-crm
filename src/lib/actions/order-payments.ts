@@ -36,6 +36,7 @@ const recordBalanceSchema = z.object({
   amountCents: z.number().int().positive(),
   receivedOn: calendarDate,
   note: z.string().trim().min(1).max(2000).optional(),
+  submissionKey: z.string().uuid(),
 });
 
 const recheckSchema = z.object({

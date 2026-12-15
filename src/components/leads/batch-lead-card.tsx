@@ -10,6 +10,8 @@ import { PastCustomerBadge } from "@/components/customers/past-customer-badge";
 import { ArchiveLeadButton } from "@/components/leads/editable-lead-row";
 import { useBatchEdit, batchRowDomId } from "@/components/leads/batch-edit-context";
 import { BatchExpandedFields, BatchField, LeadSelectCheckbox } from "@/components/leads/batch-edit-fields";
+import { QueueQuoteExpiryNotice } from "@/components/leads/queue-quote-expiry";
+import type { QueueQuoteExpiryAction } from "@/lib/leads/queue-quote-expiry";
 import type { FunnelStage } from "@/lib/leads/funnel-types";
 import type { PriorityInput, StoredPriority } from "@/lib/leads/priority";
 
@@ -31,9 +33,10 @@ const READONLY_ITEMS = (lead: CardLead, actionLabel: string, dueLabel: string) =
   ["Due Status", dueLabel],
 ] as const;
 
-export function BatchLeadCard({ lead, consultants, actionLabel, dueLabel, followUpLabel, pastCustomerId = null }: {
+export function BatchLeadCard({ lead, consultants, actionLabel, dueLabel, followUpLabel, quoteExpiry = null, pastCustomerId = null }: {
   lead: CardLead; consultants: { id: string; full_name: string | null }[];
   actionLabel: string; dueLabel: string; followUpLabel?: string | null;
+  quoteExpiry?: QueueQuoteExpiryAction | null;
   /** Phase 18A: the customer has a deposited job not linked to this lead. */
   /** Set when the lead gets the Past customer badge (links to the customer page). */
   pastCustomerId?: string | null;
@@ -60,6 +63,7 @@ export function BatchLeadCard({ lead, consultants, actionLabel, dueLabel, follow
           <dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1">{value}</dd>
         </div>)}
       </dl>
+      {quoteExpiry ? <QueueQuoteExpiryNotice expiry={quoteExpiry} density="card"/> : null}
       <div className="mt-3 grid gap-3">
         <BatchField leadId={lead.id} field="inbound_outbound" variant="card"/>
         <BatchField leadId={lead.id} field="funnel_stage" variant="card"/>
@@ -94,6 +98,7 @@ export function BatchLeadCard({ lead, consultants, actionLabel, dueLabel, follow
       ["Next Action Date", lead.next_action_date_text ?? "—"],
       ["Due Status", dueLabel],
     ].map(([label, value]) => <div key={label} className="min-w-0 break-words"><dt className="text-xs text-slate-500">{label}</dt><dd className="mt-1">{label === "Funnel Stage" ? <FunnelStagePill stage={lead.funnel_stage}/> : value}</dd></div>)}</dl>
+    {quoteExpiry ? <QueueQuoteExpiryNotice expiry={quoteExpiry} density="card"/> : null}
     <div inert={batch?.saving || undefined} className={`mt-4 grid grid-cols-3 gap-2 [&_button]:min-h-11 ${batch?.saving ? "opacity-50" : ""}`}><QuickEditLead lead={lead} consultants={consultants} trigger="view" fullWidth/><QuickEditLead lead={lead} consultants={consultants} fullWidth/><ArchiveLeadButton leadId={lead.id} leadName={lead.name} fullWidth/></div>
   </article>;
 }

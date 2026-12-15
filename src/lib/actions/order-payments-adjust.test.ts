@@ -98,6 +98,7 @@ type FakePayment = {
   zoho_payment_id: string | null;
   zoho_payment_number: string | null;
   note: string | null;
+  submission_key: string | null;
   recorded_by: string;
   created_at: Date;
   updated_at: Date;
@@ -122,6 +123,8 @@ type FakeState = {
     invoice_state: string;
     customer_id: string | null;
     legacy_unresolved: boolean;
+    claim_token: string | null;
+    claim_kind: string | null;
   } | null;
   money: {
     orderId: string;
@@ -134,6 +137,8 @@ type FakeState = {
     outstandingCents: number;
     invoiceMismatch: boolean;
     inFlight: boolean;
+    invoicePresent: boolean;
+    invoiceUnresolved: boolean;
     payments: Record<string, unknown>[];
   };
   payments: FakePayment[];
@@ -159,6 +164,7 @@ function paymentRow(overrides: Partial<FakePayment> = {}): FakePayment {
     zoho_payment_id: "zoho-existing-1",
     zoho_payment_number: "PAY-100",
     note: null,
+    submission_key: null,
     recorded_by: actorId,
     created_at: new Date(Date.now() - 5 * 60 * 1000),
     updated_at: new Date(Date.now() - 5 * 60 * 1000),
@@ -222,7 +228,7 @@ function sqlRows(text: string, values: unknown[]) {
   if (query.startsWith("select id, display_id, current_status, stage, deposit_cents, is_draft from public.orders")) {
     return state.order ? [state.order] : [];
   }
-  if (query.startsWith("select order_id, invoice_id, invoice_number, invoice_state, customer_id, legacy_unresolved from public.order_invoice_ledger")) {
+  if (query.startsWith("select order_id, invoice_id, invoice_number, invoice_state, customer_id, legacy_unresolved")) {
     return state.ledger ? [state.ledger] : [];
   }
   if (query.startsWith("select zoho_payment_id from public.order_payments")) {
@@ -278,7 +284,7 @@ function sqlRows(text: string, values: unknown[]) {
     const row = state.payments.find((payment) => payment.id === values[0]);
     return row && state.order ? [{ ...row, locked_order_id: state.order.id }] : [];
   }
-  if (query.startsWith("select id, order_id, kind, amount_cents, state, claim_token, reference, received_on::text as received_on, created_at, updated_at, voided_at from public.order_payments")) {
+  if (query.startsWith("select id, order_id, kind, amount_cents, state, claim_token, reference, received_on::text as received_on")) {
     const row = state.payments.find((payment) => payment.id === values[0]);
     return row ? [{ ...row }] : [];
   }
@@ -311,6 +317,8 @@ function resetState() {
       invoice_state: "linked",
       customer_id: "zoho-customer-1",
       legacy_unresolved: false,
+      claim_token: null,
+      claim_kind: null,
     },
     money: {
       orderId,
@@ -323,6 +331,8 @@ function resetState() {
       outstandingCents: 200000,
       invoiceMismatch: false,
       inFlight: false,
+      invoicePresent: true,
+      invoiceUnresolved: false,
       payments: [deposit],
     },
     payments: [deposit],
@@ -981,6 +991,18 @@ describe("recordSettlement", () => {
       error: "The Zoho invoice is S$3,100 but the order price is S$3,000. Make them match before recording a balance.",
     });
   });
+
+  it("refuses while the invoice operation is unresolved because a settlement creates a balance row", async () => {
+    state.money.invoiceUnresolved = true;
+
+    const result = await run();
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: "An earlier Zoho invoice operation must be reconciled before recording a balance.",
+    });
+    expect(state.payments.some((payment) => payment.source === "admin_settlement")).toBe(false);
+  });
 });
 
 describe("restoreVoidedPayment", () => {
@@ -1010,6 +1032,28 @@ describe("restoreVoidedPayment", () => {
       note: "[PAYMENT] Balance S$1,500 restored — Voided by mistake",
     })]);
     expect(mocks.createZohoCustomerPayment).not.toHaveBeenCalled();
+  });
+
+  it("refuses a stale-tab restore after the order was reverted to a quote and keeps the payment void", async () => {
+    const row = seedVoidedLinked({ kind: "deposit", source: "crm_recorded", zoho_payment_id: null });
+    replacePayments(state.payments.filter((payment) => payment.id !== depositPaymentId));
+    state.order = { ...state.order!, current_status: "quotation_sent", stage: "quote" };
+
+    const result = await run();
+
+    expect(result).toMatchObject({ ok: false, error: "This order is not ready for a balance payment." });
+    expect(row.voided_at).not.toBeNull();
+    expect(state.events).toEqual([]);
+  });
+
+  it("refuses a stale-tab restore while the order is still a draft", async () => {
+    const row = seedVoidedLinked();
+    state.order = { ...state.order!, is_draft: true };
+
+    const result = await run();
+
+    expect(result).toMatchObject({ ok: false, error: "This order is not ready for a balance payment." });
+    expect(row.voided_at).not.toBeNull();
   });
 
   it("refuses a row that is not voided", async () => {

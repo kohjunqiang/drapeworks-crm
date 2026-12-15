@@ -15,6 +15,8 @@ describe("amendOrderPaymentRefusal", () => {
     "invalid payment amounts",
     "order not found",
     "A payment is being recorded for this order. Finish it before changing the price.",
+    "A deposit payment is still being confirmed in Zoho Books. Open the invoice workspace and reconcile it before changing the price or deposit.",
+    "A payment is still being recorded for this order. Refresh and reconcile it before changing the price or deposit.",
     "Void the deposit instead of setting it to S$0.",
   ])("passes the deliberate refusal %s through verbatim", (message) => {
     expect(amendOrderPaymentRefusal(new Error(`error: ${message}`))).toBe(message);
@@ -22,6 +24,11 @@ describe("amendOrderPaymentRefusal", () => {
 
   it("passes the paid-price floor refusal through with its amount", () => {
     const message = "The price can't go below what has been paid (S$2,365.00).";
+    expect(amendOrderPaymentRefusal(new Error(message))).toBe(message);
+  });
+
+  it("passes the projected-overpayment refusal through with both amounts", () => {
+    const message = "This change would leave S$1100.00 recorded in payments against a S$1000.00 order. Lower the deposit or void a payment first.";
     expect(amendOrderPaymentRefusal(new Error(message))).toBe(message);
   });
 

@@ -13,6 +13,7 @@ import { quotationLineSchema } from "@/lib/validation/quotation";
 import { quotePayloadHash } from "@/lib/quotations/hash";
 import { verifyExistingDepositPayment } from "@/lib/quotations/deposit-verification";
 import { jobDeclinedUnderLock, paymentOperationInFlight, PAYMENT_IN_FLIGHT_MESSAGE } from "@/lib/invoices/payment-guard";
+import { assertOrderAmountWritesOpen } from "@/lib/payments/amount-write-guard";
 import { invoiceNumberFor } from "@/lib/quotations/document-numbers";
 import { todayInSingapore } from "@/lib/leads/sg-date";
 import { createZohoOrderInvoice, assertZohoCustomerPaymentsReady, createZohoCustomerPayment, getZohoInvoice, getZohoInvoiceBinding, getZohoDepositPaymentConfig, listZohoCustomerInvoices, listZohoCustomerPayments, getZohoCustomerPayment, updateZohoInvoiceCommercial, getZohoContact, ZohoRequestRejectedError, type ZohoInvoice } from "@/lib/zoho/books";
@@ -272,7 +273,10 @@ export async function chooseInvoiceSource(orderId:string,fingerprint:string,choi
     if(unresolvedInvoiceOperation(c.ledger)) throw new UserFacingError("Reconcile the pending invoice operation before adopting items.");
     await db.transaction().execute(async trx=>{
       await assertCurrent(c,trx);await setLink(trx,c,c.invoice!);
-      if(target.totalCents!==c.order.price_quoted_cents) await sql`select public.amend_order_payment(${orderId}::uuid,${target.totalCents}::integer,${c.order.deposit_cents}::integer,${c.session.user.id}::uuid)`.execute(trx);
+      if(target.totalCents!==c.order.price_quoted_cents) {
+        await assertOrderAmountWritesOpen(trx, orderId, { priceQuotedCents: target.totalCents });
+        await sql`select public.amend_order_payment(${orderId}::uuid,${target.totalCents}::integer,${c.order.deposit_cents}::integer,${c.session.user.id}::uuid)`.execute(trx);
+      }
       await sql`update public.order_invoice_ledger set document=${JSON.stringify(target)}::jsonb,source_fingerprint=${c.sourceFingerprint},verified_fingerprint=${commercialFingerprint(target)},revision=revision+1,updated_at=now() where order_id=${orderId}::uuid`.execute(trx);
       await audit(trx,c,"zoho_items_adopted",target);
     });return;

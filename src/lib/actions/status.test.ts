@@ -68,7 +68,7 @@ type RawShipmentRow = {
 
 function setupOrder(
   currentStatus = "installation_completed",
-  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number; paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null }; declinedAt?: Date | null; insertError?: unknown; insertErrorStatus?: string; productLine?: "curtain" | "blind" | "mesh"; meshPoEnabled?: boolean } = {},
+  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number; paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null }; declinedAt?: Date | null; insertError?: unknown; insertErrorStatus?: string; productLine?: "curtain" | "blind" | "mesh"; meshPoEnabled?: boolean; leadId?: string | null; leadCycle?: number | null; currentLeadCycle?: number } = {},
 ) {
   const state = { status: currentStatus };
   const values = vi.fn();
@@ -99,8 +99,12 @@ function setupOrder(
           product_line: opts.productLine ?? "curtain",
           mesh_po_enabled: opts.meshPoEnabled ?? false,
           appointment_id: null,
-          lead_id: null,
+          lead_id: opts.leadId ?? null,
+          lead_cycle: opts.leadId ? (opts.leadCycle ?? 1) : null,
         });
+      } else if (table === "leads") {
+        chain.executeTakeFirst = async () =>
+          opts.currentLeadCycle == null ? undefined : { cycle: opts.currentLeadCycle };
       } else if (table === "order_invoice_ledger") {
         chain.executeTakeFirst = async () => opts.paymentLedger ?? undefined;
       } else if (table === "order_quotations") {
@@ -267,6 +271,42 @@ describe("order completion payment gate", () => {
     await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed" }))
       .rejects.toThrow("A payment is still being confirmed with Zoho. An admin must finish it before this order can be completed.");
     expect(trx.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("refuses completion when the invoice total differs even after payments cover it", async () => {
+    mocks.loadOrderMoney.mockResolvedValue({
+      inFlight: false,
+      outstandingCents: 0,
+      invoiceMismatch: true,
+      invoicedCents: 500000,
+      quotedCents: 473000,
+      basisCents: 500000,
+    });
+    const { trx } = setupOrder();
+    await expect(advanceOrderStatus({ orderId, expectedStatus: "installation_completed" }))
+      .rejects.toThrow("The Zoho invoice is S$5,000 but the order price is S$4,730. Reconcile them before completing this order.");
+    expect(trx.insertInto).not.toHaveBeenCalled();
+  });
+
+  it("returns the reconciliation wording when the database guard reports a mismatched invoice", async () => {
+    const insertError = Object.assign(
+      new Error("invoice_total_mismatch: invoiced_cents=500000, quoted_cents=473000"),
+      { code: "P18CP" },
+    );
+    setupOrder("installation_completed", { insertError });
+
+    await expect(advanceOrderStatusUi({ orderId, expectedStatus: "installation_completed" }))
+      .resolves.toEqual({
+        ok: false,
+        error: "The Zoho invoice is S$5,000 but the order price is S$4,730. Reconcile them before completing this order.",
+      });
+  });
+
+  it("completes a reconciled overpaid order", async () => {
+    mocks.loadOrderMoney.mockResolvedValue({ inFlight: false, outstandingCents: -2500, invoiceMismatch: false });
+    const { values } = setupOrder();
+    await advanceOrderStatus({ orderId, expectedStatus: "installation_completed" });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "completed" }));
   });
 
   it("fails closed when completion money cannot be loaded", async () => {
@@ -475,6 +515,80 @@ describe("revert below deposit received payment guard", () => {
     const { values } = setupOrder("deposit_received");
 
     await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Legacy deposit correction" }))
+      .resolves.toEqual({ ok: true });
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "quotation_sent" }));
+  });
+});
+
+describe("historical enquiry revert guard", () => {
+  const leadId = "c593c3e2-2a93-4a9b-b88a-bb2a0abb22b9";
+
+  beforeEach(() => {
+    mocks.requireRole.mockResolvedValue({ user: { id: "admin-user" }, profile: { role: "admin" } });
+    mocks.sqlRows.mockImplementation((text: string) => text.includes("select exists(") && text.includes("public.order_payments")
+      ? [{ has_live_payment: false }]
+      : []);
+  });
+
+  it("refuses to revert a job from an earlier enquiry below deposit with a recovery path", async () => {
+    const { values, lockedTables } = setupOrder("deposit_received", {
+      leadId,
+      leadCycle: 1,
+      currentLeadCycle: 2,
+    });
+
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Deposit recorded twice" }))
+      .resolves.toEqual({
+        ok: false,
+        error: "This job belongs to an earlier enquiry. Reverting it below Deposit Received would hide the quote from the active enquiry. Keep it as the historical order; if it must be reverted, ask for help carrying it into the active enquiry first.",
+      });
+    expect(values).not.toHaveBeenCalled();
+    expect(lockedTables[0]).toBe("orders");
+    expect(lockedTables).toContain("leads");
+  });
+
+  it("returns the history reason first when the earlier enquiry still has a live deposit, never advising a void", async () => {
+    mocks.sqlRows.mockImplementation((text: string) => text.includes("select exists(") && text.includes("public.order_payments")
+      ? [{ has_live_payment: true }]
+      : []);
+    const { values } = setupOrder("deposit_received", {
+      leadId,
+      leadCycle: 1,
+      currentLeadCycle: 2,
+    });
+
+    const result = await revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Deposit recorded twice" });
+
+    expect(result).toEqual({
+      ok: false,
+      error: "This job belongs to an earlier enquiry. Reverting it below Deposit Received would hide the quote from the active enquiry. Keep it as the historical order; if it must be reverted, ask for help carrying it into the active enquiry first.",
+    });
+    if (!result.ok) expect(result.error).not.toContain("Void");
+    // The live receipt is preserved: no status event and no payment write.
+    expect(values).not.toHaveBeenCalled();
+  });
+
+  it("still refuses a legacy job from an earlier enquiry because the quote would strand", async () => {
+    mocks.loadIsLegacyOrder.mockResolvedValue(true);
+    const { values } = setupOrder("deposit_received", {
+      leadId,
+      leadCycle: 1,
+      currentLeadCycle: 3,
+    });
+
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Legacy deposit correction" }))
+      .resolves.toMatchObject({ ok: false });
+    expect(values).not.toHaveBeenCalled();
+  });
+
+  it("allows the revert when the job belongs to the active enquiry cycle", async () => {
+    const { values } = setupOrder("deposit_received", {
+      leadId,
+      leadCycle: 2,
+      currentLeadCycle: 2,
+    });
+
+    await expect(revertOrderStatus({ orderId, expectedStatus: "deposit_received", reason: "Deposit recorded twice" }))
       .resolves.toEqual({ ok: true });
     expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "quotation_sent" }));
   });

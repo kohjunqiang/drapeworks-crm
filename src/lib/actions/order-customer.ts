@@ -35,7 +35,7 @@ export async function completeAppointmentForOrder(
   const appointment = appointmentId
     ? await trx
         .selectFrom("appointments")
-        .select(["lead_id", "scheduled_at", "status"])
+        .select(["lead_id", "scheduled_at", "status", "cycle"])
         .where("id", "=", appointmentId)
         .where("lead_id", "=", leadId)
         .forUpdate()
@@ -58,6 +58,7 @@ export async function completeAppointmentForOrder(
     await trx.insertInto("appointment_events").values({
       appointment_id: appointmentId,
       lead_id: appointment.lead_id,
+      cycle: appointment.cycle,
       event_type: "completed",
       occurred_at: occurredAt,
       scheduled_at: appointment.scheduled_at,
@@ -171,16 +172,21 @@ export async function resolveOrderCustomer(
     throw new UserFacingError("Choose either an appointment lead or an existing customer");
   }
 
-  // The lead picker carries only leadId. Resolve its one scheduled appointment
-  // here so the order retains the booking/customer link and can complete it.
+  // The lead picker carries only leadId. Resolve its current-cycle scheduled
+  // appointment here so the order retains the booking/customer link and can
+  // complete it.
   const appointment = appointmentId || leadId
     ? await trx
         .selectFrom("appointments")
-        .select(["id", "lead_id", "customer_id", "status"])
-        .$if(Boolean(appointmentId), query => query.where("id", "=", appointmentId!))
+        .innerJoin("leads as appointment_lead", "appointment_lead.id", "appointments.lead_id")
+        .select(["appointments.id", "appointments.lead_id", "appointments.customer_id", "appointments.status", "appointments.cycle"])
+        .$if(Boolean(appointmentId), query => query.where("appointments.id", "=", appointmentId!))
         .$if(!appointmentId && Boolean(leadId), query =>
-          query.where("lead_id", "=", leadId!).where("status", "=", "scheduled"))
-        .forUpdate()
+          query.where("appointments.lead_id", "=", leadId!)
+            .where("appointments.status", "=", "scheduled")
+            .whereRef("appointments.cycle", "=", "appointment_lead.cycle")
+            .orderBy("appointments.created_at", "desc"))
+        .forUpdate("appointments")
         .executeTakeFirst()
     : undefined;
 
@@ -199,6 +205,9 @@ export async function resolveOrderCustomer(
     : undefined;
 
   if (resolvedLeadId && (!lead || lead.is_archived)) throw new UserFacingError("This lead is no longer available");
+  if (appointment && lead && appointment.cycle !== lead.cycle) {
+    throw new UserFacingError("This appointment belongs to an earlier enquiry. Open the lead and start the consultation again.");
+  }
 
   if (lead) {
     // Phase 18 §C: a lead holds many jobs. The Attend Appointment gate

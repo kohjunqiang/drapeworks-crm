@@ -30,6 +30,20 @@ describe("completionGuardErrorMessage", () => {
     expect(completionGuardErrorMessage(error, "admin")).toBe(COMPLETION_IN_FLIGHT_MESSAGE);
   });
 
+  it("maps an invoice mismatch refusal to the reconciliation wording", () => {
+    const error = pgGuardError("invoice_total_mismatch: invoiced_cents=500000, quoted_cents=473000");
+    expect(completionGuardErrorMessage(error, "ops")).toBe(
+      "The Zoho invoice is S$5,000 but the order price is S$4,730. Reconcile them before completing this order.",
+    );
+  });
+
+  it("falls back to a generic reconciliation message when mismatch amounts are unreadable", () => {
+    const error = pgGuardError("invoice_total_mismatch: unexpected shape");
+    expect(completionGuardErrorMessage(error, "admin")).toBe(
+      "The invoice total differs from the order price. Reconcile them before completing this order.",
+    );
+  });
+
   it("does not expose unrelated or malformed database errors", () => {
     expect(completionGuardErrorMessage(
       new Error("payment_outstanding: outstanding_cents=100, payment_in_flight=false"),

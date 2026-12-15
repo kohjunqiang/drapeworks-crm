@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => ({
   getZohoCustomerPayment: vi.fn(),
   getZohoDepositPaymentConfig: vi.fn(),
   assertZohoConnectionWritable: vi.fn(),
+  assertOrderAmountWritesOpen: vi.fn(),
 }));
 
 vi.mock("@/lib/quotations/commercial-store", () => ({ verifyCommercialForDeposit: mocks.verifyCommercialForDeposit, loadCommercialSnapshot: mocks.loadCommercialSnapshot }));
@@ -48,6 +49,9 @@ vi.mock("@/lib/db/kysely", () => ({
   },
 }));
 vi.mock("@/lib/supabase/admin", () => ({ adminClient: mocks.adminClient }));
+vi.mock("@/lib/payments/amount-write-guard", () => ({
+  assertOrderAmountWritesOpen: mocks.assertOrderAmountWritesOpen,
+}));
 // Only the lifecycle lock assertion is stubbed — the real advisory-lock +
 // state check is exercised by the real-DB integration suite; every other
 // export stays real for transitive importers.
@@ -762,8 +766,18 @@ describe("syncQuotation for a previously-sent quotation", () => {
     expect(version).toMatchObject({ quotation_id: QUOTE_ID, version: 2, quoted_total_cents: 50000 });
     expect(version?.lines).toBe(JSON.stringify(EDITED_LINES));
     expect(setCalls.find((values) => "price_quoted_cents" in values)).toMatchObject({ price_quoted_cents: 50000 });
+    expect(mocks.assertOrderAmountWritesOpen).toHaveBeenCalledWith(expect.anything(), ORDER_ID, { priceQuotedCents: 50000 });
     // Phase 18 §E: the price reaches the job only, never the lead.
     expect(setCalls.some((values) => "latest_quote_cents" in values)).toBe(false);
+  });
+
+  it("does not write the order price when the payment amount guard refuses a re-sync", async () => {
+    setupSync(editedSentRow(), remoteFor("sent", LINES), [remoteFor("sent", EDITED_LINES, "t2")]);
+    mocks.assertOrderAmountWritesOpen.mockRejectedValueOnce(new Error("payment in flight"));
+
+    await expect(syncQuotation(QUOTE_ID)).rejects.toThrow("payment in flight");
+
+    expect(setCalls.find((values) => "price_quoted_cents" in values)).toBeUndefined();
   });
 
   it("re-marks the estimate sent when Zoho reverted it to draft on edit", async () => {
@@ -897,6 +911,18 @@ describe("confirmQuotationSent first send", () => {
 
     expect(setCalls.find((values) => values.status === "sent")).toMatchObject({ zoho_last_modified_time: "after-send" });
     expect(insertCalls.find((values) => "version" in values)).toMatchObject({ quotation_id: QUOTE_ID, version: 1 });
+    expect(mocks.assertOrderAmountWritesOpen).toHaveBeenCalledWith(expect.anything(), ORDER_ID, { priceQuotedCents: 201_000 });
+  });
+
+  it("does not write the order price when the payment amount guard refuses", async () => {
+    setupQuoteFlow({ quotationReads: [quoteFlowZohoDraftRow(null)], remote: makeRemote({ status: "draft" }) });
+    mocks.getZohoEstimate.mockReset();
+    mocks.getZohoEstimate.mockResolvedValueOnce(makeRemote({ status: "draft" })).mockResolvedValueOnce(makeRemote({ status: "sent", last_modified_time: "after-send" }));
+    mocks.assertOrderAmountWritesOpen.mockRejectedValueOnce(new Error("payment in flight"));
+
+    await expect(confirmQuotationSent({ quotationId: QUOTE_ID, channel: "WhatsApp", note: "" })).rejects.toThrow("payment in flight");
+
+    expect(setCalls.find((values) => "price_quoted_cents" in values)).toBeUndefined();
   });
 });
 
@@ -1219,6 +1245,7 @@ describe("adoptZohoQuotation", () => {
     const version = insertCalls.find((values) => "version" in values);
     expect(version).toMatchObject({ quotation_id: QUOTE_ID, version: 2, quoted_total_cents: 81_000 });
     expect(setCalls.find((values) => "price_quoted_cents" in values)).toMatchObject({ price_quoted_cents: 81_000 });
+    expect(mocks.assertOrderAmountWritesOpen).toHaveBeenCalledWith(expect.anything(), ORDER_ID, { priceQuotedCents: 81_000 });
     // Phase 18 §E: the price reaches the job only, never the lead.
     expect(setCalls.some((values) => "latest_quote_cents" in values)).toBe(false);
   });

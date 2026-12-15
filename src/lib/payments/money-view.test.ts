@@ -33,6 +33,12 @@ describe("paymentSourceLabel", () => {
     expect(paymentSourceLabel(payment({ source: "zoho", state: "pending", zoho_payment_number: "PAY-123" }), true)).toBe("Not confirmed with Zoho yet");
     expect(paymentSourceLabel(payment({ source: "zoho", state: "uncertain" }), true)).toBe("Not confirmed with Zoho yet");
   });
+
+  it("labels a CRM row as pending when the invoice operation is unfinished without an invoice", () => {
+    expect(paymentSourceLabel(payment({ source: "crm_recorded" }), false, true)).toBe("Recorded in CRM — Zoho invoice pending");
+    expect(paymentSourceLabel(payment({ source: "crm_recorded" }), false, false)).toBe("Recorded in CRM — no Zoho invoice");
+    expect(paymentSourceLabel(payment({ source: "crm_recorded" }), true, true)).toBe("Recorded in CRM");
+  });
 });
 
 describe("paymentStateChip", () => {

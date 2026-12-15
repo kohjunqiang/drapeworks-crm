@@ -13,7 +13,7 @@ import { statusIndex } from "@/lib/status-flow";
 import { CheckZohoDialog } from "./check-zoho-dialog";
 import { canUndoVoid } from "./payment-form-utils";
 import { RecheckPaymentButton } from "./recheck-payment-button";
-import { RecordBalanceDialog } from "./record-balance-dialog";
+import { BalanceSubmissionRecovery, RecordBalanceDialog } from "./record-balance-dialog";
 import { SettlementDialog } from "./settlement-dialog";
 import { UndoVoidDialog } from "./undo-void-dialog";
 import { VoidPaymentDialog } from "./void-payment-dialog";
@@ -45,6 +45,7 @@ function titleCase(value: string): string {
 function PaymentRow({
   payment,
   hasInvoice,
+  invoiceUnresolved,
   isAdmin,
   outstandingCents,
   anyPaymentInFlight,
@@ -52,6 +53,7 @@ function PaymentRow({
 }: {
   payment: OrderPaymentRow;
   hasInvoice: boolean;
+  invoiceUnresolved: boolean;
   isAdmin: boolean;
   outstandingCents: number;
   anyPaymentInFlight: boolean;
@@ -83,7 +85,7 @@ function PaymentRow({
             )}
           </div>
           <div className={`mt-0.5 text-xs ${voided ? "text-slate-400 line-through" : "text-slate-500"}`}>
-            {formatPaymentDate(payment.received_on)} · {paymentSourceLabel(payment, hasInvoice)}
+            {formatPaymentDate(payment.received_on)} · {paymentSourceLabel(payment, hasInvoice, invoiceUnresolved)}
             {inFlight && " · not counted"}
           </div>
           {inFlight && (
@@ -117,7 +119,8 @@ function PaymentRow({
 
 export function MoneyBlock({ money, status, stage, depositCents, isAdmin, headerAction }: MoneyBlockProps) {
   const quoteStage = stage !== "order";
-  const hasInvoice = money.invoiceNumber !== null;
+  const hasInvoice = money.invoicePresent;
+  const hasLinkedInvoice = money.invoicePresent && !money.invoiceUnresolved;
   const inFlight = inFlightRow(money.payments);
   const installationIndex = statusIndex("installation_completed");
   const currentIndex = statusIndex(status);
@@ -136,10 +139,10 @@ export function MoneyBlock({ money, status, stage, depositCents, isAdmin, header
     settled: hasLiveSettlement,
   });
   const actionsLocked = Boolean(inFlight) || money.invoiceMismatch || overpaid;
-  const canRecordBalance = isAdmin && stage === "order" && outstandingPositive && !actionsLocked;
-  const canCheckZoho = isAdmin && hasInvoice && !inFlight && !overpaid;
+  const canRecordBalance = isAdmin && stage === "order" && outstandingPositive && !actionsLocked && !money.invoiceUnresolved;
+  const canCheckZoho = isAdmin && hasLinkedInvoice && !inFlight && !overpaid;
   const canRecordSettlement =
-    isAdmin && stage === "order" && atOrAfterInstallation && outstandingPositive && !actionsLocked;
+    isAdmin && stage === "order" && atOrAfterInstallation && outstandingPositive && !actionsLocked && !money.invoiceUnresolved;
 
   // C10/C11 eligibility: a live row is non-void and not released.
   const live = (payment: OrderPaymentRow) => payment.voided_at === null && payment.state !== "released";
@@ -154,6 +157,12 @@ export function MoneyBlock({ money, status, stage, depositCents, isAdmin, header
   const liveLegacyCheckbox = visiblePayments.find(
     (payment) => live(payment) && payment.kind === "balance" && payment.source === "legacy_checkbox",
   );
+  const submissionHints = money.payments.flatMap((payment) => payment.submission_key ? [{
+    key: payment.submission_key,
+    state: payment.state,
+    voided: payment.voided_at !== null,
+    reference: payment.reference,
+  }] : []);
 
   return (
     <section id="order-money" tabIndex={-1} className="bg-white rounded-lg border border-slate-200 p-5 focus:outline-none" aria-labelledby="order-money-heading">
@@ -163,6 +172,9 @@ export function MoneyBlock({ money, status, stage, depositCents, isAdmin, header
         </h2>
         {headerAction}
       </div>
+      {isAdmin && stage === "order" && (
+        <BalanceSubmissionRecovery orderId={money.orderId} submissions={submissionHints} />
+      )}
 
       {quoteStage ? (
         <dl className="space-y-3 text-sm">
@@ -177,6 +189,13 @@ export function MoneyBlock({ money, status, stage, depositCents, isAdmin, header
         </dl>
       ) : (
         <>
+          {money.invoiceUnresolved && (
+            <div role="alert" className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+              {money.invoiceNumber
+                ? `Zoho invoice ${money.invoiceNumber} has an unfinished update. Reconcile the invoice before recording a balance; the CRM will not treat it as absent.`
+                : "A Zoho invoice operation is unfinished. Reconcile the invoice before recording a balance; the CRM will not treat it as absent."}
+            </div>
+          )}
           {money.invoiceMismatch && money.invoicedCents !== null && (
             <div role="alert" className="mb-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               Zoho invoice {formatSgd(money.invoicedCents)} differs from the order price {formatSgd(money.quotedCents)}. Reconcile them before recording a balance.
@@ -196,6 +215,10 @@ export function MoneyBlock({ money, status, stage, depositCents, isAdmin, header
                 </div>
                 {money.invoiceNumber ? (
                   <div className="mt-0.5 font-mono text-xs text-slate-500">{money.invoiceNumber}</div>
+                ) : money.invoicePresent ? (
+                  <div className="mt-0.5 text-xs text-slate-400">Invoice number unavailable</div>
+                ) : money.invoiceUnresolved ? (
+                  <div className="mt-0.5 text-xs text-amber-700">Zoho invoice pending</div>
                 ) : (
                   <div className="mt-0.5 text-xs text-slate-400">No Zoho invoice</div>
                 )}
@@ -212,6 +235,7 @@ export function MoneyBlock({ money, status, stage, depositCents, isAdmin, header
                         key={payment.id}
                         payment={payment}
                         hasInvoice={hasInvoice}
+                        invoiceUnresolved={money.invoiceUnresolved}
                         isAdmin={isAdmin}
                         outstandingCents={money.outstandingCents}
                         anyPaymentInFlight={anyPaymentInFlight}
@@ -248,6 +272,7 @@ export function MoneyBlock({ money, status, stage, depositCents, isAdmin, header
                   orderId={money.orderId}
                   outstandingCents={money.outstandingCents}
                   invoiceNumber={money.invoiceNumber}
+                  invoicePresent={money.invoicePresent}
                 />
               )}
               {canCheckZoho && (

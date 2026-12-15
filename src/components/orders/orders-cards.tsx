@@ -1,5 +1,6 @@
 import { OrderShipmentItems } from "./order-shipment-items";
 import Link from "next/link";
+import type { ReactNode } from "react";
 
 import { formatSGD, formatSgd } from "@/lib/money";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
@@ -18,7 +19,7 @@ type Props = {
   variant?: OrdersVariant;
   canDelete?: boolean;
   canSelect?: boolean;
-  emptyMessage?: string;
+  emptyMessage?: ReactNode;
 };
 
 const SG_DATE = new Intl.DateTimeFormat("en-GB", {

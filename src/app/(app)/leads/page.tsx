@@ -8,7 +8,9 @@ import { ACTION_FILTERS, ACTIVE_QUEUE_EXCLUDED_STAGES, DUE_FILTERS, selectedFilt
 import { deriveActionRequired, deriveDueStatus } from "@/lib/leads/funnel-engine";
 import { leadFollowUpLabel, loadLastCompletedAppointments } from "@/lib/leads/follow-up";
 import { loadPastCustomers } from "@/lib/customers/past-customer";
-import { leadValueCents, loadCurrentQuotesByLead } from "@/lib/leads/current-quotes";
+import { leadValueCents, loadCurrentQuotesByLead, loadQuoteValidDaysDefault } from "@/lib/leads/current-quotes";
+import { queueQuoteExpiryAction, queueQuoteExpiryCandidate, type QueueQuoteExpiryAction, type QueueQuoteExpiryCandidate } from "@/lib/leads/queue-quote-expiry";
+import { loadInvoiceFlags } from "@/lib/orders/extend";
 import { withLeadValue } from "@/lib/leads/priority";
 import { todayInSingapore, toSgDate, type SgDate } from "@/lib/leads/sg-date";
 import { sql } from "kysely";
@@ -114,7 +116,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   let q = db.selectFrom("leads")
     .innerJoin("customers", "customers.id", "leads.customer_id")
     .leftJoin("profiles as consultant", join => join.onRef("consultant.id", "=", sql<string>`coalesce(leads.assigned_consultant_id, leads.owner_id)`))
-    .select(["leads.id", "leads.created_at", "first_initiated_at", "last_contact_at", "inbound_outbound", "lead_ref", "customers.name as name", "customers.mobile as mobile", "development", "funnel_stage", "lead_status", "last_outcome", "contact_channel", "source", "primary_product", "estimated_value_cents", "leads.cycle", "renovation_buying_stage", "engagement_quality", "readiness_score", "engagement_quality_score", "assigned_consultant_id", "owner_id", "action_detail", "closure_reason", "consultant.full_name as consultant_name", sql<string | null>`next_action_date::text`.as("next_action_date_text"), sql<string | null>`move_in_date::text`.as("move_in_date_text")])
+    .select(["leads.id", "leads.created_at", "first_initiated_at", "last_contact_at", "inbound_outbound", "lead_ref", "customers.name as name", "customers.mobile as mobile", "development", "funnel_stage", "lead_status", "last_outcome", "unanswered_followups", "contact_channel", "source", "primary_product", "estimated_value_cents", "leads.cycle", "renovation_buying_stage", "engagement_quality", "readiness_score", "engagement_quality_score", "assigned_consultant_id", "owner_id", "action_detail", "closure_reason", "consultant.full_name as consultant_name", sql<string | null>`next_action_date::text`.as("next_action_date_text"), sql<string | null>`move_in_date::text`.as("move_in_date_text")])
     .where(liveLeadSql());
   if (view === "work") q = q.where("funnel_stage", "not in", [...ACTIVE_QUEUE_EXCLUDED_STAGES]);
   if (p.owner === "unassigned") q = q.where("assigned_consultant_id", "is", null).where("owner_id", "is", null);
@@ -143,10 +145,27 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   // Phase 18 §E: priority and pipeline use the current enquiry's live sent
   // quotes (else the estimated value), re-scored with the frozen policy.
   const baseRows = await q.orderBy("leads.created_at", "desc").orderBy("leads.id", "desc").execute();
-  const quotesByLead = await loadCurrentQuotesByLead(db, baseRows.map(row => row.id));
+  const validDays = await loadQuoteValidDaysDefault(db);
+  const quotesByLead = await loadCurrentQuotesByLead(db, baseRows.map(row => row.id), validDays);
+  const expiryCandidates = new Map<string, QueueQuoteExpiryCandidate>();
   const valuedRows = baseRows.map(row => {
     const quotes = quotesByLead.get(row.id) ?? [];
-    return withLeadValue(row, leadValueCents(quotes, row.estimated_value_cents), quotes.some(quote => quote.status === "sent"));
+    const valued = withLeadValue(row, leadValueCents(quotes, row.estimated_value_cents), quotes.some(quote => quote.status === "sent"));
+    if (view === "work") {
+      const candidate = queueQuoteExpiryCandidate({
+        funnel_stage: row.funnel_stage,
+        last_outcome: row.last_outcome,
+        next_action_date: row.next_action_date_text as SgDate | null,
+        unanswered_followups: row.unanswered_followups,
+        move_in_date: row.move_in_date_text as SgDate | null,
+        quotation_sent_at: null,
+        quote_valid_days: validDays,
+        assigned_consultant_id: row.assigned_consultant_id,
+        owner_id: row.owner_id,
+      }, quotes, validDays, today);
+      if (candidate) expiryCandidates.set(row.id, candidate);
+    }
+    return valued;
   });
   const derivedRows = valuedRows.filter(row => {
     const action = actionFor(row);
@@ -171,6 +190,18 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const requestedPage = Number.parseInt(p.page ?? "1", 10);
   const page = Math.min(Math.max(Number.isFinite(requestedPage) ? requestedPage : 1, 1), pageCount);
   const rows = orderedRows.slice((page - 1) * pageSize, page * pageSize).map(row => ({ ...row, created_date_text: toSgDate(new Date(row.created_at)), initiated_date_text: row.first_initiated_at ? toSgDate(new Date(row.first_initiated_at)) : null, last_contact_date_text: row.last_contact_at ? toSgDate(new Date(row.last_contact_at)) : null }));
+  const visibleExpiries = rows.flatMap(row => {
+    const candidate = expiryCandidates.get(row.id);
+    return candidate ? [{ leadId: row.id, candidate }] : [];
+  });
+  const expiryInvoiceFlags = await loadInvoiceFlags(db, visibleExpiries.map(item => item.candidate.jobId));
+  const ownerNames = new Map(filterOwners.map(person => [person.id, person.full_name ?? "Unnamed"]));
+  const quoteExpiryByLead = new Map<string, QueueQuoteExpiryAction>(visibleExpiries.map(({ leadId, candidate }): [string, QueueQuoteExpiryAction] => [leadId, queueQuoteExpiryAction(
+    candidate,
+    { role: session.profile.role, userId: session.user.id },
+    expiryInvoiceFlags.get(candidate.jobId),
+    candidate.consultantId ? ownerNames.get(candidate.consultantId) ?? null : null,
+  )]));
   // One grouped lookup of last attended consultation per visible lead — the
   // follow-up label counts Singapore days from that appointment.
   const lastCompletedAppointments = await loadLastCompletedAppointments(db, rows.map(row => row.id));
@@ -205,11 +236,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     <LeadBatchToolbar/>
     <div className="mb-3 flex items-center justify-between gap-3"><h2 aria-label={`${total} matching leads`} className="text-sm font-semibold text-slate-600">{total}</h2><span className="text-xs text-slate-500">{sortLabel} · Page {page} of {pageCount}</span></div>
     <div aria-label="Lead sorting" className="mb-3 flex flex-wrap items-center gap-3 text-xs"><span>Sort:</span>{(["priority", "initiated", "next", "due"] as const).map(key => <Link key={key} href={sortHref(key)} className={sort === key ? "font-semibold text-teal-700 underline" : "text-slate-600"}>{key === "priority" ? "Priority Score" : key === "initiated" ? "Initiated Date" : key === "next" ? "Next Action Date" : "Due Status"}{sort === key ? sortDirection === "asc" ? " ↑" : " ↓" : ""}</Link>)}</div>
-    {rows.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-12 text-center"><p className="font-medium text-slate-700">No leads match these filters</p><p className="mt-1 text-sm text-slate-500">Adjust the filters or clear the search.</p></div>}<div className="grid gap-3 md:grid-cols-2 xl:hidden">{rows.map(row => <BatchLeadCard key={row.id} lead={row} consultants={consultants} actionLabel={actionFor(row)} dueLabel={deriveDueStatus(actionFor(row), row.next_action_date_text, today)} followUpLabel={followUpLabelFor(row)} pastCustomerId={pastCustomers.get(row.id)}/>)}</div>
+    {rows.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-white px-4 py-12 text-center"><p className="font-medium text-slate-700">No leads match these filters</p><p className="mt-1 text-sm text-slate-500">Adjust the filters or clear the search.</p></div>}<div className="grid gap-3 md:grid-cols-2 xl:hidden">{rows.map(row => <BatchLeadCard key={row.id} lead={row} consultants={consultants} actionLabel={actionFor(row)} dueLabel={deriveDueStatus(actionFor(row), row.next_action_date_text, today)} followUpLabel={followUpLabelFor(row)} quoteExpiry={quoteExpiryByLead.get(row.id) ?? null} pastCustomerId={pastCustomers.get(row.id)}/>)}</div>
 {rows.length > 0 &&     <div className="hidden overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm xl:block"><table className="w-full min-w-[1560px] table-fixed text-xs [&_th]:break-words"><colgroup>{[3,10,6,6,6,7,5,9,7,8,8,7,5,13].map((width, index) => <col key={index} style={{width: `${width}%`}}/>)}</colgroup><thead><tr className="border-b bg-slate-50/70 text-left text-slate-600">{["Select", "Customer Name", "Inbound / Outbound", "Initiated Date", "Last Contact Date", "Funnel Stage", "Lead Status", "Last Contact Outcome", "Action Required", "Action Detail", "Next Action Date", "Priority", "Due Status", "Actions"].map(label => {
   const key = label === "Priority" ? "priority" : label === "Initiated Date" ? "initiated" : label === "Next Action Date" ? "next" : label === "Due Status" ? "due" : null;
   return <th className={`px-2 py-3 font-medium ${label === "Actions" ? "text-right" : ""}`} key={label} aria-sort={key && sort === key ? sortDirection === "desc" ? "descending" : "ascending" : undefined}>{key ? <Link href={sortHref(key)} className="inline-flex items-center gap-1 rounded hover:text-teal-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-600" aria-label={`Sort by ${label}`}>{label}<span aria-hidden="true">{sort === key ? sortDirection === "desc" ? "↓" : "↑" : "↕"}</span></Link> : label}</th>;
-})}</tr></thead><tbody>{rows.map(row => <EditableLeadRow key={row.id} lead={row} consultants={consultants} variant="all" actionLabel={actionFor(row)} dueLabel={deriveDueStatus(actionFor(row), row.next_action_date_text, today)} ownerName={row.consultant_name ?? "Unassigned"} followUpLabel={followUpLabelFor(row)} pastCustomerId={pastCustomers.get(row.id)}/> )}</tbody></table></div>}
+})}</tr></thead><tbody>{rows.map(row => <EditableLeadRow key={row.id} lead={row} consultants={consultants} variant="all" actionLabel={actionFor(row)} dueLabel={deriveDueStatus(actionFor(row), row.next_action_date_text, today)} ownerName={row.consultant_name ?? "Unassigned"} followUpLabel={followUpLabelFor(row)} quoteExpiry={quoteExpiryByLead.get(row.id) ?? null} pastCustomerId={pastCustomers.get(row.id)}/> )}</tbody></table></div>}
     <nav aria-label="Leads pagination" className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"><p className="text-sm text-slate-500">Showing {total === 0 ? 0 : (page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}</p><div className="flex flex-wrap items-center justify-end gap-1"><div className="flex items-center gap-1 text-xs text-slate-500"><span className="mr-1">Rows</span>{[10,25,50].map(size => <Link key={size} href={pageSizeHref(size)} className={`rounded-md px-2 py-1.5 font-medium ${pageSize === size ? "bg-slate-900 text-white" : "hover:bg-slate-100"}`}>{size}</Link>)}</div><Link aria-disabled={page === 1} tabIndex={page === 1 ? -1 : undefined} className={`inline-flex h-9 items-center justify-center rounded-lg border px-3 text-sm font-medium ${page === 1 ? "pointer-events-none border-slate-200 text-slate-300" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`} href={pageHref(Math.max(1, page - 1))}>Previous</Link><span className="min-w-20 text-center text-sm text-slate-600">Page {page} of {pageCount}</span><Link aria-disabled={page === pageCount} tabIndex={page === pageCount ? -1 : undefined} className={`inline-flex h-9 items-center justify-center rounded-lg border px-3 text-sm font-medium ${page === pageCount ? "pointer-events-none border-slate-200 text-slate-300" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`} href={pageHref(Math.min(pageCount, page + 1))}>Next</Link></div></nav>
     </LeadBatchProvider>
   </main>;

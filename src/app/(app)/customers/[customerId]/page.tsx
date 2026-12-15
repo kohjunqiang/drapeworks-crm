@@ -2,17 +2,17 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { CustomerContactForm } from "@/components/customers/customer-contact-form";
+import CustomerJobHistory from "@/components/customers/customer-job-history";
 import { MergeCustomersDialog } from "@/components/customers/merge-customers-dialog";
+import { PastCustomerBadge } from "@/components/customers/past-customer-badge";
 import { requireRole } from "@/lib/auth/require-role";
+import { loadCustomerEnquiryGroups } from "@/lib/customers/enquiry-groups";
+import { loadPastCustomerIds } from "@/lib/customers/past-customer";
+import { customerJobPaymentSummary, eligiblePaymentHistoryOrderIds, submittedOrderJobIds, type CustomerJobPaymentSummary } from "@/lib/customers/payment-history";
 import { db } from "@/lib/db/kysely";
 import { unmergedLeadSql } from "@/lib/leads/live-lead";
-import { loadPastCustomerIds } from "@/lib/customers/past-customer";
-import { formatSGD } from "@/lib/money";
-import { StatusBadge } from "@/components/orders/status-badge";
-import { PastCustomerBadge } from "@/components/customers/past-customer-badge";
-import { loadCustomerEnquiryGroups } from "@/lib/customers/enquiry-groups";
-import { enquiryDateRange } from "@/lib/leads/enquiries";
-import type { FulfilmentStatus } from "@/lib/db/schema";
+import { loadLegacyOrderIds } from "@/lib/payments/legacy";
+import { loadOrderMoneyMany } from "@/lib/payments/money";
 
 export const dynamic = "force-dynamic";
 
@@ -56,7 +56,16 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
   const notSubmitted = jobs.filter((job) => job.is_draft);
   const unlinked = jobs.filter((job) => !job.is_draft && !grouped.has(job.id));
   // Phase 18 §F: an Order in an earlier enquiry of the customer's lead.
-  const pastCustomer = (await loadPastCustomerIds(db, [customerId])).has(customerId);
+  const orderStageJobIds = submittedOrderJobIds(jobs);
+  const [legacyOrderIds, pastCustomerIds] = await Promise.all([
+    loadLegacyOrderIds(db, orderStageJobIds),
+    loadPastCustomerIds(db, [customerId]),
+  ]);
+  const eligibleOrderIds = eligiblePaymentHistoryOrderIds(jobs, legacyOrderIds);
+  const orderMoney = await loadOrderMoneyMany(db, eligibleOrderIds);
+  const paymentSummaries = Object.fromEntries([...orderMoney.entries()]
+    .map(([orderId, money]): [string, CustomerJobPaymentSummary] => [orderId, customerJobPaymentSummary(money)]));
+  const pastCustomer = pastCustomerIds.has(customerId);
 
   return <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
     <Link href="/customers" className="mb-4 inline-flex text-sm font-medium text-slate-500 hover:text-slate-900">← Back to Customers</Link>
@@ -99,50 +108,13 @@ export default async function CustomerPage({ params }: { params: Promise<{ custo
           </table></div>}
         </section>
 
-        <section aria-label="Quotes and orders" className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6">
-          <h2 className="mb-3 font-semibold text-slate-900">Quotes and orders</h2>
-          {jobs.length === 0 && enquiryGroups.every((group) => group.jobs.length === 0) ? <p className="text-sm text-slate-500">No quotes or orders yet.</p> : (
-            <div className="space-y-4">
-              {enquiryGroups.filter((group) => group.current || group.jobs.length > 0).map((group) => (
-                <div key={`${group.leadId}-${group.cycle}`}>
-                  <h3 className="text-sm font-medium text-slate-700">
-                    {leads.length > 1 ? `Lead ${group.leadRef} · ` : ""}Enquiry {group.cycle}
-                    {group.current ? " (current)" : ` · ${enquiryDateRange(group.from, group.to)}`}
-                    {group.outcome ? <span className="text-slate-500"> · {group.current ? group.outcome : `ended ${group.outcome}`}</span> : null}
-                  </h3>
-                  {group.jobs.length === 0 ? <p className="mt-1 text-sm text-slate-500">No quotes in this enquiry.</p> : (
-                    <ul className="mt-1 divide-y divide-slate-100">
-                      {group.jobs.map((job) => (
-                        <li key={job.id} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
-                          <Link href={`/orders/${job.id}`} className="inline-flex min-h-11 items-center font-mono font-medium text-teal-700 hover:underline sm:min-h-0">{job.displayId}</Link>
-                          <StatusBadge status={job.currentStatus as FulfilmentStatus} declined={job.stage === "declined"}/>
-                          <span className="tabular-nums text-slate-700">{formatSGD(job.totalCents)}</span>
-                          {job.declinedReason ? <span className="text-xs text-slate-500">{job.declinedReason}</span> : null}
-                          <span className="text-xs text-slate-500">{dateText(job.createdAt)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              ))}
-              {[["Not submitted", notSubmitted], ["Not linked to an enquiry", unlinked]].map(([title, rows]) => (rows as typeof jobs).length ? (
-                <div key={title as string}>
-                  <h3 className="text-sm font-medium text-slate-700">{title as string}</h3>
-                  <ul className="mt-1 divide-y divide-slate-100">
-                    {(rows as typeof jobs).map((job) => (
-                      <li key={job.id} className="flex flex-wrap items-center gap-2 py-1.5 text-sm">
-                        <Link href={`/orders/${job.id}`} className="inline-flex min-h-11 items-center font-mono font-medium text-teal-700 hover:underline sm:min-h-0">{job.display_id}</Link>
-                        <StatusBadge status={job.current_status} declined={job.stage === "declined"} notSubmitted={job.is_draft}/>
-                        <span className="tabular-nums text-slate-700">{formatSGD(job.price_quoted_cents)}</span>
-                        <span className="text-xs text-slate-500">{dateText(job.created_at)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null)}
-            </div>
-          )}
-        </section>
+        <CustomerJobHistory
+          groups={enquiryGroups}
+          showLeadRefs={leads.length > 1}
+          notSubmitted={notSubmitted}
+          unlinked={unlinked}
+          paymentSummaries={paymentSummaries}
+        />
       </div>
     </div>
   </main>;

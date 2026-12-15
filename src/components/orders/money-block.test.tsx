@@ -30,6 +30,8 @@ function money(overrides: Partial<LoadedOrderMoney> = {}): LoadedOrderMoney {
     outstandingCents: 136500,
     invoiceMismatch: false,
     inFlight: false,
+    invoicePresent: true,
+    invoiceUnresolved: false,
     payments: [],
     ...overrides,
   };
@@ -46,6 +48,7 @@ function payment(overrides: Partial<OrderPaymentRow>): OrderPaymentRow {
     state: "linked",
     claim_token: null,
     reference: null,
+    submission_key: null,
     zoho_payment_id: null,
     zoho_payment_number: null,
     note: null,
@@ -118,6 +121,153 @@ describe("MoneyBlock", () => {
     expect(html).toContain("Check Zoho");
     expect(html).not.toContain("Record balance");
     expect(html).not.toContain("Record settlement");
+  });
+
+  it("shows an unresolved invoice and blocks CRM-only balance entry", () => {
+    const html = renderToStaticMarkup(
+      <MoneyBlock
+        money={money({
+          invoicedCents: null,
+          invoiceNumber: "INV-2365",
+          invoicePresent: true,
+          invoiceUnresolved: true,
+          zohoInvoiceReady: false,
+        })}
+        status="installation_completed"
+        stage="order"
+        depositCents={100000}
+        isAdmin
+      />,
+    );
+
+    expect(html).toContain("Zoho invoice INV-2365 has an unfinished update");
+    expect(html).toContain("will not treat it as absent");
+    expect(html).not.toContain("Record balance");
+    expect(html).not.toContain("Check Zoho");
+
+    const withoutNumber = renderToStaticMarkup(
+      <MoneyBlock
+        money={money({
+          invoicedCents: null,
+          invoiceNumber: null,
+          invoicePresent: true,
+          invoiceUnresolved: true,
+          zohoInvoiceReady: false,
+        })}
+        status="installation_completed"
+        stage="order"
+        depositCents={100000}
+        isAdmin
+      />,
+    );
+    expect(withoutNumber).toContain("Invoice number unavailable");
+    expect(withoutNumber).not.toContain("No Zoho invoice");
+  });
+
+  it("still offers CRM-only balance entry when the invoice is genuinely absent", () => {
+    const html = renderToStaticMarkup(
+      <MoneyBlock
+        money={money({
+          invoicedCents: null,
+          invoiceNumber: null,
+          invoicePresent: false,
+          invoiceUnresolved: false,
+          zohoInvoiceReady: false,
+        })}
+        status="installation_completed"
+        stage="order"
+        depositCents={100000}
+        isAdmin
+      />,
+    );
+
+    expect(html).toContain("No Zoho invoice");
+    expect(html).toContain("Record balance");
+    expect(html).not.toContain("unfinished update");
+  });
+
+  it("shows an unfinished invoice with no number or ID as pending, never absent, and suppresses settlement too", () => {
+    const html = renderToStaticMarkup(
+      <MoneyBlock
+        money={money({
+          invoicedCents: null,
+          invoiceNumber: null,
+          invoicePresent: false,
+          invoiceUnresolved: true,
+          zohoInvoiceReady: false,
+          payments: [payment({})],
+        })}
+        status="installation_completed"
+        stage="order"
+        depositCents={100000}
+        isAdmin
+      />,
+    );
+
+    expect(html).toContain("Zoho invoice pending");
+    expect(html).not.toContain("No Zoho invoice");
+    expect(html).toContain("A Zoho invoice operation is unfinished");
+    expect(html).not.toContain("Record balance");
+    expect(html).not.toContain("Record settlement");
+    expect(html).toContain("Recorded in CRM — Zoho invoice pending");
+    expect(html).not.toContain("Recorded in CRM — no Zoho invoice");
+  });
+
+  it("offers settlement for a reconciled invoice with an outstanding balance", () => {
+    const html = renderToStaticMarkup(
+      <MoneyBlock
+        money={money()}
+        status="installation_completed"
+        stage="order"
+        depositCents={100000}
+        isAdmin
+      />,
+    );
+
+    expect(html).toContain("Record settlement");
+  });
+
+  it("keeps the no-invoice receipt label for a genuinely absent invoice", () => {
+    const html = renderToStaticMarkup(
+      <MoneyBlock
+        money={money({
+          invoicedCents: null,
+          invoiceNumber: null,
+          invoicePresent: false,
+          invoiceUnresolved: false,
+          zohoInvoiceReady: false,
+          payments: [payment({})],
+        })}
+        status="installation_completed"
+        stage="order"
+        depositCents={100000}
+        isAdmin
+      />,
+    );
+
+    expect(html).toContain("Recorded in CRM — no Zoho invoice");
+    expect(html).not.toContain("Zoho invoice pending");
+  });
+
+  it("treats a linked invoice without an available number as present when offering balance entry", () => {
+    const html = renderToStaticMarkup(
+      <MoneyBlock
+        money={money({
+          invoiceNumber: null,
+          invoicePresent: true,
+          invoiceUnresolved: false,
+          zohoInvoiceReady: true,
+        })}
+        status="installation_completed"
+        stage="order"
+        depositCents={100000}
+        isAdmin
+      />,
+    );
+
+    expect(html).toContain("Invoice number unavailable");
+    expect(html).toContain("Record balance");
+    expect(html).not.toContain("No Zoho invoice");
   });
 
   it("offers Undo void only on voided rows that were linked when voided", () => {

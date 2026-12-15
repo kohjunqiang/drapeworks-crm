@@ -10,6 +10,10 @@ export function completionOutstandingMessage(cents: number, role: string): strin
     : `${outstanding} outstanding — an admin must record the balance before completion.`;
 }
 
+export function completionInvoiceMismatchMessage(invoicedCents: number, quotedCents: number): string {
+  return `The Zoho invoice is ${formatSgd(invoicedCents)} but the order price is ${formatSgd(quotedCents)}. Reconcile them before completing this order.`;
+}
+
 /**
  * Maps the database completion guard to the same copy as the application-side
  * gate. Returns null for every unrelated error so raw database text is never
@@ -23,6 +27,18 @@ export function completionGuardErrorMessage(error: unknown, role: string): strin
 
   if (/(?:^|[,\s])payment_in_flight=true(?:$|[,\s])/.test(message)) {
     return COMPLETION_IN_FLIGHT_MESSAGE;
+  }
+
+  if (/invoice_total_mismatch/.test(message)) {
+    const invoiced = /invoiced_cents=(\d+)/.exec(message);
+    const quoted = /quoted_cents=(\d+)/.exec(message);
+    if (invoiced && quoted) {
+      return completionInvoiceMismatchMessage(
+        Number.parseInt(invoiced[1], 10),
+        Number.parseInt(quoted[1], 10),
+      );
+    }
+    return "The invoice total differs from the order price. Reconcile them before completing this order.";
   }
 
   const match = /(?:^|[,\s])outstanding_cents=(-?\d+)(?:$|[,\s])/.exec(message);

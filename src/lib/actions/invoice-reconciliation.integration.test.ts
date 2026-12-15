@@ -15,6 +15,7 @@ import { previewOrderInvoice,createInvoiceAndRecordDepositUi,saveOrderInvoiceIte
 import { advanceOrderStatus, advanceOrderStatusUi } from "./status";
 import { confirmManufactureMeasurements } from "./manufacture";
 import { confirmOrderInvoiceDeposit, loadInvoiceLedger } from "@/lib/invoices/service";
+import { LEDGER_DEPOSIT_AMOUNT_WRITE_ERROR } from "@/lib/payments/amount-write-guard";
 import type { ZohoInvoice,ZohoCustomerPayment } from "@/lib/zoho/books";
 const url=process.env.INVOICE_FLOW_TEST_DATABASE_URL,actor=randomUUID();
 let orderId:string,customerId:string,leadId:string,invoice:ZohoInvoice|null,payment:ZohoCustomerPayment|null;
@@ -79,6 +80,21 @@ describe.skipIf(!url)("invoice-only actual Postgres actions",()=>{
   const unchanged=await protectedState();let fresh=await preview();expect(fresh.syncComplete).toBe(true);await continueOrderInvoice({orderId,fingerprint:fresh.fingerprint});expect(await protectedState()).toEqual(unchanged);expect(await auditActions()).toEqual([...auditsBefore,"invoice_sync_verified","invoice_sync_verified"]);fresh=await preview();expect(fresh.syncComplete).toBe(true);expectNoPaymentUse();expect(mocks.put).not.toHaveBeenCalled();
  });
  it("adopts a linked invoice with missing CRM items, then continues without touching the remote invoice",async()=>{await mocks.create({orderId:`external-${orderId}`,customerId:`contact-${customerId}`,lines:[{name:"Imported curtains",description:"Adopted from Zoho",quantity:1,rate:4730}]});const remote=structuredClone(invoice!);let r=await preview();await linkExistingOrderInvoice({orderId,fingerprint:r.fingerprint,invoiceId:invoice!.invoice_id,confirm:true});r=await preview();expect(r.crm).toBeNull();await selectInvoiceSource({orderId,fingerprint:r.fingerprint,choice:"zoho",confirm:true});r=await preview();expect(r.equal).toBe(true);expect(r.syncComplete).toBe(false);const before=await protectedState();await continueOrderInvoice({orderId,fingerprint:r.fingerprint});expect(invoice).toEqual(remote);expect(await protectedState()).toEqual(before);expect((await preview()).syncComplete).toBe(true);expect(mocks.put).not.toHaveBeenCalled();expectNoPaymentUse();});
+ it("blocks invoice amount adoption while a deposit payment claim is in flight, then permits the same adoption after reconciliation",async()=>{
+  await mocks.create({orderId:`external-${orderId}`,customerId:`contact-${customerId}`,lines:[{name:"Imported curtains",description:"Adopted from Zoho",quantity:1,rate:4800}]});
+  invoice!.total=4800;invoice!.balance=4800;
+  let r=await preview();await linkExistingOrderInvoice({orderId,fingerprint:r.fingerprint,invoiceId:invoice!.invoice_id,confirm:true});
+  const claim=randomUUID();await sql`update public.order_invoice_ledger set payment_state='pending',claim_token=${claim}::uuid,claim_kind='payment' where order_id=${orderId}::uuid`.execute(db);
+  r=await preview();
+  await expect(selectInvoiceSource({orderId,fingerprint:r.fingerprint,choice:"zoho",confirm:true})).rejects.toThrow(LEDGER_DEPOSIT_AMOUNT_WRITE_ERROR);
+  expect((await db.selectFrom("orders").select("price_quoted_cents").where("id","=",orderId).executeTakeFirstOrThrow()).price_quoted_cents).toBe(473000);
+
+  await sql`update public.order_invoice_ledger set payment_state='idle',claim_token=null,claim_kind=null where order_id=${orderId}::uuid`.execute(db);
+  r=await preview();
+  await selectInvoiceSource({orderId,fingerprint:r.fingerprint,choice:"zoho",confirm:true});
+  expect((await db.selectFrom("orders").select("price_quoted_cents").where("id","=",orderId).executeTakeFirstOrThrow()).price_quoted_cents).toBe(480000);
+  expect((await loadInvoiceLedger(orderId))?.document?.totalCents).toBe(480000);
+ });
  it("keeps explicit sync completion only while the latest audit evidence matches current invoice details",async()=>{await create();let r=await preview();await continueOrderInvoice({orderId,fingerprint:r.fingerprint});r=await preview();expect(r.syncComplete).toBe(true);invoice!.line_items![0].description="Changed after completion";r=await preview();expect(r.equal).toBe(false);expect(r.syncComplete).toBe(false);invoice!.line_items![0].description="Living room\nSheer curtains";r=await preview();expect(r.syncComplete).toBe(true);await saveOrderInvoiceItems({orderId,fingerprint:r.fingerprint,totalCents:473000,lines});r=await preview();expect(r.equal).toBe(true);expect(r.syncComplete).toBe(false);await continueOrderInvoice({orderId,fingerprint:r.fingerprint});expect((await preview()).syncComplete).toBe(true);await sql`update public.orders set extra_install_sgd_cents=100 where id=${orderId}::uuid`.execute(db);r=await preview();expect(r.sourceCurrent).toBe(false);expect(r.syncComplete).toBe(false);expectNoPaymentUse();});
  it("keeps real differences actionable and uses the full mutation fingerprint before any remote PUT",async()=>{await create();invoice!.line_items![0].description="Approved alternate fabric";let r=await preview();expect(r.equal).toBe(false);await selectInvoiceSource({orderId,fingerprint:r.fingerprint,choice:"zoho",confirm:true});expect((await preview()).equal).toBe(true);invoice!.line_items![0].description="Changed in Zoho";addPayment();invoice!.status="paid";invoice!.payment_made=4730;invoice!.balance=0;r=await preview();await expect(selectInvoiceSource({orderId,fingerprint:r.fingerprint,choice:"crm",confirm:true})).rejects.toThrow("Refresh");await expect(selectInvoiceSource({orderId,fingerprint:r.mutationFingerprint,choice:"crm",confirm:true})).rejects.toThrow("Only a verified unpaid");expect(mocks.put).not.toHaveBeenCalled();expectNoPaymentUse();});
  it("fails closed on stale fingerprints, invoice mismatches, local order changes and unresolved invoice operations",async()=>{

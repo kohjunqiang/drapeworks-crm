@@ -16,6 +16,7 @@ import {
 import { advanceOrderStatusUi } from "@/lib/actions/status";
 import type { FulfilmentStatus } from "@/lib/db/schema";
 import { formatSgd } from "@/lib/money";
+import { completionInvoiceMismatchMessage } from "@/lib/payments/completion-guard";
 import {
   requiresLocalDelivery,
   SHIPMENT_CATEGORY_LABELS,
@@ -32,6 +33,9 @@ type CompletionMoney = {
   paidCents: number;
   outstandingCents: number;
   inFlight: boolean;
+  invoiceMismatch: boolean;
+  invoicedCents: number | null;
+  quotedCents: number;
   settled: boolean;
   isAdmin: boolean;
 };
@@ -95,7 +99,7 @@ export function AdvanceStatusButton({
   const completingInstallation = currentStatus === "fulfilment";
   const useLegacyCompletion = completingOrder && (legacy || !completionMoney);
   const paymentCompletion = completingOrder && !legacy && completionMoney ? completionMoney : null;
-  const completionBlocked = Boolean(paymentCompletion && (paymentCompletion.inFlight || paymentCompletion.outstandingCents > 0));
+  const completionBlocked = Boolean(paymentCompletion && (paymentCompletion.inFlight || paymentCompletion.invoiceMismatch || paymentCompletion.outstandingCents > 0));
   const [photoUploading, setPhotoUploading] = useState(false);
   const manifestMissing = [
     "sent_to_vendor",
@@ -150,6 +154,13 @@ export function AdvanceStatusButton({
       const block = document.getElementById("order-money");
       block?.scrollIntoView({ block: "start" });
       block?.focus();
+    }, 0);
+  }
+
+  function goToInvoice() {
+    setOpen(false);
+    window.setTimeout(() => {
+      document.getElementById("order-invoice-workspace")?.scrollIntoView({ block: "start" });
     }, 0);
   }
 
@@ -353,7 +364,23 @@ export function AdvanceStatusButton({
                     <dd className={`whitespace-nowrap font-semibold tabular-nums ${paymentCompletion.outstandingCents > 0 ? "text-red-700" : "text-slate-900"}`}>{formatSgd(paymentCompletion.outstandingCents)}</dd>
                   </div>
                 </dl>
-                {paymentCompletion.inFlight ? (
+                {paymentCompletion.invoiceMismatch ? (
+                  <div role="alert" className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                    <p>{completionInvoiceMismatchMessage(
+                      paymentCompletion.invoicedCents ?? paymentCompletion.totalCents,
+                      paymentCompletion.quotedCents,
+                    )}</p>
+                    {paymentCompletion.isAdmin && (
+                      <button
+                        type="button"
+                        onClick={goToInvoice}
+                        className="mt-2 inline-flex min-h-11 items-center rounded border border-amber-300 bg-white px-3 text-sm font-medium text-amber-800 hover:bg-amber-100"
+                      >
+                        Review invoice
+                      </button>
+                    )}
+                  </div>
+                ) : paymentCompletion.inFlight ? (
                   <div role="alert" className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                     <p>A payment is still being confirmed with Zoho. An admin must finish it before this order can be completed.</p>
                     {paymentCompletion.isAdmin && (

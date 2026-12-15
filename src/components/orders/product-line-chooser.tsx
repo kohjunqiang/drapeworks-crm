@@ -49,8 +49,7 @@ export function ProductLineChooser({
 }) {
   // Choosing a product line is a step on the way to the form, not a new start:
   // an appointment-sourced consultation keeps its booking across the click so
-  // the customer is still prefilled on the other side. (Only the curtain form
-  // consumes it today; the mesh line still creates its own customer row.)
+  // the customer is still prefilled on the other side of either product form.
   const from = [
     appointmentId ? `appointmentId=${encodeURIComponent(appointmentId)}` : "",
     leadId ? `leadId=${encodeURIComponent(leadId)}` : "",

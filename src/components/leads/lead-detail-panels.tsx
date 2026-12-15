@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 
-import { BookAppointmentDialog } from "@/components/leads/book-appointment-dialog";
+import { AppointmentBookingControl } from "@/components/leads/appointment-booking-control";
 import type { LeadCustomer } from "@/components/leads/customer-picker";
 import { LogUpdateForm } from "@/components/leads/phase16-forms";
 import { ReopenDialog } from "@/components/leads/reopen-dialog";
@@ -22,6 +22,7 @@ export function LeadDetailPanels({
   consultants,
   appointmentCard,
   hasScheduledAppointment,
+  hasEarlierScheduledAppointment,
   followedJob = null,
   enquiryJobs = [],
   estimatedValueCents = null,
@@ -52,6 +53,7 @@ export function LeadDetailPanels({
   consultants: { id: string; full_name: string | null }[];
   appointmentCard: ReactNode;
   hasScheduledAppointment: boolean;
+  hasEarlierScheduledAppointment: boolean;
 }) {
   const [logDirty, setLogDirty] = useState(false);
   const blocked = bookingBlockedReason(lead);
@@ -62,6 +64,6 @@ export function LeadDetailPanels({
     {reopenable ? <div className="mb-4 flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 sm:flex-row sm:items-center sm:justify-between"><p>{closedLeadStripText({ funnel_stage: lead.funnel_stage, closure_reason: lead.closure_reason ?? null })}</p><ReopenDialog leadId={lead.id} beforeOpen={() => !logDirty || window.confirm("Reopening will discard the unsaved update. Continue?")} onReopened={() => setLogDirty(false)}/></div> : null}
     <ThisEnquiry jobs={enquiryJobs} estimatedValueCents={estimatedValueCents} sentQuotesCents={sentQuotesCents}/>
     <section className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"><div className="mb-4"><h2 className="font-semibold">Log update</h2><p className="mt-1 text-sm text-slate-500">Record what happened and set the next clear action.</p></div><LogUpdateForm key={new Date(lead.updated_at).toISOString()} lead={lead} followedJob={followedJob} onDirty={() => setLogDirty(true)} onSuccess={() => setLogDirty(false)} onWon={() => setLogDirty(false)}/></section>
-    <section className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"><h2 className="mb-4 font-semibold">Appointment</h2>{appointmentCard}{hasScheduledAppointment ? null : blocked ? <p className={`text-sm text-slate-500${appointmentCard ? " mt-3" : ""}`}>{blocked}</p> : <div className={appointmentCard ? "mt-3" : ""}><BookAppointmentDialog leadId={lead.id} leadName={lead.name} leadMobile={lead.mobile} leadCustomer={leadCustomer} leadHasTelegram={Boolean(lead.telegram_chat_id)} expectedUpdatedAt={new Date(lead.updated_at).toISOString()} development={lead.development} consultants={consultants} onBooked={() => setLogDirty(false)} beforeOpen={() => !logDirty || window.confirm("Booking this appointment will discard the unsaved update. Continue?")}/></div>}</section>
+    <section className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6"><h2 className="mb-4 font-semibold">Appointment</h2>{appointmentCard}{hasScheduledAppointment ? null : <AppointmentBookingControl blockedReason={blocked} hasEarlierScheduledAppointment={hasEarlierScheduledAppointment} className={appointmentCard ? "mt-3" : undefined} leadId={lead.id} leadName={lead.name} leadMobile={lead.mobile} leadCustomer={leadCustomer} leadHasTelegram={Boolean(lead.telegram_chat_id)} expectedUpdatedAt={new Date(lead.updated_at).toISOString()} development={lead.development} consultants={consultants} onBooked={() => setLogDirty(false)} beforeOpen={() => !logDirty || window.confirm("Booking this appointment will discard the unsaved update. Continue?")}/>}</section>
   </>;
 }

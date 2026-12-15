@@ -7,7 +7,7 @@ type PaymentLabelRow = {
   note: string | null;
 };
 
-export function paymentSourceLabel(payment: PaymentLabelRow, hasInvoice: boolean): string {
+export function paymentSourceLabel(payment: PaymentLabelRow, hasInvoice: boolean, invoiceUnresolved = false): string {
   if (payment.state === "pending" || payment.state === "uncertain") {
     return "Not confirmed with Zoho yet";
   }
@@ -15,7 +15,8 @@ export function paymentSourceLabel(payment: PaymentLabelRow, hasInvoice: boolean
     return payment.zoho_payment_number ? `Zoho payment ${payment.zoho_payment_number}` : "Zoho payment";
   }
   if (payment.source === "crm_recorded") {
-    return hasInvoice ? "Recorded in CRM" : "Recorded in CRM — no Zoho invoice";
+    if (hasInvoice) return "Recorded in CRM";
+    return invoiceUnresolved ? "Recorded in CRM — Zoho invoice pending" : "Recorded in CRM — no Zoho invoice";
   }
   if (payment.source === "legacy_checkbox") {
     return "Ticked as received at completion (old checkbox)";

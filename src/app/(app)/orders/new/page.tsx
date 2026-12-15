@@ -8,6 +8,7 @@ import type {
 } from "@/components/orders/consultation-form/customer-section";
 import { MeshConsultationForm } from "@/components/orders/mesh-form";
 import { ProductLineChooser } from "@/components/orders/product-line-chooser";
+import { StaleBookingNotice } from "@/components/orders/stale-booking-notice";
 import { requireRole } from "@/lib/auth/require-role";
 import { loadActiveCombos } from "@/lib/db/combos";
 import { loadActiveCurtainTypeOptions } from "@/lib/db/curtain-types";
@@ -18,14 +19,11 @@ import {
 } from "@/lib/db/mesh-catalogue";
 import { loadActivePromotions } from "@/lib/db/promotions";
 import { loadCurtainPackages } from "@/lib/db/product-pricing-settings";
-import { sql } from "kysely";
 import { db } from "@/lib/db/kysely";
-import { liveLeadSql } from "@/lib/leads/live-lead";
 import { todayInSingapore, type SgDate } from "@/lib/leads/sg-date";
 import { loadEntryLeads, loadEntryLeadsByCustomer } from "@/lib/orders/entry";
 import type { EntryLead } from "@/lib/orders/entry-rules";
 import { loadCalcConfig, loadMeshCalcConfig } from "@/lib/pricing/order-quote";
-import { ATTEND_APPOINTMENT_STAGE } from "@/lib/leads/funnel-types";
 import {
   loadCurtainOrderTemplate,
   loadMeshOrderTemplate,
@@ -36,10 +34,10 @@ import {
 } from "@/lib/orders/consultation-selection";
 import {
   loadConsultationLeadRows,
-  loadCustomerPrefill,
   loadRepeatCustomerRows,
   overlayAppointmentOntoDefaults,
 } from "@/lib/orders/consultation-customers";
+import { loadAppointmentPrefill } from "@/lib/orders/appointment-prefill";
 import { cookies } from "next/headers";
 
 export const dynamic = "force-dynamic";
@@ -55,116 +53,6 @@ type SearchParams = {
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * The customer booked for this appointment, if the link carried one.
- *
- * This is the seam the whole phase exists to close: the customer was captured
- * once when the appointment was booked, and retyping it here is what produced
- * the duplicate rows in `customers`.
- *
- * A hand-typed, non-uuid id is treated as no appointment rather than passed to
- * Postgres, where it would be a 22P02 error — i.e. a 500 on a page that should
- * simply fall back to a blank consultation.
- */
-async function loadAppointmentPrefill(
-  appointmentId: string | undefined,
-  leadId: string | undefined,
-  customerId: string | undefined,
-  product: ConsultationProduct,
-): Promise<AppointmentPrefill | undefined> {
-  if (appointmentId && UUID_RE.test(appointmentId)) {
-    const booked = await db
-      .selectFrom("appointments")
-      .innerJoin("customers", "customers.id", "appointments.customer_id")
-      .select([
-        "appointments.id as appointment_id",
-        "appointments.lead_id",
-        "appointments.development as development",
-        "appointments.address as address",
-        "customers.id as customer_id",
-        "customers.name as customer_name",
-        "customers.salutation as customer_salutation",
-        "customers.mobile as customer_mobile",
-        "customers.email as customer_email",
-      ])
-      .innerJoin("leads", "leads.id", "appointments.lead_id")
-      .where("appointments.id", "=", appointmentId)
-      .where("appointments.status", "=", "scheduled")
-      .where(liveLeadSql())
-      .where("leads.funnel_stage", "=", ATTEND_APPOINTMENT_STAGE)
-      // Phase 18 §C: the stage gate is for the first job of an enquiry.
-      .where(sql<boolean>`not exists (select 1 from public.orders o where o.lead_id = leads.id and o.lead_cycle = leads.cycle)`)
-      .executeTakeFirst();
-
-    if (booked) {
-      return {
-        id: booked.appointment_id,
-        leadId: booked.lead_id,
-        customerId: booked.customer_id,
-        customer: {
-          name: booked.customer_name,
-          salutation: booked.customer_salutation ?? undefined,
-          mobile: booked.customer_mobile ?? "",
-          email: booked.customer_email ?? undefined,
-        },
-        development: booked.development,
-        address: booked.address,
-      };
-    }
-  }
-
-  if (leadId && UUID_RE.test(leadId)) {
-    const lead = await db.selectFrom("leads")
-      .innerJoin("appointments", (join) => join
-        .onRef("appointments.lead_id", "=", "leads.id")
-        .on("appointments.status", "=", "scheduled"))
-      // The appointment is the source of truth for the booked customer. Older
-      // records may have an appointment customer even when leads.customer_id was
-      // not backfilled, which previously left mobile blank on the order form.
-      .innerJoin("customers", "customers.id", "appointments.customer_id")
-      .select([
-        "leads.id",
-        "leads.development",
-        "customers.id as customer_id",
-        "customers.name as customer_name",
-        "customers.salutation as customer_salutation",
-        "customers.mobile as customer_mobile",
-        "customers.email as customer_email",
-        "appointments.id as appointment_id",
-        "appointments.address as appointment_address",
-        "appointments.development as appointment_development",
-      ])
-      .where("leads.id", "=", leadId)
-      .where(liveLeadSql())
-      .where("leads.funnel_stage", "=", ATTEND_APPOINTMENT_STAGE)
-      // Phase 18 §C: the stage gate is for the first job of an enquiry.
-      .where(sql<boolean>`not exists (select 1 from public.orders o where o.lead_id = leads.id and o.lead_cycle = leads.cycle)`)
-      .executeTakeFirst();
-
-    if (lead) {
-      return {
-        id: lead.appointment_id ?? undefined,
-        leadId: lead.id,
-        customerId: lead.customer_id,
-        customer: {
-          name: lead.customer_name,
-          salutation: lead.customer_salutation ?? undefined,
-          mobile: lead.customer_mobile ?? "",
-          email: lead.customer_email ?? undefined,
-        },
-        development: lead.appointment_development ?? lead.development,
-        address: lead.appointment_address,
-      };
-    }
-  }
-
-  if (!customerId || !UUID_RE.test(customerId)) return undefined;
-  // Cookie-remembered returning customer. Pre-deposit orders supply the
-  // address when one exists; a past customer falls back to their latest order
-  // so they can start a fresh consultation against the same customer record.
-  return loadCustomerPrefill(customerId, product);
-}
-
 export default async function NewConsultationPage({
   searchParams,
 }: {
@@ -178,12 +66,13 @@ export default async function NewConsultationPage({
   const sessionCustomerId = product === "mesh" || product === "curtain"
     ? cookieStore.get(consultationCustomerCookie(sessionProduct))?.value
     : undefined;
-  const appointment = await loadAppointmentPrefill(
+  const prefillResult = await loadAppointmentPrefill(
     appointmentId,
     leadId,
     appointmentId || leadId ? undefined : sessionCustomerId,
     sessionProduct,
   );
+  const appointment = prefillResult.prefill;
   // Phase 18 §C (UI 13/14): the loaded lead's or customer's enquiry state.
   const entryLead: EntryLead | null = appointment?.leadId
     ? (await loadEntryLeads(db, [appointment.leadId])).get(appointment.leadId) ?? null
@@ -263,6 +152,10 @@ export default async function NewConsultationPage({
             blurb: "Pick what you're quoting for this customer",
           };
 
+  const bookingRecoveryHref = leadId && UUID_RE.test(leadId)
+    ? `/leads/${leadId}`
+    : "/leads?view=work";
+
   return (
     <main className="max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-6">
@@ -283,37 +176,46 @@ export default async function NewConsultationPage({
         </div>
       </div>
 
-      {/* The appointment link lands here with no ?product, so the chooser has
-          to carry the booking through the choice — dropping it would lose the
-          prefill at the very click that leads to the form. */}
-      {chosen === null && (
-        <ProductLineChooser
-          meshEnabled={meshEnabled}
-          appointmentId={appointment?.id}
-          leadId={appointment?.leadId}
+      {prefillResult.staleBookingLink ? (
+        <StaleBookingNotice
+          recoveryHref={bookingRecoveryHref}
+          canOpenLead={Boolean(leadId && UUID_RE.test(leadId))}
         />
-      )}
-      {chosen === "curtain" && (
-        <CurtainConsultation
-          key={appointment?.id ?? appointment?.leadId ?? appointment?.customerId ?? "brand-new"}
-          appointment={appointment}
-          leadOptions={leadOptions}
-          customerOptions={customerOptions}
-          pastCustomerOptions={pastCustomerOptions}
-          entryLead={entryLead}
-          today={sgToday}
-        />
-      )}
-      {chosen === "mesh" && (
-        <MeshConsultation
-          key={appointment?.id ?? appointment?.leadId ?? appointment?.customerId ?? "brand-new"}
-          appointment={appointment}
-          leadOptions={leadOptions}
-          customerOptions={customerOptions}
-          pastCustomerOptions={pastCustomerOptions}
-          entryLead={entryLead}
-          today={sgToday}
-        />
+      ) : (
+        <>
+          {/* The appointment link lands here with no ?product, so the chooser has
+              to carry the booking through the choice — dropping it would lose the
+              prefill at the very click that leads to the form. */}
+          {chosen === null && (
+            <ProductLineChooser
+              meshEnabled={meshEnabled}
+              appointmentId={appointment?.id}
+              leadId={appointment?.leadId}
+            />
+          )}
+          {chosen === "curtain" && (
+            <CurtainConsultation
+              key={appointment?.id ?? appointment?.leadId ?? appointment?.customerId ?? "brand-new"}
+              appointment={appointment}
+              leadOptions={leadOptions}
+              customerOptions={customerOptions}
+              pastCustomerOptions={pastCustomerOptions}
+              entryLead={entryLead}
+              today={sgToday}
+            />
+          )}
+          {chosen === "mesh" && (
+            <MeshConsultation
+              key={appointment?.id ?? appointment?.leadId ?? appointment?.customerId ?? "brand-new"}
+              appointment={appointment}
+              leadOptions={leadOptions}
+              customerOptions={customerOptions}
+              pastCustomerOptions={pastCustomerOptions}
+              entryLead={entryLead}
+              today={sgToday}
+            />
+          )}
+        </>
       )}
     </main>
   );

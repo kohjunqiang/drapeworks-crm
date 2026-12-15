@@ -45,6 +45,7 @@ import { assertZohoConnectionWritable } from "@/lib/zoho/connection";
 import { parseZohoSalutation } from "@/lib/salutation";
 import { defaultCustomerMessage, isGeneratedCustomerMessage, quotationDateOnly, quotationTotalCents, toZohoEstimatePayload } from "@/lib/quotations/model";
 import { actionErrorMessage, toActionResult, UserFacingError } from "@/lib/user-facing-error";
+import { assertOrderAmountWritesOpen } from "@/lib/payments/amount-write-guard";
 
 const BUCKET = "customer-quotations";
 const SIGNED_URL_SECONDS = 300;
@@ -780,7 +781,7 @@ export async function recoverStaleQuotationClaim(quotationId: string) {
 // fields are no longer written here.
 async function applyQuotedPrice(trx: Transaction<DB>, input: { orderId: string; totalCents: number; lines: QuotationLineInput[] }) {
   const now = new Date();
-  await trx.selectFrom("orders").select("id").where("id", "=", input.orderId).forUpdate().executeTakeFirstOrThrow();
+  await assertOrderAmountWritesOpen(trx, input.orderId, { priceQuotedCents: input.totalCents });
   await trx.updateTable("orders").set({ price_quoted_cents: input.totalCents, updated_at: now }).where("id", "=", input.orderId).execute();
 }
 
@@ -830,6 +831,7 @@ export async function confirmQuotationSent(input: unknown) {
         quotation_id: row.id, version: 1, lines: JSON.stringify(linesOf(row)) as Json,
         quoted_total_cents: row.quoted_total_cents, pdf_storage_path: row.pdf_storage_path!, created_by: session.user.id,
       }).execute();
+      await assertOrderAmountWritesOpen(trx, row.order_id, { priceQuotedCents: row.quoted_total_cents });
       await trx.updateTable("orders").set({ price_quoted_cents: row.quoted_total_cents, updated_at: sentAt }).where("id", "=", row.order_id).execute();
     if (locked.current_status === "order_recorded") {
       await trx.insertInto("order_status_events").values({ order_id: row.order_id, status: "quotation_sent", note: `${resend ? "Revised quotation" : "Quotation"} ${row.zoho_estimate_number ?? ""} sent via ${parsed.channel}`.trim(), created_by: session.user.id }).execute();

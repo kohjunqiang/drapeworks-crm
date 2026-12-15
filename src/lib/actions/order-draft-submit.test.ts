@@ -92,6 +92,7 @@ const mocks = vi.hoisted(() => {
     transaction: vi.fn(),
     redirect: vi.fn(),
     finaliseDraftJobLead: vi.fn(),
+    assertOrderAmountWritesOpen: vi.fn(),
   };
 });
 
@@ -137,6 +138,9 @@ vi.mock("@/lib/actions/order-shared", () => ({
   deleteDroppedRooms: vi.fn(),
   PHOTO_BUCKET: "room-photos",
   WINDOW_PHOTO_BUCKET: "window-photos",
+}));
+vi.mock("@/lib/payments/amount-write-guard", () => ({
+  assertOrderAmountWritesOpen: mocks.assertOrderAmountWritesOpen,
 }));
 vi.mock("@/lib/zoho/salutation-sync", () => ({
   syncZohoSalutation: vi.fn(),

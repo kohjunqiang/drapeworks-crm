@@ -11,17 +11,36 @@ import {
 } from "./consultation-selection";
 
 /**
- * Attend Appointment leads with a scheduled booking and no order yet — the
- * "Appointment leads" optgroup in the consultation picker. A new scheduled
- * lead qualifies on its own row only: an old paid order on the same customer
- * can never disqualify it, because the gate is THIS lead having no job in its
- * current enquiry.
+ * The consultation save action's first-job rule, in SQL form: only the first
+ * non-draft job of an enquiry requires Attend Appointment. Once that enquiry
+ * has a non-draft job — including the live quote a follow-up visit belongs to
+ * — the appointment remains a valid consultation source in its own stage.
+ */
+export function consultationFirstJobGateSql() {
+  return sql<boolean>`(
+    leads.funnel_stage = ${ATTEND_APPOINTMENT_STAGE}
+    or exists (
+      select 1 from public.orders o
+      where o.lead_id = leads.id
+        and o.lead_cycle = leads.cycle
+        and o.is_draft = false
+    )
+  )`;
+}
+
+/**
+ * Leads with a current-cycle scheduled booking which may start a consultation
+ * — the "Appointment leads" optgroup in the consultation picker. A new
+ * scheduled lead qualifies on its own row only: an old paid order on the same
+ * customer can never disqualify it, because the gate is THIS lead having no
+ * job in its current enquiry.
  */
 export async function loadConsultationLeadRows() {
   return db
     .selectFrom("leads")
     .innerJoin("appointments", (join) => join
       .onRef("appointments.lead_id", "=", "leads.id")
+      .onRef("appointments.cycle", "=", "leads.cycle")
       .on("appointments.status", "=", "scheduled"))
     // A scheduled appointment's customer is its lead's customer (Phase 18A),
     // so the name, id and mobile all come from this one customer row.
@@ -34,10 +53,7 @@ export async function loadConsultationLeadRows() {
       "leads.development as lead_development",
     ])
     .where(liveLeadSql())
-    .where("leads.funnel_stage", "=", ATTEND_APPOINTMENT_STAGE)
-    // Phase 18 §C: the stage gate is for the first job of an enquiry, so the
-    // picker offers a lead with no job yet in its current enquiry.
-    .where(sql<boolean>`not exists (select 1 from public.orders o where o.lead_id = leads.id and o.lead_cycle = leads.cycle)`)
+    .where(consultationFirstJobGateSql())
     .orderBy("leads.updated_at", "desc")
     .execute();
 }

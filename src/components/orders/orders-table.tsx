@@ -1,4 +1,5 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 
 import type { FulfilmentStatus, LeadContactChannel } from "@/lib/db/schema";
 import { formatSGD, formatSgd } from "@/lib/money";
@@ -76,7 +77,7 @@ type Props = {
   sort?: "identifier" | "status";
   direction?: "asc" | "desc";
   sortHrefs?: { identifier: string; status: string };
-  emptyMessage?: string;
+  emptyMessage?: ReactNode;
 };
 
 export function formatValidUntil(o: Pick<OrderRow, "validUntil">): string {

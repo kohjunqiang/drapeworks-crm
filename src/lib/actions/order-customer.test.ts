@@ -46,6 +46,9 @@ function fakeTransaction(options: {
     const chain = {
       select: () => chain,
       where: () => chain,
+      whereRef: () => chain,
+      orderBy: () => chain,
+      innerJoin: () => chain,
       forUpdate: () => chain,
       returning: () => chain,
       set: (values?: Record<string, unknown>) => {
@@ -73,6 +76,7 @@ function fakeTransaction(options: {
           lead_id: "lead-1",
           scheduled_at: new Date("2026-09-02T02:00:00Z"),
           status: options.appointmentStatus,
+          cycle: 1,
         } : undefined);
       }
       if (table === "leads") {
@@ -155,11 +159,21 @@ describe("resolveOrderCustomer", () => {
   function fakeResolveTransaction({
     appointmentCustomerId = "customer-1",
     leadCustomerId = "customer-1",
+    appointmentCycle = 1,
+    leadCycle = 1,
+    leadStage = "Attend Appointment" as FunnelStage,
+    hasCycleJob = false,
   }: {
     appointmentCustomerId?: string;
     leadCustomerId?: string | null;
+    appointmentCycle?: number;
+    leadCycle?: number;
+    leadStage?: FunnelStage;
+    hasCycleJob?: boolean;
   } = {}) {
     const selectedTables: string[] = [];
+    const selectWheres: { table: string; args: unknown[] }[] = [];
+    const selectRefs: { table: string; args: unknown[] }[] = [];
     const updatedTables: string[] = [];
     const updateWrites: { table: string; values: Record<string, unknown> }[] =
       [];
@@ -170,22 +184,25 @@ describe("resolveOrderCustomer", () => {
         lead_id: "lead-1",
         customer_id: appointmentCustomerId,
         status: "scheduled",
+        cycle: appointmentCycle,
       },
       leads: {
         id: "lead-1",
         customer_id: leadCustomerId,
-        funnel_stage: "Attend Appointment",
+        funnel_stage: leadStage,
         is_archived: false,
-        cycle: 1,
+        cycle: leadCycle,
         updated_at: new Date("2026-12-01T00:00:00Z"),
       },
       customers: { id: "customer-1", name: "Appointment customer" },
-      orders: undefined,
+      orders: hasCycleJob ? { id: "order-1" } : undefined,
     };
 
     type ResolveChain = {
       select: () => ResolveChain;
-      where: () => ResolveChain;
+      where: (...args: unknown[]) => ResolveChain;
+      whereRef: (...args: unknown[]) => ResolveChain;
+      innerJoin: (...args: unknown[]) => ResolveChain;
       forUpdate: () => ResolveChain;
       orderBy: () => ResolveChain;
       limit: () => ResolveChain;
@@ -201,11 +218,19 @@ describe("resolveOrderCustomer", () => {
       executeTakeFirstOrThrow: () => Promise<Record<string, unknown>>;
     };
 
-    const builder = (result?: Record<string, unknown>) => {
+    const builder = (result?: Record<string, unknown>, table?: string) => {
       const chain = {} as ResolveChain;
       Object.assign(chain, {
         select: () => chain,
-        where: () => chain,
+        where: (...args: unknown[]) => {
+          if (table) selectWheres.push({ table, args });
+          return chain;
+        },
+        whereRef: (...args: unknown[]) => {
+          if (table) selectRefs.push({ table, args });
+          return chain;
+        },
+        innerJoin: () => chain,
         forUpdate: () => chain,
         orderBy: () => chain,
         limit: () => chain,
@@ -229,7 +254,7 @@ describe("resolveOrderCustomer", () => {
     const trx = {
       selectFrom(table: string) {
         selectedTables.push(table);
-        return builder(rows[table]);
+        return builder(rows[table], table);
       },
       updateTable(table: string) {
         updatedTables.push(table);
@@ -249,11 +274,11 @@ describe("resolveOrderCustomer", () => {
       },
     } as unknown as Transaction<DB>;
 
-    return { trx, selectedTables, updatedTables, updateWrites, updateWheres };
+    return { trx, selectedTables, selectWheres, selectRefs, updatedTables, updateWrites, updateWheres };
   }
 
-  it("recovers the scheduled appointment when the lead picker sends only leadId", async () => {
-    const { trx, selectedTables } = fakeResolveTransaction();
+  it("recovers the current-cycle scheduled appointment when the lead picker sends only leadId", async () => {
+    const { trx, selectedTables, selectWheres, selectRefs } = fakeResolveTransaction();
 
     const result = await resolveOrderCustomer(
       trx,
@@ -266,12 +291,38 @@ describe("resolveOrderCustomer", () => {
     // Locks stay appointments → leads → orders; the trailing customers read is
     // the unlocked mobile comparison (setCustomerContact locks the row itself).
     expect(selectedTables).toEqual(["appointments", "leads", "orders", "customers"]);
+    expect(selectWheres).toContainEqual({ table: "appointments", args: ["appointments.status", "=", "scheduled"] });
+    expect(selectRefs).toContainEqual({ table: "appointments", args: ["appointments.cycle", "=", "appointment_lead.cycle"] });
     expect(result).toEqual({
       customerId: "customer-1",
       appointmentId: "appointment-1",
       leadId: "lead-1",
       resyncAppointmentIds: [],
     });
+  });
+
+  it("accepts a follow-up appointment at Decision Pending when the enquiry already has a job", async () => {
+    const { trx } = fakeResolveTransaction({ leadStage: "Decision Pending", hasCycleJob: true });
+
+    await expect(resolveOrderCustomer(
+      trx,
+      "appointment-1",
+      undefined,
+      { name: "Kenny", mobile: "91234567" },
+      "user-1",
+    )).resolves.toMatchObject({ appointmentId: "appointment-1", leadId: "lead-1" });
+  });
+
+  it("keeps the Attend Appointment gate for a first job", async () => {
+    const { trx } = fakeResolveTransaction({ leadStage: "Decision Pending", hasCycleJob: false });
+
+    await expect(resolveOrderCustomer(
+      trx,
+      "appointment-1",
+      undefined,
+      { name: "Kenny", mobile: "91234567" },
+      "user-1",
+    )).rejects.toThrow("Only a lead at Attend Appointment");
   });
 
   it("reuses a selected customer without attaching the new order to an old lead", async () => {
@@ -398,5 +449,19 @@ describe("resolveOrderCustomer", () => {
       appointmentId: "appointment-1",
       leadId: "lead-1",
     });
+  });
+
+  it("rejects an appointment left in an earlier enquiry cycle", async () => {
+    const { trx, updatedTables } = fakeResolveTransaction({ appointmentCycle: 1, leadCycle: 2 });
+
+    await expect(resolveOrderCustomer(
+      trx,
+      "appointment-1",
+      undefined,
+      { name: "Kenny", mobile: "91234567" },
+      "user-1",
+    )).rejects.toThrow("belongs to an earlier enquiry");
+
+    expect(updatedTables).toEqual([]);
   });
 });

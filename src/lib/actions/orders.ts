@@ -53,6 +53,7 @@ import { isLocked } from "@/lib/status-flow";
 import { primaryOrderIdentifier } from "@/lib/orders/reference";
 import { assertOrderIdVisible, DECLINED_QUOTE_MESSAGE } from "@/lib/orders/visibility";
 import { amendOrderPaymentRefusal } from "@/lib/payments/amend-error";
+import { assertOrderAmountWritesOpen } from "@/lib/payments/amount-write-guard";
 import { liveLeadWriteError } from "@/lib/leads/job-band";
 import { adminClient } from "@/lib/supabase/admin";
 import {
@@ -640,6 +641,11 @@ export async function updateOrder(
       );
     }
 
+    await assertOrderAmountWritesOpen(trx, orderId, {
+      priceQuotedCents: parsed.order.price_quoted_cents,
+      depositCents: parsed.order.deposit_cents,
+    });
+
     // Payload ids are untrusted and RLS is not enforced, so verify ownership before any write.
     const ownedRooms = await trx
       .selectFrom("rooms")
@@ -995,14 +1001,35 @@ export async function requoteOrder(orderId: string): Promise<void> {
   if (!quote) throw new Error("Nothing priced to re-quote");
   if (quote.pricingIssues?.length) throw new Error(quote.pricingIssues.join("; "));
 
-  await db
-    .updateTable("orders")
-    .set({
-      price_quoted_cents: quote.discountedSaleSgdCents,
-      price_calc_at_quote_cents: quote.discountedSaleSgdCents,
-    })
-    .where("id", "=", orderId)
-    .execute();
+  await db.transaction().execute(async (trx) => {
+    const lockedOrder = await trx
+      .selectFrom("orders")
+      .select(["id", "consultant_id", "current_status", "declined_at"])
+      .where("id", "=", orderId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!lockedOrder) throw new Error("Order not found");
+    const lockedOwner = lockedOrder.consultant_id === session.user.id;
+    if (!lockedOwner && !isAdmin) throw new Error("Forbidden");
+    if (lockedOrder.declined_at) throw new Error(DECLINED_QUOTE_MESSAGE);
+    if (isLocked(lockedOrder.current_status)) {
+      throw new Error(
+        "This order is locked — it has been sent to the vendor. Ask an admin to amend the manufacturing measurements instead.",
+      );
+    }
+
+    await assertOrderAmountWritesOpen(trx, orderId, {
+      priceQuotedCents: quote.discountedSaleSgdCents,
+    });
+    await trx
+      .updateTable("orders")
+      .set({
+        price_quoted_cents: quote.discountedSaleSgdCents,
+        price_calc_at_quote_cents: quote.discountedSaleSgdCents,
+      })
+      .where("id", "=", orderId)
+      .execute();
+  });
 
   revalidatePath(`/orders/${orderId}`);
   revalidatePath("/orders");

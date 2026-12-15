@@ -27,8 +27,8 @@ const FIELD = "mt-1 h-9 border-slate-200";
  * Only the three time fields: the customer, address and notes are already
  * settled and re-asking for them invites a typo that silently rewrites the
  * record. `rescheduleAppointment` patches the existing calendar event rather
- * than creating a second one, and carries the lead's action date along with
- * the new date so the queue does not keep showing the old one.
+ * than creating a second one. It moves the lead's action date only for the
+ * current enquiry; an earlier visit must never rewrite the new enquiry's due date.
  */
 export function RescheduleDialog({
   appointmentId,

@@ -508,6 +508,9 @@ export default async function OrderDetailPage({
                     paidCents: orderMoney.paidCents,
                     outstandingCents: orderMoney.outstandingCents,
                     inFlight: orderMoney.inFlight,
+                    invoiceMismatch: orderMoney.invoiceMismatch,
+                    invoicedCents: orderMoney.invoicedCents,
+                    quotedCents: orderMoney.quotedCents,
                     settled: orderMoney.payments.some(
                       (payment) => payment.source === "admin_settlement" && payment.voided_at === null && payment.state === "linked",
                     ),

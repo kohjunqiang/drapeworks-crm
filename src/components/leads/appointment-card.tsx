@@ -60,12 +60,15 @@ export function AppointmentCard({
   estimate = null,
   calendarConfigured,
   onChanged,
+  allowStartConsultation = true,
 }: {
   appointment: AppointmentSummary;
   estimate?: AppointmentEstimateCardSummary | null;
   /** Whether the GOOGLE_* vars are set on the server *right now*. */
   calendarConfigured: boolean;
   onChanged?: () => void | Promise<void>;
+  /** Earlier-enquiry visits stay resolvable, but a new consultation belongs to the current enquiry. */
+  allowStartConsultation?: boolean;
 }) {
   const router = useRouter();
   const [pending, start] = useTransition();
@@ -128,7 +131,7 @@ export function AppointmentCard({
             ) : null}
           </div>
 
-          {appointment.status === "scheduled" ? (
+          {appointment.status === "scheduled" && (appointment.draft_order_id || allowStartConsultation) ? (
             <Link
               href={
                 appointment.draft_order_id

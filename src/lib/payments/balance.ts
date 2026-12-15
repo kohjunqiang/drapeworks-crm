@@ -45,9 +45,17 @@ export const RECHECK_NONE_ERROR =
 export const ORDER_PAYMENT_STAGE_ERROR = "This order is not ready for a balance payment.";
 export const PAYMENT_NOT_FOUND_ERROR = "Payment not found.";
 export const CLAIM_CHANGED_BEFORE_SEND_ERROR = "This payment changed before anything was sent to Zoho. Refresh.";
+export const SUBMISSION_PAYLOAD_MISMATCH_ERROR =
+  "These details differ from the receipt already submitted. Refresh and review the existing payment before recording another one.";
+export const SUBMISSION_VOIDED_ERROR =
+  "This receipt submission was voided. Start a new receipt only if recording it again is intentional.";
+export const SUBMISSION_PENDING_ERROR =
+  "This receipt is already being recorded. Refresh — no second payment will be created.";
+export const SUBMISSION_CONFLICT_ERROR =
+  "This receipt was already submitted. Refresh before recording it again.";
 const RECHECK_TOO_SOON_ERROR = "This payment was just recorded. Wait two minutes before checking again.";
 const RECHECK_UNAVAILABLE_ERROR = "Zoho Books is unavailable. Try Check again later.";
-const ZOHO_LEDGER_NOT_READY_ERROR = "An earlier Zoho invoice operation must be reconciled before recording a balance.";
+export const ZOHO_LEDGER_NOT_READY_ERROR = "An earlier Zoho invoice operation must be reconciled before recording a balance.";
 const ZOHO_CUSTOMER_MISSING_ERROR = "The linked Zoho customer is missing. Reconcile the invoice before recording a balance.";
 
 export type RecordBalancePaymentInput = {
@@ -55,11 +63,19 @@ export type RecordBalancePaymentInput = {
   amountCents: number;
   receivedOn: string;
   note?: string;
+  submissionKey: string;
 };
 
 export type RecordBalancePaymentResult =
   | { ok: true; orderId: string; paymentId: string; reference: string | null; source: "zoho" | "crm_recorded" }
-  | { ok: false; error: string; orderId?: string; paymentId?: string; state?: "released" | "uncertain" };
+  | {
+      ok: false;
+      error: string;
+      orderId?: string;
+      paymentId?: string;
+      state?: "released" | "uncertain" | "pending";
+      submissionConflict?: boolean;
+    };
 
 export type RecheckPaymentResult =
   | { ok: true; orderId: string; paymentId: string; zohoPaymentId: string }
@@ -81,6 +97,8 @@ export type LedgerLockRow = {
   invoice_state: string;
   customer_id: string | null;
   legacy_unresolved: boolean;
+  claim_token: string | null;
+  claim_kind: string | null;
 };
 
 export type PaymentRow = {
@@ -92,13 +110,36 @@ export type PaymentRow = {
   claim_token: string | null;
   reference: string | null;
   received_on: string;
+  note: string | null;
+  submission_key: string | null;
   created_at: Date | string;
   updated_at: Date | string;
   voided_at: Date | string | null;
 };
 
+type SubmissionRow = {
+  id: string;
+  order_id: string;
+  kind: string;
+  amount_cents: number;
+  received_on: string;
+  source: string;
+  state: string;
+  reference: string | null;
+  note: string | null;
+  submission_key: string | null;
+  voided_at: Date | string | null;
+};
+
 type Preparation =
-  | { kind: "refusal"; error: string }
+  | {
+      kind: "refusal";
+      error: string;
+      paymentId?: string;
+      state?: "released" | "uncertain" | "pending";
+      submissionConflict?: boolean;
+    }
+  | { kind: "replay"; paymentId: string; reference: string | null; source: "zoho" | "crm_recorded" }
   | { kind: "crm"; paymentId: string }
   | {
       kind: "zoho";
@@ -109,6 +150,10 @@ type Preparation =
       customerId: string;
       knownZohoPaymentIds: string[];
     };
+
+type SubmissionDecision =
+  | Extract<Preparation, { kind: "refusal" | "replay" }>
+  | { kind: "released"; row: SubmissionRow };
 
 type RecheckPreparation =
   | { kind: "refusal"; error: string; orderId?: string }
@@ -155,6 +200,25 @@ export function isInFlightUniqueViolation(error: unknown): boolean {
   );
 }
 
+function isSubmissionKeyUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const candidate = error as { code?: string; constraint?: string; message?: string };
+  return candidate.code === "23505" && (
+    candidate.constraint === "order_payments_submission_key_unique"
+    || candidate.message?.includes("order_payments_submission_key_unique") === true
+  );
+}
+
+export function ledgerInvoiceOperationUnresolved(
+  ledger: Pick<LedgerLockRow, "invoice_id" | "invoice_state" | "legacy_unresolved" | "claim_token" | "claim_kind"> | null | undefined,
+): boolean {
+  if (!ledger) return false;
+  if (ledger.legacy_unresolved) return true;
+  if (ledger.invoice_id && ledger.invoice_state !== "linked") return true;
+  if (!ledger.invoice_id && ledger.invoice_state !== "idle") return true;
+  return Boolean(ledger.claim_token && ledger.claim_kind !== "payment");
+}
+
 function readablePreCreateError(error: unknown): string {
   if (error instanceof UserFacingError) return error.message;
   if (error instanceof Error && error.message.startsWith("Zoho Books is not connected.")) return error.message;
@@ -173,12 +237,66 @@ export async function lockOrder(trx: Transaction<DB>, orderId: string): Promise<
 
 export async function loadLedgerRow(trx: Transaction<DB>, orderId: string): Promise<LedgerLockRow | undefined> {
   const result = await sql<LedgerLockRow>`
-    select order_id, invoice_id, invoice_number, invoice_state, customer_id, legacy_unresolved
+    select order_id, invoice_id, invoice_number, invoice_state, customer_id, legacy_unresolved, claim_token, claim_kind
     from public.order_invoice_ledger
     where order_id = ${orderId}::uuid
     for update
   `.execute(trx);
   return result.rows[0];
+}
+
+async function lockSubmissionRow(trx: Transaction<DB>, submissionKey: string): Promise<SubmissionRow | undefined> {
+  const result = await sql<SubmissionRow>`
+    select id, order_id, kind, amount_cents, received_on::text as received_on,
+           source, state, reference, note, submission_key, voided_at
+    from public.order_payments
+    where submission_key = ${submissionKey}::uuid
+    for update
+  `.execute(trx);
+  return result.rows[0];
+}
+
+function submissionPayloadMatches(row: SubmissionRow, input: RecordBalancePaymentInput): boolean {
+  return row.order_id === input.orderId
+    && row.kind === "balance"
+    && row.amount_cents === input.amountCents
+    && row.received_on === input.receivedOn
+    && (row.note ?? null) === (input.note ?? null);
+}
+
+function submissionDecision(row: SubmissionRow, input: RecordBalancePaymentInput): SubmissionDecision {
+  if (!submissionPayloadMatches(row, input)) {
+    return {
+      kind: "refusal",
+      error: SUBMISSION_PAYLOAD_MISMATCH_ERROR,
+      paymentId: row.id,
+      submissionConflict: true,
+    };
+  }
+  if (row.voided_at !== null) {
+    return {
+      kind: "refusal",
+      error: SUBMISSION_VOIDED_ERROR,
+      paymentId: row.id,
+      submissionConflict: true,
+    };
+  }
+  if (row.state === "linked" && (row.source === "zoho" || row.source === "crm_recorded")) {
+    return { kind: "replay", paymentId: row.id, reference: row.reference, source: row.source };
+  }
+  if (row.state === "pending") {
+    return { kind: "refusal", error: SUBMISSION_PENDING_ERROR, paymentId: row.id, state: "pending" };
+  }
+  if (row.state === "uncertain") {
+    return { kind: "refusal", error: UNCERTAIN_PAYMENT_ERROR, paymentId: row.id, state: "uncertain" };
+  }
+  if (row.state === "released") return { kind: "released", row };
+  return {
+    kind: "refusal",
+    error: SUBMISSION_CONFLICT_ERROR,
+    paymentId: row.id,
+    submissionConflict: true,
+  };
 }
 
 export async function insertPaymentStatusNote(
@@ -199,10 +317,10 @@ async function insertCrmBalance(
 ): Promise<string> {
   const inserted = await sql<{ id: string }>`
     insert into public.order_payments(
-      order_id, kind, amount_cents, received_on, source, state, reference, note, recorded_by
+      order_id, kind, amount_cents, received_on, source, state, reference, note, recorded_by, submission_key
     ) values (
       ${input.orderId}::uuid, 'balance', ${input.amountCents}, ${input.receivedOn}::date,
-      'crm_recorded', 'linked', null, ${input.note ?? null}, ${actorId}::uuid
+      'crm_recorded', 'linked', null, ${input.note ?? null}, ${actorId}::uuid, ${input.submissionKey}::uuid
     )
     returning id
   `.execute(trx);
@@ -234,16 +352,41 @@ async function insertZohoBalanceClaim(
   const claimToken = randomUUID();
   const inserted = await sql<{ id: string }>`
     insert into public.order_payments(
-      order_id, kind, amount_cents, received_on, source, state, claim_token, reference, note, recorded_by
+      order_id, kind, amount_cents, received_on, source, state, claim_token, reference, note, recorded_by, submission_key
     ) values (
       ${input.orderId}::uuid, 'balance', ${input.amountCents}, ${input.receivedOn}::date,
-      'zoho', 'pending', ${claimToken}::uuid, ${reference}, ${input.note ?? null}, ${actorId}::uuid
+      'zoho', 'pending', ${claimToken}::uuid, ${reference}, ${input.note ?? null}, ${actorId}::uuid, ${input.submissionKey}::uuid
     )
     returning id
   `.execute(trx);
   const paymentId = inserted.rows[0]?.id;
   if (!paymentId) throw new Error("The Zoho balance payment claim was not inserted");
   return { paymentId, claimToken, reference };
+}
+
+async function reclaimReleasedSubmission(
+  trx: Transaction<DB>,
+  input: RecordBalancePaymentInput,
+  row: SubmissionRow,
+): Promise<{ paymentId: string; claimToken: string; reference: string }> {
+  if (!row.reference) throw new UserFacingError(SUBMISSION_CONFLICT_ERROR);
+  const claimToken = randomUUID();
+  const updated = await sql<{ id: string }>`
+    update public.order_payments
+    set state = 'pending', claim_token = ${claimToken}::uuid, updated_at = now()
+    where id = ${row.id}::uuid
+      and submission_key = ${input.submissionKey}::uuid
+      and order_id = ${input.orderId}::uuid
+      and kind = 'balance'
+      and amount_cents = ${input.amountCents}
+      and received_on = ${input.receivedOn}::date
+      and note is not distinct from ${input.note ?? null}
+      and state = 'released'
+      and voided_at is null
+    returning id
+  `.execute(trx);
+  if (!updated.rows[0]) throw new UserFacingError(CLAIM_CHANGED_BEFORE_SEND_ERROR);
+  return { paymentId: row.id, claimToken, reference: row.reference };
 }
 
 async function releaseClaim(paymentId: string, claimToken: string): Promise<void> {
@@ -268,12 +411,22 @@ async function markClaimUncertain(paymentId: string, claimToken: string): Promis
   `.execute(db);
 }
 
-async function revalidateClaimForCreate(paymentId: string, claimToken: string): Promise<boolean> {
+async function revalidateClaimForCreate(
+  input: RecordBalancePaymentInput,
+  paymentId: string,
+  claimToken: string,
+): Promise<boolean> {
   const updated = await sql<{ id: string }>`
     update public.order_payments
     set updated_at = now()
     where id = ${paymentId}::uuid
       and claim_token = ${claimToken}::uuid
+      and submission_key = ${input.submissionKey}::uuid
+      and order_id = ${input.orderId}::uuid
+      and kind = 'balance'
+      and amount_cents = ${input.amountCents}
+      and received_on = ${input.receivedOn}::date
+      and note is not distinct from ${input.note ?? null}
       and state = 'pending'
       and voided_at is null
     returning id
@@ -352,6 +505,11 @@ async function prepareBalancePayment(
   return db.transaction().execute(async (trx): Promise<Preparation> => {
     const order = await lockOrder(trx, input.orderId);
     if (!order) return { kind: "refusal", error: "Order not found." };
+
+    const existingRow = await lockSubmissionRow(trx, input.submissionKey);
+    const existing = existingRow ? submissionDecision(existingRow, input) : null;
+    if (existing && existing.kind !== "released") return existing;
+
     if (await loadIsLegacyOrder(trx, input.orderId)) return { kind: "refusal", error: LEGACY_ORDER_PAYMENT_ERROR };
     if (!orderPaymentStageReady(order)) {
       return { kind: "refusal", error: ORDER_PAYMENT_STAGE_ERROR };
@@ -372,8 +530,12 @@ async function prepareBalancePayment(
     }
 
     const ledger = await loadLedgerRow(trx, input.orderId);
+    if (ledgerInvoiceOperationUnresolved(ledger)) {
+      return { kind: "refusal", error: ZOHO_LEDGER_NOT_READY_ERROR };
+    }
     const linkedLedgerInvoice = Boolean(ledger?.invoice_id && ledger.invoice_state === "linked");
     if (!linkedLedgerInvoice) {
+      if (existing) return { kind: "refusal", error: ZOHO_LEDGER_NOT_READY_ERROR, paymentId: existing.row.id };
       const paymentId = await insertCrmBalance(trx, input, actorId, order.current_status);
       return { kind: "crm", paymentId };
     }
@@ -381,7 +543,9 @@ async function prepareBalancePayment(
     if (!ledger?.customer_id || !ledger.invoice_id) return { kind: "refusal", error: ZOHO_CUSTOMER_MISSING_ERROR };
 
     await assertZohoConnectionWritable(trx);
-    const claim = await insertZohoBalanceClaim(trx, input, actorId, order.display_id);
+    const claim = existing
+      ? await reclaimReleasedSubmission(trx, input, existing.row)
+      : await insertZohoBalanceClaim(trx, input, actorId, order.display_id);
     return {
       kind: "zoho",
       ...claim,
@@ -420,7 +584,7 @@ async function writeZohoBalancePayment(
     }
 
     const paymentConfig = getZohoDepositPaymentConfig();
-    if (!await revalidateClaimForCreate(claim.paymentId, claim.claimToken)) {
+    if (!await revalidateClaimForCreate(input, claim.paymentId, claim.claimToken)) {
       return {
         ok: false,
         error: CLAIM_CHANGED_BEFORE_SEND_ERROR,
@@ -520,6 +684,9 @@ export async function recordBalancePaymentCore(
     if (isInFlightUniqueViolation(error)) {
       return { ok: false, error: PAYMENT_IN_FLIGHT_ERROR, orderId: input.orderId };
     }
+    if (isSubmissionKeyUniqueViolation(error)) {
+      return { ok: false, error: SUBMISSION_CONFLICT_ERROR, orderId: input.orderId, submissionConflict: true };
+    }
     if (error instanceof UserFacingError) return { ok: false, error: error.message, orderId: input.orderId };
     if (error instanceof Error && error.message.startsWith("Zoho Books is not connected.")) {
       return { ok: false, error: error.message, orderId: input.orderId };
@@ -527,7 +694,25 @@ export async function recordBalancePaymentCore(
     throw error;
   }
 
-  if (preparation.kind === "refusal") return { ok: false, error: preparation.error, orderId: input.orderId };
+  if (preparation.kind === "refusal") {
+    return {
+      ok: false,
+      error: preparation.error,
+      orderId: input.orderId,
+      paymentId: preparation.paymentId,
+      state: preparation.state,
+      submissionConflict: preparation.submissionConflict,
+    };
+  }
+  if (preparation.kind === "replay") {
+    return {
+      ok: true,
+      orderId: input.orderId,
+      paymentId: preparation.paymentId,
+      reference: preparation.reference,
+      source: preparation.source,
+    };
+  }
   if (preparation.kind === "crm") {
     return {
       ok: true,
@@ -542,7 +727,8 @@ export async function recordBalancePaymentCore(
 
 export async function lockPaymentRow(trx: Transaction<DB>, paymentId: string): Promise<PaymentRow | undefined> {
   const result = await sql<PaymentRow>`
-    select id, order_id, kind, amount_cents, state, claim_token, reference, received_on::text as received_on, created_at, updated_at, voided_at
+    select id, order_id, kind, amount_cents, state, claim_token, reference, received_on::text as received_on,
+           note, submission_key, created_at, updated_at, voided_at
     from public.order_payments
     where id = ${paymentId}::uuid
     for update
@@ -558,7 +744,7 @@ export async function lockOrderForPayment(
     select
       o.id as locked_order_id,
       p.id, p.order_id, p.kind, p.amount_cents, p.state, p.claim_token, p.reference,
-      p.received_on::text as received_on, p.created_at, p.updated_at, p.voided_at
+      p.received_on::text as received_on, p.note, p.submission_key, p.created_at, p.updated_at, p.voided_at
     from public.order_payments p
     join public.orders o on o.id = p.order_id
     where p.id = ${paymentId}::uuid

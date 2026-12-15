@@ -8,7 +8,7 @@ import { db } from "@/lib/db/kysely";
 import { liveLeadSql } from "@/lib/leads/live-lead";
 import type { DB } from "@/lib/db/schema";
 import { deriveRecommendations, deriveBuyingReadiness, deriveDaysToMoveIn, deriveActionRequired, deriveDueStatus } from "@/lib/leads/funnel-engine";
-import { leadFollowUpLabel } from "@/lib/leads/follow-up";
+import { leadFollowUpLabel, loadLastCompletedAppointments } from "@/lib/leads/follow-up";
 import { addDays, todayInSingapore, toSgDate, type SgDate } from "@/lib/leads/sg-date";
 import { syncAppointment, unsyncAppointment } from "@/lib/calendar/sync";
 import { executeConfirmedCustomerLink } from "@/lib/customers/confirm-link";
@@ -31,6 +31,7 @@ import { ASK_ADMIN_FOR_DEPOSIT, bandRefusalFor, DELETE_LEAD_HAS_JOBS, DELETE_LEA
 import { UserFacingError } from "@/lib/user-facing-error";
 import { loadPastCustomers } from "@/lib/customers/past-customer";
 import { mobileKey } from "@/lib/customers/identity-key";
+import { estimateForAppointment, loadLeadAppointmentCards } from "@/lib/leads/appointment-cards";
 
 const nextLeadRef = () => `MN-${Date.now()}-${randomBytes(3).toString("hex")}`;
 type IdentityCollisionResult = CustomerCollisionInfo;
@@ -167,36 +168,15 @@ export async function getLeadModalData(id: string) {
     .where("leads.id", "=", id)
     .executeTakeFirstOrThrow();
   const lead = { ...leadFields, name: customer_name, mobile: customer_mobile, telegram_chat_id: customer_telegram_chat_id };
-  const [interactions, profiles, appointment, lastCompletedAppointment, customer, pastCustomers] = await Promise.all([
+  const [interactions, profiles, appointmentCards, lastCompletedAppointments, customer, pastCustomers] = await Promise.all([
     db.selectFrom("lead_interactions").leftJoin("profiles", "profiles.id", "lead_interactions.created_by")
       .select(["lead_interactions.id", "occurred_at", "interaction_type", "direction", "channel", "note", "profiles.full_name"])
       .where("lead_id", "=", id).orderBy("occurred_at", "desc").orderBy("lead_interactions.id", "desc").execute(),
     db.selectFrom("profiles").select(["id", "full_name", "is_active", "role"]).execute(),
-    db.selectFrom("appointments")
-      .leftJoin("orders", join => join
-        .onRef("orders.lead_id", "=", "appointments.lead_id")
-        .on("orders.is_draft", "=", true))
-      .leftJoin("appointment_estimates as estimate", join => join
-        .onRef("estimate.appointment_id", "=", "appointments.id")
-        .on("estimate.archived_at", "is", null))
-      .leftJoin("profiles as estimate_updater", "estimate_updater.id", "estimate.updated_by")
-      .selectAll("appointments")
-      .select([
-        "orders.id as draft_order_id",
-        "estimate.final_price_cents as estimate_final_price_cents",
-        "estimate.updated_at as estimate_updated_at",
-        "estimate_updater.full_name as estimate_updated_by_name",
-      ])
-      .where("appointments.lead_id", "=", id)
-      .orderBy("appointments.created_at", "desc")
-      .executeTakeFirst(),
+    loadLeadAppointmentCards(db, id, lead.cycle),
     // Separate lookup: the label counts days from the latest ATTENDED
-    // consultation, whatever the newest appointment's status is.
-    db.selectFrom("appointments")
-      .select(sql<Date | null>`max(scheduled_at)`.as("last_at"))
-      .where("lead_id", "=", id)
-      .where("status", "=", "completed")
-      .executeTakeFirst(),
+    // consultation in this enquiry, whatever the newest appointment's status is.
+    loadLastCompletedAppointments(db, [id]),
     // The lead's customer (booking picker preselect, customer page link) and
     // the Past customer badge, shown as on the lead page.
     lead.customer_id
@@ -211,30 +191,32 @@ export async function getLeadModalData(id: string) {
   const currentQuotes = await leadCurrentQuotes(db, id);
   const date = (value: Date | string | null) => value ? toSgDate(new Date(value)) : null;
   const actionRequired = deriveActionRequired({ ...lead, next_action_date: lead.next_action_date_text }, todayInSingapore());
-  const appointmentWithEstimate = appointment ? (() => {
+  const withEstimate = (row: NonNullable<typeof appointmentCards.current>) => {
     const {
       estimate_final_price_cents,
       estimate_updated_at,
       estimate_updated_by_name,
       ...appointmentRow
-    } = appointment;
+    } = row;
     return {
       ...appointmentRow,
-      estimate: estimate_final_price_cents != null ? {
-        finalPriceCents: estimate_final_price_cents,
-        updatedAt: estimate_updated_at!,
-        updatedByName: estimate_updated_by_name ?? "Unknown",
-      } : null,
+      estimate: estimateForAppointment({
+        estimate_final_price_cents,
+        estimate_updated_at,
+        estimate_updated_by_name,
+      }),
     };
-  })() : null;
+  };
+  const appointmentWithEstimate = appointmentCards.current ? withEstimate(appointmentCards.current) : null;
+  const earlierAppointments = appointmentCards.earlierScheduled.map(withEstimate);
   return { lead: { ...withLeadValue(lead, leadValueCents(currentQuotes, lead.estimated_value_cents), currentQuotes.some(quote => quote.status === "sent")),
     created_date_text: date(lead.created_at), initiated_date_text: date(lead.first_initiated_at),
     last_contact_date_text: date(lead.last_contact_at), last_response_date_text: date(lead.last_customer_response_at),
     buying_readiness: deriveBuyingReadiness(lead.funnel_stage),
     days_to_move_in: deriveDaysToMoveIn(lead.move_in_date_text, todayInSingapore()),
     action_required: actionRequired, due_status: deriveDueStatus(actionRequired, lead.next_action_date_text, todayInSingapore()),
-    follow_up_label: leadFollowUpLabel({ funnelStage: lead.funnel_stage, isArchived: lead.is_archived, lastCompletedAt: lastCompletedAppointment?.last_at ?? null, today: todayInSingapore() }),
-  }, interactions, appointment: appointmentWithEstimate, calendarConfigured: isCalendarConfigured(),
+    follow_up_label: leadFollowUpLabel({ funnelStage: lead.funnel_stage, isArchived: lead.is_archived, lastCompletedAt: lastCompletedAppointments.get(id) ?? null, today: todayInSingapore() }),
+  }, interactions, appointment: appointmentWithEstimate, earlierAppointments, calendarConfigured: isCalendarConfigured(),
     customer: customer ?? null, pastCustomer: pastCustomers.has(id), ownerName: profiles.find(person => person.id === (lead.assigned_consultant_id ?? lead.owner_id))?.full_name ?? "Unassigned",
     consultants: profiles.filter(person => person.is_active && (person.role === "admin" || person.role === "consultant")),
     followedJob, currentQuotes,

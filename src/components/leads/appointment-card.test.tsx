@@ -78,3 +78,35 @@ describe("AppointmentCard estimate line", () => {
     expect(html).not.toContain(`Estimate ${formatSGD(220000)}`);
   });
 });
+
+describe("AppointmentCard consultation entry", () => {
+  it("offers Start consultation for a current-cycle scheduled visit", () => {
+    const html = clean(renderToStaticMarkup(
+      <AppointmentCard appointment={appointment()} calendarConfigured={false} />,
+    ));
+
+    expect(html).toContain("Start consultation");
+    expect(html).toContain(`href="/orders/new?appointmentId=${APPOINTMENT}"`);
+  });
+
+  it("hides Start consultation on an earlier-enquiry visit while keeping it resolvable", () => {
+    const html = clean(renderToStaticMarkup(
+      <AppointmentCard appointment={appointment()} calendarConfigured={false} allowStartConsultation={false} />,
+    ));
+
+    expect(html).not.toContain("Start consultation");
+    expect(html).not.toContain(`href="/orders/new?appointmentId=${APPOINTMENT}"`);
+    expect(html).toContain("Reschedule");
+    expect(html).toContain("No-show");
+  });
+
+  it("keeps Continue consultation available for an earlier visit's existing draft", () => {
+    const html = clean(renderToStaticMarkup(
+      <AppointmentCard appointment={{ ...appointment(), draft_order_id: "order-1" }} calendarConfigured={false} allowStartConsultation={false} />,
+    ));
+
+    expect(html).not.toContain("Start consultation");
+    expect(html).toContain("Continue consultation");
+    expect(html).toContain('href="/orders/order-1/edit"');
+  });
+});

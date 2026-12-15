@@ -26,6 +26,8 @@ export type OrderMoneySummary = {
   outstandingCents: number;
   invoiceMismatch: boolean;
   inFlight: boolean;
+  invoicePresent: boolean;
+  invoiceUnresolved: boolean;
 };
 
 export type LoadedOrderMoney = OrderMoneySummary & {
@@ -53,6 +55,8 @@ function moneySummary(row: RawOrderMoneyRow): OrderMoneySummary {
     outstandingCents: row.outstanding_cents,
     invoiceMismatch: row.invoice_mismatch,
     inFlight: row.in_flight,
+    invoicePresent: row.invoice_present,
+    invoiceUnresolved: row.invoice_unresolved,
   };
 }
 
@@ -68,6 +72,7 @@ function paymentOrderQuery(db: Kysely<LedgerDatabase>, orderIds: readonly string
       "state",
       "claim_token",
       "reference",
+      "submission_key",
       "zoho_payment_id",
       "zoho_payment_number",
       "note",

@@ -24,6 +24,7 @@ import { todayInSingapore } from "@/lib/leads/sg-date";
 import {
   COMPLETION_IN_FLIGHT_MESSAGE,
   completionGuardErrorMessage,
+  completionInvoiceMismatchMessage,
   completionOutstandingMessage,
 } from "@/lib/payments/completion-guard";
 import { loadIsLegacyOrder } from "@/lib/payments/legacy";
@@ -130,6 +131,12 @@ export async function advanceOrderStatus(input: unknown) {
         if (!money) throw new UserFacingError("Order payment details are unavailable. Refresh.");
         if (money.inFlight) {
           throw new UserFacingError(COMPLETION_IN_FLIGHT_MESSAGE);
+        }
+        if (money.invoiceMismatch) {
+          throw new UserFacingError(completionInvoiceMismatchMessage(
+            money.invoicedCents ?? money.basisCents,
+            money.quotedCents,
+          ));
         }
         if (money.outstandingCents > 0) {
           throw new UserFacingError(completionOutstandingMessage(
@@ -436,6 +443,8 @@ const revertSchema = z.object({
 
 type RevertOrderStatusResult = { ok: true } | { ok: false; error: string };
 
+const HISTORICAL_REVERT_ERROR = "This job belongs to an earlier enquiry. Reverting it below Deposit Received would hide the quote from the active enquiry. Keep it as the historical order; if it must be reverted, ask for help carrying it into the active enquiry first.";
+
 export async function revertOrderStatus(input: unknown): Promise<RevertOrderStatusResult> {
   const session = await requireRole(["admin"]);
   const parsed = revertSchema.safeParse(input);
@@ -445,7 +454,7 @@ export async function revertOrderStatus(input: unknown): Promise<RevertOrderStat
   const result = await db.transaction().execute(async (trx): Promise<RevertOrderStatusResult> => {
     const order = await trx
       .selectFrom("orders")
-      .select(["current_status", "declined_at"])
+      .select(["current_status", "declined_at", "lead_id", "lead_cycle"])
       .where("id", "=", data.orderId)
       .forUpdate()
       .executeTakeFirst();
@@ -472,6 +481,17 @@ export async function revertOrderStatus(input: unknown): Promise<RevertOrderStat
       }
     }
     if (order.current_status === "deposit_received") {
+      if (order.lead_id) {
+        const lead = await trx
+          .selectFrom("leads")
+          .select("cycle")
+          .where("id", "=", order.lead_id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (lead && order.lead_cycle !== lead.cycle) {
+          return { ok: false, error: HISTORICAL_REVERT_ERROR };
+        }
+      }
       if (await loadIsLegacyOrder(trx, data.orderId)) {
         const quotation = await trx.selectFrom("order_quotations").select(["payment_sync_state", "zoho_payment_id"]).where("order_id", "=", data.orderId).where("superseded_at", "is", null).forUpdate().executeTakeFirst();
         if (quotation && (["pending", "uncertain"].includes(quotation.payment_sync_state) || quotation.zoho_payment_id)) {

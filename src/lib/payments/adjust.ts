@@ -29,6 +29,7 @@ import {
   paymentAmountMatches,
   paymentYoungerThanTwoMinutes,
   PAYMENT_IN_FLIGHT_ERROR,
+  ZOHO_LEDGER_NOT_READY_ERROR,
   PAYMENT_NOT_FOUND_ERROR,
   type LedgerLockRow,
   type OrderLockRow,
@@ -229,7 +230,7 @@ async function readOrderRow(orderId: string): Promise<OrderLockRow | undefined> 
 
 async function readLedgerRow(orderId: string): Promise<LedgerLockRow | undefined> {
   const result = await sql<LedgerLockRow>`
-    select order_id, invoice_id, invoice_number, invoice_state, customer_id, legacy_unresolved
+    select order_id, invoice_id, invoice_number, invoice_state, customer_id, legacy_unresolved, claim_token, claim_kind
     from public.order_invoice_ledger
     where order_id = ${orderId}::uuid
   `.execute(db);
@@ -238,7 +239,8 @@ async function readLedgerRow(orderId: string): Promise<LedgerLockRow | undefined
 
 async function readPaymentRow(paymentId: string): Promise<PaymentRow | undefined> {
   const result = await sql<PaymentRow>`
-    select id, order_id, kind, amount_cents, state, claim_token, reference, received_on::text as received_on, created_at, updated_at, voided_at
+    select id, order_id, kind, amount_cents, state, claim_token, reference, received_on::text as received_on,
+           note, submission_key, created_at, updated_at, voided_at
     from public.order_payments
     where id = ${paymentId}::uuid
   `.execute(db);
@@ -621,6 +623,9 @@ export async function recordSettlementCore(
 
       const money = await loadOrderMoney(trx, input.orderId);
       if (!money) return { ok: false, error: "Order payment details are unavailable. Refresh.", orderId: input.orderId };
+      if (money.invoiceUnresolved) {
+        return { ok: false, error: ZOHO_LEDGER_NOT_READY_ERROR, orderId: input.orderId };
+      }
       if (money.invoiceMismatch) {
         return { ok: false, error: invoiceMismatchError(money.invoicedCents ?? 0, money.quotedCents), orderId: input.orderId };
       }
@@ -670,6 +675,11 @@ export async function restoreVoidedPaymentCore(
       if (await loadIsLegacyOrder(trx, initial.order_id)) {
         return { ok: false, error: LEGACY_ORDER_PAYMENT_ERROR, orderId: initial.order_id, paymentId: input.paymentId };
       }
+      const order = await lockOrder(trx, initial.order_id);
+      if (!order) return { ok: false, error: "Order not found.", orderId: initial.order_id, paymentId: input.paymentId };
+      if (!orderPaymentStageReady(order)) {
+        return { ok: false, error: ORDER_PAYMENT_STAGE_ERROR, orderId: initial.order_id, paymentId: input.paymentId };
+      }
       const payment = await lockPaymentRow(trx, input.paymentId);
       if (!payment) return { ok: false, error: PAYMENT_NOT_FOUND_ERROR, orderId: initial.order_id, paymentId: input.paymentId };
       if (payment.voided_at === null) {
@@ -700,15 +710,12 @@ export async function restoreVoidedPaymentCore(
       if (!restored.rows[0]) {
         return { ok: false, error: PAYMENT_CHANGED_ERROR, orderId: initial.order_id, paymentId: input.paymentId };
       }
-      const order = await lockOrder(trx, initial.order_id);
-      if (order) {
-        await insertPaymentStatusNote(trx, {
-          orderId: initial.order_id,
-          status: order.current_status,
-          actorId,
-          note: `[PAYMENT] ${paymentDescription(payment)} ${formatSgd(payment.amount_cents)} restored — ${input.reason}`,
-        });
-      }
+      await insertPaymentStatusNote(trx, {
+        orderId: initial.order_id,
+        status: order.current_status,
+        actorId,
+        note: `[PAYMENT] ${paymentDescription(payment)} ${formatSgd(payment.amount_cents)} restored — ${input.reason}`,
+      });
       return { ok: true, orderId: initial.order_id, paymentId: input.paymentId, message: "Payment restored." };
     });
   } catch (error) {

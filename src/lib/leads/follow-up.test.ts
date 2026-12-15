@@ -1,6 +1,8 @@
+import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from "kysely";
 import { describe, expect, it } from "vitest";
 
-import { leadFollowUpLabel } from "@/lib/leads/follow-up";
+import type { DB } from "@/lib/db/schema";
+import { lastCompletedAppointmentsQuery, leadFollowUpLabel } from "@/lib/leads/follow-up";
 import { addDays } from "@/lib/leads/sg-date";
 
 const TODAY = "2026-11-28";
@@ -65,5 +67,20 @@ describe("leadFollowUpLabel suppression", () => {
     expect(
       label({ funnelStage: "Not Qualified", lastCompletedAt: attendedDaysAgo(10) }),
     ).toBe("Follow-up 3 due");
+  });
+});
+
+describe("lastCompletedAppointmentsQuery", () => {
+  it("counts completed visits only when their cycle is the lead's current cycle", () => {
+    const db = new Kysely<DB>({ dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    } });
+    const compiled = lastCompletedAppointmentsQuery(db, ["lead-1"]).compile();
+    expect(compiled.sql).toContain('inner join "leads"');
+    expect(compiled.sql).toContain('"appointments"."cycle" = "leads"."cycle"');
+    expect(compiled.sql).toContain('max(appointments.scheduled_at)');
   });
 });

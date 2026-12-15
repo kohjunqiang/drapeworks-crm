@@ -6,24 +6,30 @@ import type { FunnelStage } from "@/lib/leads/funnel-types";
 import { diffSgDays, toSgDate, type SgDate } from "@/lib/leads/sg-date";
 
 /**
- * Latest attended consultation per lead: `max(scheduled_at)` where the
- * appointment was completed. A later scheduled/no-show/cancelled appointment
- * must not mask the attended one — hence the status filter, and scheduled_at
- * rather than updated_at. Bounded to the fetched leads, never per-row.
+ * Latest attended consultation in each lead's current enquiry:
+ * `max(scheduled_at)` where the appointment was completed. A later
+ * scheduled/no-show/cancelled appointment must not mask the attended one —
+ * hence the status filter, and scheduled_at rather than updated_at. Bounded
+ * to the fetched leads, never per-row.
  */
+export function lastCompletedAppointmentsQuery(db: Kysely<DB>, leadIds: string[]) {
+  return db
+    .selectFrom("appointments")
+    .innerJoin("leads", "leads.id", "appointments.lead_id")
+    .select(["appointments.lead_id", sql<Date>`max(appointments.scheduled_at)`.as("last_at")])
+    .where("appointments.lead_id", "in", leadIds)
+    .where("appointments.status", "=", "completed")
+    .whereRef("appointments.cycle", "=", "leads.cycle")
+    .groupBy("appointments.lead_id");
+}
+
 export async function loadLastCompletedAppointments(
   db: Kysely<DB>,
   leadIds: string[],
 ): Promise<Map<string, Date>> {
   const map = new Map<string, Date>();
   if (!leadIds.length) return map;
-  const rows = await db
-    .selectFrom("appointments")
-    .select(["lead_id", sql<Date>`max(scheduled_at)`.as("last_at")])
-    .where("lead_id", "in", leadIds)
-    .where("status", "=", "completed")
-    .groupBy("lead_id")
-    .execute();
+  const rows = await lastCompletedAppointmentsQuery(db, leadIds).execute();
   for (const row of rows) {
     if (row.last_at) map.set(row.lead_id, row.last_at);
   }

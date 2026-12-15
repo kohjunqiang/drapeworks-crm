@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   syncZohoSalutation: vi.fn(),
   stampQuoteBaseline: vi.fn(),
   finaliseDraftJobLead: vi.fn(),
+  assertOrderAmountWritesOpen: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -47,6 +48,9 @@ vi.mock("@/lib/actions/order-shared", () => ({
   sweepPhotoStorage: vi.fn(),
   collectOrphanPhotoPaths: vi.fn(async () => []),
   deleteDroppedRooms: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/payments/amount-write-guard", () => ({
+  assertOrderAmountWritesOpen: mocks.assertOrderAmountWritesOpen,
 }));
 vi.mock("@/lib/zoho/salutation-sync", () => ({
   queueZohoSalutationSync: mocks.queueZohoSalutationSync,

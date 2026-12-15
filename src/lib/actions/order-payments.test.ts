@@ -63,12 +63,14 @@ vi.mock("kysely", async (importOriginal) => {
 });
 
 import { recheckPayment, recordBalancePayment } from "./order-payments";
+import { ledgerInvoiceOperationUnresolved } from "@/lib/payments/balance";
 import { ZohoRequestRejectedError } from "@/lib/zoho/books";
 
 const orderId = "a31fd642-0fe2-4066-9762-880b0e023471";
 const actorId = "b482b9d1-1f82-4f8f-a979-a9c1f9aa21a8";
 const recheckPaymentId = "22222222-2222-4222-8222-222222222222";
 const recheckClaimToken = "11111111-1111-4111-8111-111111111111";
+const submissionKey = "33333333-3333-4333-8333-333333333333";
 
 type FakePayment = {
   id: string;
@@ -83,6 +85,7 @@ type FakePayment = {
   zoho_payment_id: string | null;
   zoho_payment_number: string | null;
   note: string | null;
+  submission_key: string | null;
   recorded_by: string;
   created_at: Date;
   updated_at: Date;
@@ -105,6 +108,8 @@ type FakeState = {
     invoice_state: string;
     customer_id: string | null;
     legacy_unresolved: boolean;
+    claim_token: string | null;
+    claim_kind: string | null;
   } | null;
   money: {
     orderId: string;
@@ -117,6 +122,8 @@ type FakeState = {
     outstandingCents: number;
     invoiceMismatch: boolean;
     inFlight: boolean;
+    invoicePresent: boolean;
+    invoiceUnresolved: boolean;
     payments: Record<string, unknown>[];
   };
   payments: FakePayment[];
@@ -149,6 +156,7 @@ function paymentRow(overrides: Partial<FakePayment> = {}): FakePayment {
     zoho_payment_id: null,
     zoho_payment_number: null,
     note: null,
+    submission_key: null,
     recorded_by: actorId,
     created_at: new Date(Date.now() - 5 * 60 * 1000),
     updated_at: new Date(Date.now() - 5 * 60 * 1000),
@@ -179,6 +187,7 @@ function insertPayment(text: string, values: unknown[]) {
         claim_token: String(values[3]),
         reference: String(values[4]),
         note: values[5] == null ? null : String(values[5]),
+        submission_key: values[7] == null ? null : String(values[7]),
         recorded_by: String(values[6]),
         created_at: new Date(),
       })
@@ -192,6 +201,7 @@ function insertPayment(text: string, values: unknown[]) {
         claim_token: null,
         reference: null,
         note: values[3] == null ? null : String(values[3]),
+        submission_key: values[5] == null ? null : String(values[5]),
         recorded_by: String(values[4]),
         created_at: new Date(),
       });
@@ -211,8 +221,12 @@ function sqlRows(text: string, values: unknown[]) {
   if (query.startsWith("select id, display_id, current_status, stage, deposit_cents, is_draft from public.orders")) {
     return state.order ? [state.order] : [];
   }
-  if (query.startsWith("select order_id, invoice_id, invoice_number, invoice_state, customer_id, legacy_unresolved from public.order_invoice_ledger")) {
+  if (query.startsWith("select order_id, invoice_id, invoice_number, invoice_state, customer_id, legacy_unresolved")) {
     return state.ledger ? [state.ledger] : [];
+  }
+  if (query.startsWith("select id, order_id, kind, amount_cents, received_on::text as received_on, source, state, reference, note, submission_key, voided_at from public.order_payments")) {
+    const row = state.payments.find((payment) => payment.submission_key === values[0]);
+    return row ? [row] : [];
   }
   if (query.startsWith("select count(*)::integer as count from public.order_payments")) {
     const count = state.payments.filter((payment) =>
@@ -238,8 +252,29 @@ function sqlRows(text: string, values: unknown[]) {
       return [];
     }
     return updatePayments(
-      (payment) => payment.id === values[0] && payment.claim_token === values[1] && payment.state === "pending" && payment.voided_at === null,
+      (payment) => payment.id === values[0]
+        && payment.claim_token === values[1]
+        && payment.submission_key === values[2]
+        && payment.order_id === values[3]
+        && payment.amount_cents === Number(values[4])
+        && payment.received_on === values[5]
+        && payment.note === (values[6] == null ? null : String(values[6]))
+        && payment.state === "pending"
+        && payment.voided_at === null,
       { updated_at: new Date() },
+    );
+  }
+  if (query.startsWith("update public.order_payments set state = 'pending'")) {
+    return updatePayments(
+      (payment) => payment.id === values[1]
+        && payment.submission_key === values[2]
+        && payment.order_id === values[3]
+        && payment.amount_cents === Number(values[4])
+        && payment.received_on === values[5]
+        && payment.note === (values[6] == null ? null : String(values[6]))
+        && payment.state === "released"
+        && payment.voided_at === null,
+      { state: "pending", claim_token: String(values[0]), updated_at: new Date() },
     );
   }
   if (query.startsWith("update public.order_payments set state = 'released'")) {
@@ -275,7 +310,7 @@ function sqlRows(text: string, values: unknown[]) {
     const row = state.payments.find((payment) => payment.id === values[0]);
     return row && state.order ? [{ ...row, locked_order_id: state.order.id }] : [];
   }
-  if (query.startsWith("select id, order_id, kind, amount_cents, state, claim_token, reference, received_on::text as received_on, created_at, updated_at, voided_at from public.order_payments")) {
+  if (query.startsWith("select id, order_id, kind, amount_cents, state, claim_token, reference, received_on::text as received_on")) {
     const row = state.payments.find((payment) => payment.id === values[0]);
     return row ? [row] : [];
   }
@@ -299,6 +334,8 @@ function resetState() {
       invoice_state: "linked",
       customer_id: "zoho-customer-1",
       legacy_unresolved: false,
+      claim_token: null,
+      claim_kind: null,
     },
     money: {
       orderId,
@@ -311,6 +348,8 @@ function resetState() {
       outstandingCents: 200000,
       invoiceMismatch: false,
       inFlight: false,
+      invoicePresent: true,
+      invoiceUnresolved: false,
       payments: [{
         id: "deposit-row",
         order_id: orderId,
@@ -335,6 +374,7 @@ const input = {
   amountCents: 150000,
   receivedOn: "2026-12-15",
   note: "Bank transfer",
+  submissionKey,
 };
 
 function zohoPayment(overrides: Record<string, unknown> = {}) {
@@ -361,6 +401,12 @@ async function record() {
   return recordBalancePayment(input);
 }
 
+function reflectBalanceInMoney(row: FakePayment) {
+  state.money.payments.push({ ...row });
+  state.money.paidCents += row.amount_cents;
+  state.money.outstandingCents -= row.amount_cents;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.sqlStatements.length = 0;
@@ -381,6 +427,53 @@ beforeEach(() => {
   mocks.getZohoDepositPaymentConfig.mockReturnValue({ accountId: "account-1", paymentMode: "PayNow" });
   setupZohoSuccess();
   mocks.sqlRows.mockImplementation(sqlRows);
+});
+
+describe("ledgerInvoiceOperationUnresolved", () => {
+  const base: {
+    invoice_id: string | null;
+    invoice_state: string;
+    legacy_unresolved: boolean;
+    claim_token: string | null;
+    claim_kind: string | null;
+  } = {
+    invoice_id: "invoice-1",
+    invoice_state: "linked",
+    legacy_unresolved: false,
+    claim_token: null,
+    claim_kind: null,
+  };
+
+  const cases: Array<[string, Partial<typeof base> | null, boolean]> = [
+    ["a pending existing invoice", { invoice_state: "pending" }, true],
+    ["an uncertain existing invoice", { invoice_state: "uncertain" }, true],
+    ["a non-payment invoice claim", { claim_token: recheckClaimToken, claim_kind: "update" }, true],
+    ["an invoice claim without a kind", { claim_token: recheckClaimToken, claim_kind: null }, true],
+    ["a payment-only claim", { claim_token: recheckClaimToken, claim_kind: "payment" }, false],
+    ["a linked invoice without a claim", {}, false],
+    ["no ledger row", null, false],
+  ];
+  it.each(cases)("classifies %s", (_label, patch, expected) => {
+    const ledger = patch === null ? null : { ...base, ...patch };
+    expect(ledgerInvoiceOperationUnresolved(ledger)).toBe(expected);
+  });
+
+  it("classifies unfinished invoice creation when no invoice id exists", () => {
+    expect(ledgerInvoiceOperationUnresolved({
+      invoice_id: null,
+      invoice_state: "pending",
+      legacy_unresolved: false,
+      claim_token: recheckClaimToken,
+      claim_kind: "create",
+    })).toBe(true);
+    expect(ledgerInvoiceOperationUnresolved({
+      invoice_id: null,
+      invoice_state: "idle",
+      legacy_unresolved: false,
+      claim_token: null,
+      claim_kind: null,
+    })).toBe(false);
+  });
 });
 
 describe("recordBalancePayment access and validation refusals", () => {
@@ -443,6 +536,17 @@ describe("recordBalancePayment access and validation refusals", () => {
     expect(mocks.transaction).not.toHaveBeenCalled();
   });
 
+  it("requires the client submission UUID before touching the order", async () => {
+    const withoutKey = { ...input } as Partial<typeof input>;
+    delete withoutKey.submissionKey;
+
+    const result = await recordBalancePayment(withoutKey);
+
+    expect(result.ok).toBe(false);
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(state.payments).toEqual([]);
+  });
+
   it("refuses while an order_payments row is in flight", async () => {
     state.money.payments.push({ kind: "balance", state: "pending", voided_at: null });
     const result = await record();
@@ -466,10 +570,56 @@ describe("recordBalancePayment access and validation refusals", () => {
     expect(result).toMatchObject({ ok: false, error: "Another payment is being recorded for this order. Refresh." });
   });
 
+  it("maps a submission-key unique violation to an explicit conflict without sending", async () => {
+    state.throwOnNextPaymentInsert = Object.assign(new Error("duplicate key"), {
+      code: "23505",
+      constraint: "order_payments_submission_key_unique",
+    });
+
+    const result = await record();
+
+    expect(result).toMatchObject({
+      ok: false,
+      submissionConflict: true,
+      error: "This receipt was already submitted. Refresh before recording it again.",
+    });
+    expect(mocks.createZohoCustomerPayment).not.toHaveBeenCalled();
+  });
+
   it("refuses a linked invoice that is not zoho_invoice_ready", async () => {
     state.money.zohoInvoiceReady = false;
     const result = await record();
     expect(result).toMatchObject({ ok: false, error: "An earlier Zoho invoice operation must be reconciled before recording a balance." });
+    expect(mocks.createZohoCustomerPayment).not.toHaveBeenCalled();
+  });
+
+  const unresolvedLedgerCases: Array<[string, Partial<NonNullable<FakeState["ledger"]>>]> = [
+    ["an invoice update claim with the existing invoice id", {
+      invoice_id: "invoice-1",
+      invoice_number: "INV-1",
+      invoice_state: "pending",
+    }],
+    ["an uncertain invoice update with the existing invoice id", {
+      invoice_id: "invoice-1",
+      invoice_number: "INV-1",
+      invoice_state: "uncertain",
+    }],
+    ["an unfinished invoice creation without an invoice id", {
+      invoice_id: null,
+      invoice_number: null,
+      invoice_state: "pending",
+    }],
+  ];
+  it.each(unresolvedLedgerCases)("blocks the CRM-only fallback for %s", async (_label, ledgerPatch) => {
+    state.ledger = { ...state.ledger!, ...ledgerPatch };
+
+    const result = await record();
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: "An earlier Zoho invoice operation must be reconciled before recording a balance.",
+    });
+    expect(state.payments).toEqual([]);
     expect(mocks.createZohoCustomerPayment).not.toHaveBeenCalled();
   });
 });
@@ -512,6 +662,151 @@ describe("recordBalancePayment Zoho branch", () => {
       created_by: actorId,
     })]);
     expect(mocks.revalidatePath).toHaveBeenCalledWith(`/orders/${orderId}`);
+  });
+
+  const replayAmountCases: Array<[string, number]> = [
+    ["a partial receipt that still leaves a balance", 150000],
+    ["a full receipt that leaves no balance", 200000],
+  ];
+  it.each(replayAmountCases)("replays %s after a lost browser response without a second Zoho write", async (_label, amountCents) => {
+    const remote = zohoPayment({
+      amount: amountCents / 100,
+      invoices: [{ invoice_id: "invoice-1", amount_applied: amountCents / 100 }],
+    });
+    mocks.createZohoCustomerPayment.mockResolvedValue(remote);
+    mocks.findZohoPaymentsByReference.mockResolvedValue([remote]);
+    mocks.getZohoInvoice.mockResolvedValue({ invoice_id: "invoice-1", customer_id: "zoho-customer-1", balance: amountCents / 100 });
+
+    const first = await recordBalancePayment({ ...input, amountCents });
+    expect(first).toMatchObject({ ok: true, reference: "CRM-DW-2026-0001-BAL-1" });
+    const row = state.payments[0];
+    reflectBalanceInMoney(row);
+    expect(state.money.outstandingCents).toBe(200000 - amountCents);
+
+    const second = await recordBalancePayment({ ...input, amountCents });
+
+    expect(second).toMatchObject({
+      ok: true,
+      paymentId: row.id,
+      reference: row.reference,
+      source: "zoho",
+    });
+    expect(state.payments).toHaveLength(1);
+    expect(state.events).toHaveLength(1);
+    expect(mocks.createZohoCustomerPayment).toHaveBeenCalledTimes(1);
+  });
+
+  const changedSubmissionCases: Array<[string, Partial<typeof input>]> = [
+    ["amount", { amountCents: input.amountCents + 100 }],
+    ["received date", { receivedOn: "2026-12-14" }],
+    ["note", { note: "Changed note" }],
+    ["order", { orderId: "55555555-5555-4555-8555-555555555555" }],
+  ];
+  it.each(changedSubmissionCases)("refuses the same submission key with a changed %s and never sends it", async (_label, patch) => {
+    const first = await record();
+    expect(first.ok).toBe(true);
+
+    const retry = await recordBalancePayment({ ...input, ...patch });
+
+    expect(retry).toMatchObject({
+      ok: false,
+      paymentId: state.payments[0].id,
+      submissionConflict: true,
+      error: "These details differ from the receipt already submitted. Refresh and review the existing payment before recording another one.",
+    });
+    expect(state.payments).toHaveLength(1);
+    expect(mocks.createZohoCustomerPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("never resends a pending row for the same submission", async () => {
+    state.payments.push(paymentRow({
+      amount_cents: input.amountCents,
+      received_on: input.receivedOn,
+      note: input.note,
+      submission_key: submissionKey,
+      state: "pending",
+    }));
+
+    const retry = await record();
+
+    expect(retry).toMatchObject({
+      ok: false,
+      state: "pending",
+      error: "This receipt is already being recorded. Refresh — no second payment will be created.",
+    });
+    expect(mocks.createZohoCustomerPayment).not.toHaveBeenCalled();
+    expect(state.payments).toHaveLength(1);
+  });
+
+  it("never resends an uncertain row for the same submission", async () => {
+    mocks.createZohoCustomerPayment.mockRejectedValueOnce(new Error("socket hang up"));
+    const first = await record();
+    expect(first).toMatchObject({ ok: false, state: "uncertain" });
+    setupZohoSuccess();
+
+    const retry = await record();
+
+    expect(retry).toMatchObject({ ok: false, state: "uncertain" });
+    expect(mocks.createZohoCustomerPayment).toHaveBeenCalledTimes(1);
+    expect(state.payments).toHaveLength(1);
+  });
+
+  it("never resends a voided row for the same submission", async () => {
+    const first = await record();
+    expect(first.ok).toBe(true);
+    state.payments[0].voided_at = new Date();
+
+    const retry = await record();
+
+    expect(retry).toMatchObject({
+      ok: false,
+      submissionConflict: true,
+      error: "This receipt submission was voided. Start a new receipt only if recording it again is intentional.",
+    });
+    expect(mocks.createZohoCustomerPayment).toHaveBeenCalledTimes(1);
+    expect(state.payments).toHaveLength(1);
+  });
+
+  it("reclaims a released pre-send row for the same submission instead of inserting another", async () => {
+    mocks.getZohoInvoice.mockRejectedValueOnce(new Error("Zoho read failed"));
+    const released = await record();
+    expect(released).toMatchObject({ ok: false, state: "released" });
+    const originalId = state.payments[0].id;
+    const originalReference = state.payments[0].reference;
+
+    const retry = await record();
+
+    expect(retry).toMatchObject({ ok: true, paymentId: originalId, reference: originalReference });
+    expect(state.payments).toHaveLength(1);
+    expect(state.payments[0]).toMatchObject({
+      id: originalId,
+      reference: originalReference,
+      state: "linked",
+      submission_key: submissionKey,
+    });
+    expect(mocks.createZohoCustomerPayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows two intentional equal receipts when the client uses a new submission key", async () => {
+    state.money.quotedCents = 400000;
+    state.money.invoicedCents = 400000;
+    state.money.basisCents = 400000;
+    state.money.outstandingCents = 300000;
+    mocks.getZohoInvoice.mockResolvedValue({ invoice_id: "invoice-1", customer_id: "zoho-customer-1", balance: 3000 });
+
+    const first = await record();
+    expect(first.ok).toBe(true);
+    reflectBalanceInMoney(state.payments[0]);
+
+    const second = await recordBalancePayment({ ...input, submissionKey: "44444444-4444-4444-8444-444444444444" });
+
+    expect(second).toMatchObject({ ok: true, reference: "CRM-DW-2026-0001-BAL-2" });
+    expect(state.payments).toHaveLength(2);
+    expect(state.payments.map((payment) => payment.reference)).toEqual([
+      "CRM-DW-2026-0001-BAL-1",
+      "CRM-DW-2026-0001-BAL-2",
+    ]);
+    expect(mocks.createZohoCustomerPayment).toHaveBeenCalledTimes(2);
   });
 
   it("aborts without a Zoho create when the pending claim no longer matches", async () => {
@@ -642,6 +937,7 @@ describe("recordBalancePayment CRM-only branch", () => {
       state: "linked",
       reference: null,
       amount_cents: 150000,
+      submission_key: submissionKey,
     });
     expect(state.events).toEqual([expect.objectContaining({
       note: "[PAYMENT] Balance S$1,500 recorded (CRM)",
@@ -658,6 +954,20 @@ describe("recordBalancePayment CRM-only branch", () => {
     const result = await record();
 
     expect(result).toMatchObject({ ok: true, source: "crm_recorded" });
+  });
+
+  it("replays a CRM-only receipt after a lost browser response", async () => {
+    state.ledger = null;
+    const first = await record();
+    expect(first).toMatchObject({ ok: true, source: "crm_recorded" });
+    const row = state.payments[0];
+    reflectBalanceInMoney(row);
+
+    const second = await record();
+
+    expect(second).toMatchObject({ ok: true, source: "crm_recorded", paymentId: row.id, reference: null });
+    expect(state.payments).toHaveLength(1);
+    expect(state.events).toHaveLength(1);
   });
 });
 

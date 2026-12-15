@@ -8,6 +8,7 @@ import { OrdersStats } from "@/components/orders/orders-stats";
 import { OrdersTable, type OrderRow } from "@/components/orders/orders-table";
 import { OrderSelectionProvider } from "@/components/orders/order-selection";
 import { OrdersFreightToolbar } from "@/components/orders/order-select-controls";
+import { hasOutstandingRowFilters, OutstandingEmptyMessage, outstandingResetHref } from "@/components/orders/outstanding-empty";
 import {
   FreightManagerProvider,
   ManageFreightButton,
@@ -569,7 +570,14 @@ export default async function OrdersDashboardPage({
   const TAB_LABELS: Record<OrdersTab, string> = { quotes: "Quotes", orders: "Orders", declined: "Declined" };
   const otherTabs = (["quotes", "orders", "declined"] as const).filter((value) => value !== listTab);
   const filtersActive = Boolean(q || status || consultantId || productLine || zohoAttention || outstanding);
-  const emptyMessage = outstanding ? "Nothing outstanding. No installed or completed order is waiting on payment." : undefined;
+  const outstandingFiltered = hasOutstandingRowFilters({ q, consultantId, productLine, zohoAttention });
+  const emptyMessage = outstanding ? (
+    <OutstandingEmptyMessage
+      filtered={outstandingFiltered}
+      outstandingCount={outstandingCount ?? 0}
+      resetHref={outstandingResetHref()}
+    />
+  ) : undefined;
 
   return (
     <OrderSelectionProvider
@@ -671,10 +679,10 @@ export default async function OrdersDashboardPage({
         <div className="mb-4 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-600">
           Your search is limited by the selected filters. {" "}
           <Link
-            href={`/orders?${new URLSearchParams({ ...(tab ? { tab } : {}), q, status: "all" })}`}
+            href={`/orders?${new URLSearchParams({ ...(tab ? { tab } : {}), q, status: "all", ...(outstanding ? { outstanding: "1" } : {}) })}`}
             className="inline-flex min-h-11 items-center font-medium text-teal-700 underline"
           >
-            {listTab === "quotes" ? "Search all quotes" : "Search all orders"}
+            {listTab === "quotes" ? "Search all quotes" : outstanding ? "Search all outstanding orders" : "Search all orders"}
           </Link>
         </div>
       )}

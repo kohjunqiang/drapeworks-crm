@@ -86,6 +86,7 @@ const mocks = vi.hoisted(() => {
     makeQuery,
     transaction: vi.fn(),
     redirect: vi.fn(),
+    assertOrderAmountWritesOpen: vi.fn(),
   };
 });
 
@@ -132,6 +133,9 @@ vi.mock("@/lib/actions/order-shared", () => ({
   PHOTO_BUCKET: "room-photos",
   WINDOW_PHOTO_BUCKET: "window-photos",
 }));
+vi.mock("@/lib/payments/amount-write-guard", () => ({
+  assertOrderAmountWritesOpen: mocks.assertOrderAmountWritesOpen,
+}));
 vi.mock("@/lib/zoho/salutation-sync", () => ({
   syncZohoSalutation: vi.fn(),
   queueZohoSalutationSync: vi.fn(),
@@ -175,6 +179,8 @@ function resetFixtures(productLine: "mesh" | "curtain") {
     product_line: productLine,
     current_status: "order_recorded",
     is_draft: false,
+    price_quoted_cents: 0,
+    deposit_cents: 0,
     appointment_id: null,
     lead_id: null,
     curtain_package_id: null,
@@ -293,12 +299,23 @@ describe("updateMeshOrder ownership checks", () => {
     expect(mocks.state.writes).toEqual([]);
   });
 
+  it("stops before any write when the payment amount guard refuses", async () => {
+    mocks.assertOrderAmountWritesOpen.mockRejectedValueOnce(new Error("payment in flight"));
+
+    await expect(updateMeshOrder(ORDER_ID, meshInput(), true)).rejects.toThrow("payment in flight");
+    expect(mocks.state.writes).toEqual([]);
+  });
+
   it("saves owned room and panel ids plus new rows", async () => {
     const result = await updateMeshOrder(ORDER_ID, meshInput(), true);
     if ("refused" in result) throw new Error(result.error);
 
     expect(result.roomIds).toHaveLength(2);
     expect(result.roomIds[0]).toBe(OWNED_ROOM_ID);
+    expect(mocks.assertOrderAmountWritesOpen).toHaveBeenCalledWith(mocks.trx, ORDER_ID, {
+      priceQuotedCents: 0,
+      depositCents: 0,
+    });
     expect(mocks.state.writes).toEqual(expect.arrayContaining([
       { op: "update", table: "orders" },
       { op: "update", table: "rooms" },
@@ -326,6 +343,13 @@ describe("updateOrder ownership checks", () => {
     expect(mocks.state.writes).toEqual([]);
   });
 
+  it("stops before any write when the payment amount guard refuses", async () => {
+    mocks.assertOrderAmountWritesOpen.mockRejectedValueOnce(new Error("payment in flight"));
+
+    await expect(updateOrder(ORDER_ID, curtainInput(), true)).rejects.toThrow("payment in flight");
+    expect(mocks.state.writes).toEqual([]);
+  });
+
   it("saves owned room and window ids plus new rows", async () => {
     const result = await updateOrder(ORDER_ID, curtainInput(), true);
     if ("refused" in result) throw new Error(result.error);
@@ -334,6 +358,10 @@ describe("updateOrder ownership checks", () => {
     expect(result.roomIds[0]).toBe(OWNED_ROOM_ID);
     expect(result.windowIds).toHaveLength(2);
     expect(result.windowIds[0][0]).toBe(OWNED_WINDOW_ID);
+    expect(mocks.assertOrderAmountWritesOpen).toHaveBeenCalledWith(mocks.trx, ORDER_ID, {
+      priceQuotedCents: 0,
+      depositCents: 0,
+    });
     expect(mocks.state.writes).toEqual(expect.arrayContaining([
       { op: "update", table: "orders" },
       { op: "update", table: "rooms" },

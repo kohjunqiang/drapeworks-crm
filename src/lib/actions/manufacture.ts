@@ -464,20 +464,40 @@ export async function confirmManufactureMeasurements(
   return { poWarning: null };
 }
 
+const markSentInputSchema = z.object({
+  orderId: z.string().uuid("That is not a valid order."),
+  reviewedPoIds: z
+    .array(z.string().uuid("That is not a valid purchase order."))
+    .optional(),
+}).superRefine((input, ctx) => {
+  const ids = input.reviewedPoIds;
+  if (ids && new Set(ids).size !== ids.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["reviewedPoIds"],
+      message: "The reviewed purchase-order list contains a duplicate.",
+    });
+  }
+});
+
 /** Record the human handoff only after the generated documents were reviewed. */
-export async function markOrderSentToVendor(orderId: unknown): Promise<void> {
+export async function markOrderSentToVendor(
+  orderId: unknown,
+  reviewedPoIds?: unknown,
+): Promise<void> {
   const session = await requireRole(["ops", "admin"]);
-  const parsedId = parseOrThrow(
-    z.string().uuid(),
-    orderId,
-    "That is not a valid order.",
+  const parsed = parseOrThrow(
+    markSentInputSchema,
+    { orderId, reviewedPoIds },
+    "That vendor handoff is not valid.",
   );
+  const parsedId = parsed.orderId;
   await assertOrderIdVisible(db, session, parsedId);
 
   try {
     await db.transaction().execute(async (trx) => {
       const order = await trx.selectFrom("orders")
-        .select(["current_status", "product_line"])
+        .select(["current_status", "product_line", "mesh_po_enabled"])
         .where("id", "=", parsedId)
         .forUpdate()
         .executeTakeFirst();
@@ -493,6 +513,32 @@ export async function markOrderSentToVendor(orderId: unknown): Promise<void> {
         .where("order_id", "=", parsedId)
         .where("superseded_at", "is", null)
         .execute();
+      const flaggedMeshPo =
+        order.product_line === "mesh" && order.mesh_po_enabled === true;
+      if (flaggedMeshPo) {
+        const currentMeshPoIds = current
+          .filter((po) => po.category === "mesh")
+          .map((po) => po.id);
+        if (currentMeshPoIds.length === 0) {
+          throw new AuthoredError(
+            "Generate and review the mesh purchase order before marking this order as sent.",
+          );
+        }
+        if (!parsed.reviewedPoIds) {
+          throw new AuthoredError(
+            "Refresh and review the current mesh purchase orders, then confirm the handoff again.",
+          );
+        }
+        const currentIds = new Set(currentMeshPoIds);
+        const exactReviewedSet =
+          parsed.reviewedPoIds.length === currentIds.size &&
+          parsed.reviewedPoIds.every((id) => currentIds.has(id));
+        if (!exactReviewedSet) {
+          throw new AuthoredError(
+            "The current mesh purchase orders changed since this handoff was opened. Refresh, review the current files, and confirm again.",
+          );
+        }
+      }
       if (order.product_line !== "mesh" &&
         (current.length === 0 || current.some((po) => po.category == null))) {
         throw new AuthoredError(
@@ -536,20 +582,22 @@ export async function markOrderSentToVendor(orderId: unknown): Promise<void> {
  */
 export async function amendManufactureMeasurements(
   input: unknown,
-): Promise<void> {
+): Promise<{ poWarning: string | null }> {
   const session = await requireRole(["admin"]);
   const parsed = parseOrThrow(
     amendManufactureSchema,
     input,
     "That amendment is not valid.",
   );
+  let reissuePos = false;
 
   try {
     await db.transaction().execute(async (trx) => {
       const order = await trx
         .selectFrom("orders")
-        .select("current_status")
+        .select(["current_status", "product_line", "mesh_po_enabled"])
         .where("id", "=", parsed.orderId)
+        .forUpdate()
         .executeTakeFirst();
       if (!order) throw new AuthoredError("Order not found");
 
@@ -560,6 +608,13 @@ export async function amendManufactureMeasurements(
           `This order is at "${STATUS_LABELS[order.current_status]}". Manufacturing measurements can only be amended while it is PO Ready or Sent to Vendor.`,
         );
       }
+
+      const flaggedMeshPo =
+        order.product_line === "mesh" && order.mesh_po_enabled === true;
+      // Unflagged mesh orders are hand-typed: there is no generated document
+      // to reissue, and surfacing the loader's deliberate refusal as a warning
+      // would read as though the manual workflow had broken.
+      reissuePos = order.product_line !== "mesh" || flaggedMeshPo;
 
       // Last-wins on a repeated id would silently drop one of the two edits.
       const ids = new Set(parsed.lines.map((l) => l.lineId));
@@ -748,6 +803,22 @@ export async function amendManufactureMeasurements(
           .execute();
       }
 
+      // A flagged mesh PO is generated from these measurements, so the
+      // correction itself is what makes the old document stale. Mark it
+      // superseded in the same transaction: if reissue fails after commit the
+      // vendor-facing record is honestly "no current mesh PO" rather than a
+      // current file carrying dimensions we no longer intend. History stays
+      // downloadable; nothing is deleted.
+      if (flaggedMeshPo) {
+        await trx
+          .updateTable("manufacture_pos")
+          .set({ superseded_at: new Date() })
+          .where("order_id", "=", parsed.orderId)
+          .where("category", "=", "mesh")
+          .where("superseded_at", "is", null)
+          .execute();
+      }
+
       // Same status, so validate_status_transition's "new = current" branch
       // and the ose_insert_advance_or_note RLS policy both allow it. The
       // amendment lands in the timeline the whole team already reads instead
@@ -771,9 +842,13 @@ export async function amendManufactureMeasurements(
 
   // An amendment supersedes and reissues: the vendor's copy now states a
   // dimension we no longer intend, and the corrected document is the whole
-  // point of having amended.
-  await generatePosQuietly(parsed.orderId);
+  // point of having amended. This is outside the measurement transaction on
+  // purpose — see generatePosQuietly — so a document failure cannot roll back
+  // the correction. The warning crosses to the UI because the files may now
+  // be missing or stale even though the measurement save succeeded.
+  const poWarning = reissuePos ? await generatePosQuietly(parsed.orderId) : null;
 
   revalidatePath(`/orders/${parsed.orderId}`);
   revalidatePath(`/orders/${parsed.orderId}/manufacture`);
+  return { poWarning };
 }

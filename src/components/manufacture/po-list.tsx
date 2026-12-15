@@ -49,7 +49,24 @@ const CATEGORY_LABELS: Record<string, string> = {
   day: "Day curtains",
   night: "Night curtains",
   blind: "Blinds",
+  mesh: "Mesh",
 };
+
+// Mesh vendor rows carry a Chinese print name for the PDF. The CRM's own
+// vendor name remains primary everywhere in the CRM; the PDF is the only
+// place the print name leads. Curtain rows keep their established order.
+function vendorNames(po: PoListItem): { primary: string; secondary: string | null } {
+  if (po.category === "mesh") {
+    return {
+      primary: po.vendorName ?? po.vendorNameCn ?? "Vendor no longer listed",
+      secondary: po.vendorName && po.vendorNameCn ? po.vendorNameCn : null,
+    };
+  }
+  return {
+    primary: po.vendorNameCn ?? po.vendorName ?? "Vendor no longer listed",
+    secondary: po.vendorNameCn && po.vendorName ? po.vendorName : null,
+  };
+}
 
 /**
  * Whether this device can share a file at all.
@@ -112,8 +129,7 @@ function PreviewDialog({
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle className="text-base">
-            PO {po.poNumber} ·{" "}
-            {po.vendorNameCn ?? po.vendorName ?? "Vendor no longer listed"}
+            PO {po.poNumber} · {vendorNames(po).primary}
           </DialogTitle>
         </DialogHeader>
         {url && (
@@ -151,6 +167,7 @@ function PoRow({ po }: { po: PoListItem }) {
   );
 
   const superseded = po.supersededLabel != null;
+  const names = vendorNames(po);
 
   async function download() {
     setBusy(true);
@@ -216,15 +233,15 @@ function PoRow({ po }: { po: PoListItem }) {
               superseded ? "line-through text-slate-400" : "text-slate-900"
             }`}
           >
-            {po.vendorNameCn ?? po.vendorName ?? "Vendor no longer listed"}
+            {names.primary}
           </span>
-          {po.vendorNameCn && po.vendorName && (
+          {names.secondary && (
             <span
               className={`text-xs break-words ${
                 superseded ? "line-through text-slate-400" : "text-slate-500"
               }`}
             >
-              {po.vendorName}
+              {names.secondary}
             </span>
           )}
           <span className="text-xs text-slate-500 tabular-nums">
@@ -286,11 +303,14 @@ export function PoGenerationButton({
   hasDocuments,
   variant = "primary",
   label,
+  meshPo = false,
 }: {
   orderId: string;
   hasDocuments: boolean;
   variant?: "primary" | "secondary";
   label?: string;
+  /** True only for orders flagged into generated mesh POs. */
+  meshPo?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -336,15 +356,20 @@ export function PoGenerationButton({
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {hasDocuments
-                ? "Regenerate the purchase orders"
-                : "Generate the purchase orders"}
+              {meshPo
+                ? hasDocuments
+                  ? "Regenerate the mesh purchase orders"
+                  : "Generate the mesh purchase orders"
+                : hasDocuments
+                  ? "Regenerate the purchase orders"
+                  : "Generate the purchase orders"}
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3 text-sm text-slate-700">
             <p>
-              This builds separate Day curtain, Night curtain, and Blinds
-              documents for each vendor from the frozen measurements.
+              {meshPo
+                ? "This builds one Mesh purchase order for each vendor from the frozen panel measurements. It does not send anything; a person still sends each PDF to its vendor by hand."
+                : "This builds separate Day curtain, Night curtain, and Blinds documents for each vendor from the frozen measurements."}
             </p>
             {hasDocuments && (
               <ul className="list-disc pl-5 space-y-1">
@@ -397,10 +422,19 @@ export function PoList({
   problems,
   hasCurtains,
   hasBlinds,
+  hasMesh = false,
+  meshPo = false,
+  isAdmin = false,
 }: {
   pos: PoListItem[];
   hasCurtains: boolean;
   hasBlinds: boolean;
+  /** Show generated mesh documents. Unflagged mesh orders never reach this. */
+  hasMesh?: boolean;
+  /** True only for mesh orders flagged into generated POs. */
+  meshPo?: boolean;
+  /** Admin status from the server page; used only for flagged mesh remedies. */
+  isAdmin?: boolean;
   /**
    * Why there is no current document, from the same loader generation uses.
    * Empty when the documents are up to date.
@@ -432,12 +466,35 @@ export function PoList({
               <li key={problem}>⚠ {problem}</li>
             ))}
           </ul>
-          <Link
-            href="/admin/procurement"
-            className="mt-3 inline-block text-sm font-medium text-teal-700 underline underline-offset-2 hover:text-teal-800"
-          >
-            Admin → Procurement
-          </Link>
+          {meshPo ? (
+            isAdmin ? (
+              <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
+                <Link
+                  href="/admin/product/mesh"
+                  className="text-sm font-medium text-teal-700 underline underline-offset-2 hover:text-teal-800"
+                >
+                  Admin → Product → Mesh
+                </Link>
+                <Link
+                  href="/admin/procurement"
+                  className="text-sm font-medium text-teal-700 underline underline-offset-2 hover:text-teal-800"
+                >
+                  Admin → Procurement
+                </Link>
+              </div>
+            ) : (
+              <p className="mt-3 text-sm font-medium text-amber-900">
+                Ask an admin to fix the mesh catalogue or procurement configuration.
+              </p>
+            )
+          ) : (
+            <Link
+              href="/admin/procurement"
+              className="mt-3 inline-block text-sm font-medium text-teal-700 underline underline-offset-2 hover:text-teal-800"
+            >
+              Admin → Procurement
+            </Link>
+          )}
         </div>
       )}
 
@@ -477,6 +534,22 @@ export function PoList({
           {!pos.some((po) => po.category === "blind") && (
             <p className="border-t border-slate-100 px-4 py-3 text-sm text-slate-500">
               The blinds PDF will appear here after generation.
+            </p>
+          )}
+        </section>
+      )}
+
+      {hasMesh && (
+        <section className="border-t border-slate-200">
+          <h3 className="bg-slate-50/70 px-4 py-2 text-sm font-semibold text-slate-700">
+            Mesh orders
+          </h3>
+          {pos.filter((po) => po.category === "mesh").map((po) => (
+            <PoRow key={po.id} po={po} />
+          ))}
+          {!pos.some((po) => po.category === "mesh") && (
+            <p className="border-t border-slate-100 px-4 py-3 text-sm text-slate-500">
+              The mesh PDFs will appear here after generation.
             </p>
           )}
         </section>

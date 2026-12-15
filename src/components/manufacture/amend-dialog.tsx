@@ -17,7 +17,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { amendManufactureMeasurements } from "@/lib/actions/manufacture";
-import type { DrawDirection } from "@/lib/db/schema";
+import type { DrawDirection, FulfilmentStatus } from "@/lib/db/schema";
 import {
   beadShapeFor,
   parseBeadCount,
@@ -116,10 +116,18 @@ const BEAD_INPUT =
 
 export function AmendDialog({
   orderId,
+  status,
   lines,
+  meshPo = false,
+  hasDocuments = false,
 }: {
   orderId: string;
+  status: FulfilmentStatus;
   lines: AmendLine[];
+  /** True only for mesh orders flagged into generated POs. */
+  meshPo?: boolean;
+  /** Whether any mesh PO generation history exists before this amendment. */
+  hasDocuments?: boolean;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -211,14 +219,28 @@ export function AmendDialog({
 
     startTransition(async () => {
       try {
-        await amendManufactureMeasurements({
+        const result = await amendManufactureMeasurements({
           orderId,
           lines: payload,
           reason: reason.trim(),
         });
-        toast.success(
-          `Amended ${payload.length} ${payload.length === 1 ? "measurement" : "measurements"}`,
-        );
+        if (meshPo && result.poWarning) {
+          const generationControl =
+            status === "po_ready" && !hasDocuments
+              ? "Generate now"
+              : "Retry generation";
+          const retryGuidance = status === "po_ready"
+            ? `Fix the problem, then use ${generationControl} above. Do not mark the order sent until every current replacement PO has been reviewed.`
+            : "Fix the problem, then use Retry generation above and send the revised files to the vendor by hand — anything already sent is outdated.";
+          toast.warning(
+            `Measurements saved, but the replacement purchase orders were not generated. ${result.poWarning} ${retryGuidance}`,
+            { duration: 12000 },
+          );
+        } else {
+          toast.success(
+            `Amended ${payload.length} ${payload.length === 1 ? "measurement" : "measurements"}`,
+          );
+        }
         close(false);
         router.refresh();
       } catch (e) {
@@ -244,10 +266,11 @@ export function AmendDialog({
           </DialogHeader>
           <div className="space-y-4">
             <p className="text-sm text-slate-600">
-              The vendor already has these dimensions. Amending records the
-              change on the order timeline and marks the line as set by hand;
-              the order stays at Sent to Vendor. Tell the vendor separately —
-              this does not.
+              {meshPo
+                ? status === "po_ready"
+                  ? "These dimensions are frozen, but the order has not been marked as sent. Amending records the change on the order timeline and marks the line as set by hand; replacement purchase orders must be generated and reviewed before handoff."
+                  : "The vendor may already have these dimensions. Amending records the change on the order timeline and marks the line as set by hand; the order keeps its current status. Tell the vendor separately — this does not."
+                : "The vendor already has these dimensions. Amending records the change on the order timeline and marks the line as set by hand; the order stays at Sent to Vendor. Tell the vendor separately — this does not."}
             </p>
 
             <div className="border border-slate-200 rounded divide-y divide-slate-100">

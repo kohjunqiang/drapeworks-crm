@@ -3,12 +3,14 @@
 import "server-only";
 
 import { revalidatePath } from "next/cache";
+import { sql, type Transaction } from "kysely";
 import { z } from "zod";
 
 import { randomUUID } from "node:crypto";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
+import type { DB } from "@/lib/db/schema";
 import { assertOrderIdVisible, orderVisibleTo } from "@/lib/orders/visibility";
 import { poContentSuffix, poFileName } from "@/lib/po/file-name";
 import { userMessage } from "@/lib/errors";
@@ -16,6 +18,7 @@ import { buildPos, type PoDocData } from "@/lib/po/build";
 import { buildMeshPos } from "@/lib/po/mesh-build";
 import { loadMeshPoInput, loadPoInput } from "@/lib/po/load";
 import { renderPo } from "@/lib/po/render";
+import { statusIndex } from "@/lib/status-flow";
 import { adminClient } from "@/lib/supabase/admin";
 import {
   deliveryVendorSchema,
@@ -424,6 +427,87 @@ const SIGNED_URL_SECONDS = 300;
 const orderIdSchema = z.string().uuid("That is not a valid order.");
 const poIdSchema = z.string().uuid("That is not a valid document.");
 
+type Connection = typeof db | Transaction<DB>;
+
+type MeshGenerationSnapshot = {
+  measurementsJson: string;
+  currentPoIds: string[];
+  orderReference: string | null;
+  poCustomerReference: string | null;
+  deliveryVendorId: string | null;
+};
+
+/**
+ * A stable fingerprint of everything a flagged mesh generation must not outrun.
+ *
+ * The measurement timestamps are cast in Postgres rather than passed through a
+ * JS Date so the comparison keeps the database's microsecond precision. The
+ * current document ids are part of the fingerprint because they are the
+ * generation lineage: if another publish lands first, this attempt is outdated
+ * even when the measurements themselves have not moved. The three editable PO
+ * details are included because they can legally change while the PDFs are being
+ * rendered, and the document must not silently mix values from two moments.
+ */
+async function meshGenerationSnapshot(
+  executor: Connection,
+  orderId: string,
+): Promise<MeshGenerationSnapshot> {
+  const order = await executor
+    .selectFrom("orders")
+    .select(["order_reference", "po_customer_reference", "delivery_vendor_id"])
+    .where("id", "=", orderId)
+    .executeTakeFirst();
+  if (!order) throw new AuthoredError("That order no longer exists.");
+
+  const currentPos = await executor
+    .selectFrom("manufacture_pos")
+    .select("id")
+    .where("order_id", "=", orderId)
+    .where("superseded_at", "is", null)
+    .orderBy("id", "asc")
+    .execute();
+  const measurements = await executor
+    .selectFrom("manufacture_measurements")
+    .select([
+      "mesh_panel_id",
+      "mfg_width_cm",
+      "mfg_height_cm",
+      "mfg_split_left_cm",
+      "mfg_split_right_cm",
+      sql<string>`confirmed_at::text`.as("confirmed_at_text"),
+      sql<string>`updated_at::text`.as("updated_at_text"),
+    ])
+    .where("order_id", "=", orderId)
+    .where("mesh_panel_id", "is not", null)
+    .orderBy("mesh_panel_id", "asc")
+    .execute();
+
+  return {
+    measurementsJson: JSON.stringify(measurements),
+    currentPoIds: currentPos.map((row) => row.id).sort(),
+    orderReference: order.order_reference ?? null,
+    poCustomerReference: order.po_customer_reference ?? null,
+    deliveryVendorId: order.delivery_vendor_id ?? null,
+  };
+}
+
+function meshSnapshotDifference(
+  before: MeshGenerationSnapshot,
+  after: MeshGenerationSnapshot,
+): "overlap" | "measurements" | "details" | null {
+  if (before.measurementsJson !== after.measurementsJson) return "measurements";
+  const sameCurrentPos =
+    before.currentPoIds.length === after.currentPoIds.length &&
+    before.currentPoIds.every((id, index) => id === after.currentPoIds[index]);
+  if (!sameCurrentPos) return "overlap";
+  if (
+    before.orderReference !== after.orderReference ||
+    before.poCustomerReference !== after.poCustomerReference ||
+    before.deliveryVendorId !== after.deliveryVendorId
+  ) return "details";
+  return null;
+}
+
 /**
  * Generate one 采购订单 per vendor for an order, from its frozen measurements.
  *
@@ -460,6 +544,15 @@ export async function generateOrderPos(
     .where("id", "=", parsedId)
     .executeTakeFirst();
   const useMeshPo = order?.product_line === "mesh" && order.mesh_po_enabled === true;
+
+  // Take the mesh generation fingerprint BEFORE loading the rows that are
+  // rendered. If an amendment, an overlapping generation, or an edit to the
+  // printable order details lands anywhere after this point, the fingerprint
+  // re-read under the final order lock cannot match, so a PDF rendered from
+  // the old state is never published as current.
+  const startingMeshSnapshot = useMeshPo
+    ? await meshGenerationSnapshot(db, parsedId)
+    : null;
 
   // PO numbering is manual for now. The loader rejects an unset number rather
   // than silently allocating a random reference.
@@ -508,6 +601,12 @@ export async function generateOrderPos(
     }),
   );
 
+  const uploadedPaths: string[] = [];
+  // Set only after the transaction callback has completed every write. An
+  // error before then is a definite pre-commit failure and the transaction is
+  // rolled back; an error after it can be a lost COMMIT acknowledgement, in
+  // which case the rows may exist and the storage objects must not be removed.
+  let publishCallbackFinished = false;
   try {
     // The user's own session, not the service-role client: the bucket's RLS
     // The service-role client, deliberately, and NOT the user's session.
@@ -540,9 +639,63 @@ export async function generateOrderPos(
       if (error) {
         throw new Error(userMessage(error, "Could not store the purchase order."));
       }
+      uploadedPaths.push(document.path);
     }
 
+    // For a flagged mesh order, the order lock is deliberately taken only after
+    // rendering and storage: external I/O must never run inside a database lock.
+    // Publishing is then serialized with amendments, reverts, reconfirmations,
+    // and another generation, and the fingerprint proves the PDFs rendered
+    // above still describe the state in the database. Legacy generation keeps
+    // its original narrower transaction — the lock and snapshot are mesh-only.
     await db.transaction().execute(async (trx) => {
+      if (useMeshPo) {
+        const lockedOrder = await trx
+          .selectFrom("orders")
+          .select(["current_status", "product_line", "mesh_po_enabled"])
+          .where("id", "=", parsedId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!lockedOrder) throw new AuthoredError("That order no longer exists.");
+
+        const stillMeshPo =
+          lockedOrder.product_line === "mesh" &&
+          lockedOrder.mesh_po_enabled === true;
+        if (
+          !stillMeshPo ||
+          statusIndex(lockedOrder.current_status) < statusIndex("po_ready")
+        ) {
+          throw new AuthoredError(
+            "This mesh order changed while the purchase orders were being generated. Review it in the manufacturing workspace and generate again.",
+          );
+        }
+        if (!startingMeshSnapshot) {
+          throw new AuthoredError(
+            "This mesh order changed while the purchase orders were being generated. Review it in the manufacturing workspace and generate again.",
+          );
+        }
+        const currentMeshSnapshot = await meshGenerationSnapshot(trx, parsedId);
+        const difference = meshSnapshotDifference(
+          startingMeshSnapshot,
+          currentMeshSnapshot,
+        );
+        if (difference === "overlap") {
+          throw new AuthoredError(
+            "Another purchase order generation finished while these were being generated. Refresh, review the current files, and generate again only if they are not the files you expected.",
+          );
+        }
+        if (difference === "measurements") {
+          throw new AuthoredError(
+            "The frozen mesh measurements changed while the purchase orders were being generated. Review the current measurements and generate again.",
+          );
+        }
+        if (difference === "details") {
+          throw new AuthoredError(
+            "The PO details changed while the purchase orders were being generated. Refresh and review the order before generating again.",
+          );
+        }
+      }
+
       // Supersede, never delete. Same instant as the new documents' generated_at,
       // so the record never shows a gap with no document in force.
       await trx
@@ -568,8 +721,34 @@ export async function generateOrderPos(
           })),
         )
         .execute();
+      publishCallbackFinished = true;
     });
   } catch (e) {
+    // Cleanup is safe only for a definite pre-commit failure of THIS flagged
+    // mesh attempt. Once the transaction callback has finished, a failure can
+    // be a lost commit acknowledgement: the rows may already exist, and removing
+    // the objects would orphan the published documents. Non-mesh generation
+    // keeps its previous no-cleanup behaviour exactly.
+    if (
+      useMeshPo &&
+      !publishCallbackFinished &&
+      uploadedPaths.length > 0
+    ) {
+      try {
+        const { error: cleanupError } = await adminClient().storage
+          .from(PO_BUCKET)
+          .remove(uploadedPaths);
+        if (cleanupError) {
+          console.error("purchase-order orphan cleanup failed:", cleanupError.message);
+        }
+      } catch (cleanupError) {
+        console.error(
+          "purchase-order orphan cleanup failed:",
+          cleanupError instanceof Error ? cleanupError.message : cleanupError,
+        );
+      }
+    }
+    if (e instanceof AuthoredError) throw new Error(e.message);
     throw new Error(userMessage(e, "Could not generate the purchase orders."));
   }
 

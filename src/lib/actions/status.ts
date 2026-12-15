@@ -87,7 +87,7 @@ export async function advanceOrderStatus(input: unknown) {
   await db.transaction().execute(async (trx) => {
     const order = await trx
       .selectFrom("orders")
-      .select(["current_status", "is_draft", "stage", "price_quoted_cents", "deposit_cents"])
+      .select(["current_status", "is_draft", "stage", "price_quoted_cents", "deposit_cents", "product_line", "mesh_po_enabled"])
       .where("id", "=", parsed.orderId)
       .forUpdate()
       .executeTakeFirst();
@@ -100,6 +100,19 @@ export async function advanceOrderStatus(input: unknown) {
     }
     if (order.current_status !== parsed.expectedStatus) {
       throw new UserFacingError("Order status already changed. Refresh and try again.");
+    }
+    // A flagged mesh order's two manufacturing transitions carry extra
+    // invariants — frozen measurements into PO Ready, and a current mesh PO
+    // into Sent to Vendor. Those live in the manufacturing workspace actions;
+    // the generic one-click advance must not bypass them.
+    if (
+      order.product_line === "mesh" &&
+      order.mesh_po_enabled === true &&
+      (order.current_status === "deposit_received" || order.current_status === "po_ready")
+    ) {
+      throw new UserFacingError(
+        "Use the manufacturing workspace for this mesh order. Measurements and the vendor handoff must be confirmed there.",
+      );
     }
     if (order.current_status === "deposit_received" && await depositPaymentInFlight(trx, parsed.orderId)) {
       throw new UserFacingError(PAYMENT_IN_FLIGHT_MESSAGE);

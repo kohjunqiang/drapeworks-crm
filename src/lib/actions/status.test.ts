@@ -68,7 +68,7 @@ type RawShipmentRow = {
 
 function setupOrder(
   currentStatus = "installation_completed",
-  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number; paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null }; declinedAt?: Date | null; insertError?: unknown; insertErrorStatus?: string } = {},
+  opts: { shipments?: RawShipmentRow[]; booking?: boolean; quotation?: Record<string, unknown> | null; total?: number; deposit?: number; paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null }; declinedAt?: Date | null; insertError?: unknown; insertErrorStatus?: string; productLine?: "curtain" | "blind" | "mesh"; meshPoEnabled?: boolean } = {},
 ) {
   const state = { status: currentStatus };
   const values = vi.fn();
@@ -96,6 +96,8 @@ function setupOrder(
           is_draft: false,
           declined_at: opts.declinedAt ?? null,
           stage: opts.declinedAt ? "declined" : ["order_recorded", "quotation_sent"].includes(state.status) ? "quote" : "order",
+          product_line: opts.productLine ?? "curtain",
+          mesh_po_enabled: opts.meshPoEnabled ?? false,
           appointment_id: null,
           lead_id: null,
         });
@@ -306,6 +308,52 @@ describe("order completion payment gate", () => {
     const { values } = setupOrder("deposit_received");
     await advanceOrderStatus({ orderId, expectedStatus: "deposit_received" });
     expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "po_ready", note: null }));
+  });
+});
+
+describe("flagged mesh manufacture transitions", () => {
+  const flaggedMesh = { productLine: "mesh" as const, meshPoEnabled: true };
+
+  it.each(["deposit_received", "po_ready"] as const)(
+    "rejects the generic advance out of %s under the order lock",
+    async (expectedStatus) => {
+      const { trx, lockedTables } = setupOrder(expectedStatus, flaggedMesh);
+
+      await expect(advanceOrderStatus({ orderId, expectedStatus }))
+        .rejects.toThrow(/manufacturing workspace/i);
+
+      expect(lockedTables[0]).toBe("orders");
+      expect(trx.insertInto).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns the same refusal through the UI wrapper", async () => {
+    setupOrder("po_ready", flaggedMesh);
+
+    await expect(advanceOrderStatusUi({ orderId, expectedStatus: "po_ready" }))
+      .resolves.toEqual({
+        ok: false,
+        error: expect.stringMatching(/manufacturing workspace/i),
+      });
+  });
+
+  it("keeps the generic advance for an unflagged mesh order", async () => {
+    const { values } = setupOrder("deposit_received", {
+      productLine: "mesh",
+      meshPoEnabled: false,
+    });
+
+    await advanceOrderStatus({ orderId, expectedStatus: "deposit_received" });
+
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "po_ready" }));
+  });
+
+  it("leaves a flagged mesh order's later transitions unchanged", async () => {
+    const { values } = setupOrder("fulfilment", flaggedMesh);
+
+    await advanceOrderStatus({ orderId, expectedStatus: "fulfilment" });
+
+    expect(values).toHaveBeenCalledWith(expect.objectContaining({ status: "installation_completed" }));
   });
 });
 

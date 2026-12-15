@@ -36,7 +36,8 @@ import {
 } from "@/lib/db/mesh-catalogue";
 import { loadDeliveryVendors, loadOrderPos } from "@/lib/db/procurement";
 import { buildPos } from "@/lib/po/build";
-import { loadPoInput } from "@/lib/po/load";
+import { buildMeshPos } from "@/lib/po/mesh-build";
+import { loadMeshPoInput, loadPoInput } from "@/lib/po/load";
 import {
   overlapTrackOrderText,
   trackOrderText,
@@ -165,6 +166,7 @@ export default async function ManufacturePage({
       "orders.freight_mode as freight_mode",
       "orders.delivery_vendor_id as delivery_vendor_id",
       "orders.product_line as product_line",
+      "orders.mesh_po_enabled as mesh_po_enabled",
       "customers.name as customer_name",
       "orders.stage as stage",
     ])
@@ -286,22 +288,64 @@ function VendorHandoffCard({
   orderId,
   status,
   productLine,
+  meshPoEnabled,
   hasCurrentPos,
   hasDocuments,
+  currentMeshPoIds,
   problems,
 }: {
   orderId: string;
   status: FulfilmentStatus;
   productLine: ProductLine;
+  meshPoEnabled: boolean;
   hasCurrentPos: boolean;
   hasDocuments: boolean;
+  currentMeshPoIds: string[];
   problems: string[];
 }) {
   const handoffConfirmed = statusIndex(status) >= statusIndex("sent_to_vendor");
-  const vendorFilesReady = productLine === "mesh" || hasCurrentPos;
+  const manualMeshOrder = productLine === "mesh" && !meshPoEnabled;
+  const generatedMeshPo = productLine === "mesh" && meshPoEnabled;
+  const canGeneratePos = productLine !== "mesh" || generatedMeshPo;
+  const vendorFilesReady = manualMeshOrder || hasCurrentPos;
+  // Curtain and blind orders keep the pre-mesh generate rule and copy. Only
+  // a flagged mesh order splits first generation from a retry and offers
+  // recovery after the handoff, where a failed reissue otherwise strands it.
+  const legacyGenerate =
+    productLine !== "mesh" && status === "po_ready" &&
+    !vendorFilesReady && problems.length === 0;
+  const meshGenerateFirst =
+    generatedMeshPo && status === "po_ready" && !vendorFilesReady &&
+    !hasDocuments && problems.length === 0;
+  // Recovery is for a replacement that failed after the old file was
+  // superseded. At Sent to Vendor it is offered even when there is no history:
+  // an order flagged after handoff must not be stranded without a control.
+  // Known loader blockers still suppress it because pressing it would only
+  // reproduce the refusal already listed below.
+  const meshRetryGeneration =
+    generatedMeshPo && !vendorFilesReady && problems.length === 0 &&
+    ((status === "po_ready" && hasDocuments) || handoffConfirmed);
+  const meshMissingReplacementAfterHandoff =
+    generatedMeshPo && handoffConfirmed && !vendorFilesReady;
+  const meshRecoveryHeader = `${
+    hasDocuments
+      ? "The previous vendor handoff is recorded, but there is no current replacement mesh PO."
+      : "The previous vendor handoff is recorded, but there is no current mesh PO."
+  } ${
+    problems.length > 0
+      ? "Resolve the PO issues below, then use Retry generation and send the files to the vendor by hand."
+      : hasDocuments
+        ? "Retry generation, then send the revised files to the vendor by hand."
+        : "Use Retry generation, then send the files to the vendor by hand."
+  }`;
+  const meshRecoveryDetail = problems.length > 0
+    ? "Generation is not offered while these blockers are known to prevent it. Fix them, then use Retry generation."
+    : hasDocuments
+      ? "The superseded files below are history only, not current replacements. Generation does not send anything; send the revised files manually."
+      : "No mesh purchase-order history is available. Generation does not send anything; send the generated files manually.";
   const steps = [
     { label: "Measurements finalized", done: true },
-    { label: productLine === "mesh" ? "Manual order reviewed" : "Vendor files ready", done: vendorFilesReady },
+    { label: manualMeshOrder ? "Manual order reviewed" : "Vendor files ready", done: vendorFilesReady },
     { label: "Handoff confirmed", done: handoffConfirmed },
   ];
 
@@ -311,7 +355,9 @@ function VendorHandoffCard({
         <h2 className="text-base font-semibold text-slate-900">Vendor handoff</h2>
         <p className="mt-0.5 text-xs text-slate-500">
           {handoffConfirmed
-            ? "Handoff is confirmed. The files recorded for the vendor are available below."
+            ? meshMissingReplacementAfterHandoff
+              ? meshRecoveryHeader
+              : "Handoff is confirmed. The files recorded for the vendor are available below."
             : vendorFilesReady
               ? "Files are ready. Review or share them below, then confirm the manual handoff."
               : "Prepare the vendor files, review them, then confirm they were sent."}
@@ -341,12 +387,16 @@ function VendorHandoffCard({
       <div className="flex flex-col gap-3 border-t border-slate-200 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5">
         <p className="text-xs text-slate-500">
           {handoffConfirmed
-            ? "Creating a revised PO does not send it; the new revision must be handed off again."
+            ? meshMissingReplacementAfterHandoff
+              ? meshRecoveryDetail
+              : "Creating a revised PO does not send it; the new revision must be handed off again."
             : problems.length > 0
               ? "Resolve the PO issues listed below before continuing."
               : vendorFilesReady
                 ? "Generating and sending are separate: confirm only after every current file is sent."
-                : "Generation creates the files only—it does not contact the vendor."}
+                : generatedMeshPo && hasDocuments
+                  ? "The superseded files below are history only, not current replacements. Retry generation, then review every current replacement before handoff."
+                  : "Generation creates the files only—it does not contact the vendor."}
         </p>
         <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
           {handoffConfirmed && (
@@ -354,19 +404,40 @@ function VendorHandoffCard({
               ✓ Sent to vendor
             </span>
           )}
-          {productLine !== "mesh" && vendorFilesReady && (
+          {canGeneratePos && vendorFilesReady && (
             <PoGenerationButton
               orderId={orderId}
               hasDocuments={hasDocuments}
               variant="secondary"
+              meshPo={generatedMeshPo}
               label={handoffConfirmed ? "Create revised POs" : "Regenerate POs"}
             />
           )}
-          {status === "po_ready" && !vendorFilesReady && problems.length === 0 && (
+          {legacyGenerate && (
             <PoGenerationButton orderId={orderId} hasDocuments={hasDocuments} />
           )}
+          {meshRetryGeneration && (
+            <PoGenerationButton
+              orderId={orderId}
+              hasDocuments={hasDocuments}
+              meshPo
+              label="Retry generation"
+            />
+          )}
+          {meshGenerateFirst && (
+            <PoGenerationButton
+              orderId={orderId}
+              hasDocuments={hasDocuments}
+              meshPo
+            />
+          )}
           {status === "po_ready" && vendorFilesReady && (
-            <SendToVendorButton orderId={orderId} />
+            <SendToVendorButton
+              key={generatedMeshPo ? currentMeshPoIds.join("|") : "legacy"}
+              orderId={orderId}
+              meshPo={generatedMeshPo}
+              reviewedPoIds={currentMeshPoIds}
+            />
           )}
         </div>
       </div>
@@ -387,6 +458,7 @@ type OrderHeader = {
   delivery_vendor_id: string | null;
   customer_name: string;
   product_line: ProductLine;
+  mesh_po_enabled: boolean;
 };
 
 function Shell({
@@ -714,16 +786,28 @@ async function FrozenView({
   // there are none. Asking both every time is what lets the screen say "these
   // are stale and here is what is blocking a fresh one", which is the state an
   // amendment leaves behind when generation refuses.
-  const [poRows, poLoad, trackOrder] = await Promise.all([
+  const generatedMeshPo =
+    order.product_line === "mesh" && order.mesh_po_enabled === true;
+  const generatedAt = new Date();
+  const [poRows, legacyPoLoad, meshPoLoad, trackOrder] = await Promise.all([
     loadOrderPos(orderId),
-    loadPoInput(orderId, new Date()),
+    generatedMeshPo
+      ? Promise.resolve(null)
+      : loadPoInput(orderId, generatedAt),
+    generatedMeshPo
+      ? loadMeshPoInput(orderId, generatedAt)
+      : Promise.resolve(null),
     loadTrackOrder(orderId),
   ]);
-  const poProblems = order.product_line === "mesh"
-    ? []
-    : poLoad.input
-      ? buildPos(poLoad.input).problems
-      : poLoad.problems;
+  const poProblems = generatedMeshPo
+    ? meshPoLoad!.input
+      ? buildMeshPos(meshPoLoad!.input).problems
+      : meshPoLoad!.problems
+    : order.product_line === "mesh"
+      ? []
+      : legacyPoLoad!.input
+        ? buildPos(legacyPoLoad!.input).problems
+        : legacyPoLoad!.problems;
   const pos: PoListItem[] = poRows.map((row) => ({
     id: row.id,
     category: row.category,
@@ -736,7 +820,18 @@ async function FrozenView({
       : null,
     notes: row.notes,
   }));
-  const hasCurrentPos = pos.some((po) => po.supersededLabel === null);
+  const hasCurrentPos = generatedMeshPo
+    ? pos.some((po) => po.supersededLabel === null && po.category === "mesh")
+    : pos.some((po) => po.supersededLabel === null);
+  const currentMeshPoIds = generatedMeshPo
+    ? pos
+        .filter((po) => po.supersededLabel === null && po.category === "mesh")
+        .map((po) => po.id)
+        .sort()
+    : [];
+  const hasDocumentHistory = generatedMeshPo
+    ? pos.some((po) => po.category === "mesh")
+    : pos.length > 0;
 
   // Built on the server so the page ships the finished text: what is copied is
   // exactly what is on screen, with no second assembly in the browser.
@@ -787,8 +882,10 @@ async function FrozenView({
         orderId={orderId}
         status={status}
         productLine={order.product_line}
+        meshPoEnabled={order.mesh_po_enabled}
         hasCurrentPos={hasCurrentPos}
-        hasDocuments={pos.length > 0}
+        hasDocuments={hasDocumentHistory}
+        currentMeshPoIds={currentMeshPoIds}
         problems={poProblems}
       />
       <PoDetailsSection
@@ -808,7 +905,13 @@ async function FrozenView({
                 </p>
               </div>
               {canAmend && amendLines.length > 0 && (
-                <AmendDialog orderId={orderId} lines={amendLines} />
+                <AmendDialog
+                  orderId={orderId}
+                  status={status}
+                  lines={amendLines}
+                  meshPo={generatedMeshPo}
+                  hasDocuments={hasDocumentHistory}
+                />
               )}
             </div>
             <FrozenMeasurements rooms={rooms} />
@@ -816,7 +919,7 @@ async function FrozenView({
         )}
       />
       <div className="mb-4">
-        {order.product_line === "mesh" ? (
+        {order.product_line === "mesh" && !generatedMeshPo ? (
           <section className="rounded-lg border border-slate-200 bg-white p-4">
             <h2 className="text-sm font-semibold text-slate-800">Mesh vendor order</h2>
             <p className="mt-1 text-xs text-slate-500">
@@ -833,12 +936,27 @@ async function FrozenView({
             )}
           </section>
         ) : (
-          <PoList
-            pos={pos}
-            problems={poProblems}
-            hasCurtains={lines.some((line) => line.line === "curtain")}
-            hasBlinds={lines.some((line) => line.line === "blind")}
-          />
+          <>
+            {generatedMeshPo && vendorDecidesNotes.length > 0 && (
+              <section className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
+                <h2 className="text-sm font-semibold text-amber-900">Mesh vendor notes</h2>
+                <ul className="mt-1 space-y-1 text-xs text-amber-900">
+                  {vendorDecidesNotes.map((note) => (
+                    <li key={note}>{note}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
+            <PoList
+              pos={pos}
+              problems={poProblems}
+              hasCurtains={lines.some((line) => line.line === "curtain")}
+              hasBlinds={lines.some((line) => line.line === "blind")}
+              hasMesh={generatedMeshPo}
+              meshPo={generatedMeshPo}
+              isAdmin={canAmend}
+            />
+          </>
         )}
       </div>
       {/* Nothing at all on a blinds-only or mesh order: there are no rails to

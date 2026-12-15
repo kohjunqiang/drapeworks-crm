@@ -9,6 +9,16 @@ const mocks = vi.hoisted(() => ({
   loadMeshDrawRules: vi.fn(),
   materializeShipmentManifest: vi.fn(),
   generateOrderPos: vi.fn(),
+  loadPoInput: vi.fn(),
+  loadMeshPoInput: vi.fn(),
+  buildPos: vi.fn(),
+  buildMeshPos: vi.fn(),
+  renderPo: vi.fn(),
+  adminClient: vi.fn(),
+  storageUpload: vi.fn(),
+  storageRemove: vi.fn(),
+  dbOrder: undefined as Record<string, unknown> | undefined,
+  dbRows: {} as Record<string, Record<string, unknown>[]>,
   orderStage: "order",
 }));
 vi.mock("server-only", () => ({}));
@@ -20,11 +30,17 @@ vi.mock("@/lib/auth/require-role", () => ({
 // Phase 18 visibility: an ops session reads the job's stage before acting.
 vi.mock("@/lib/db/kysely", () => ({ db: {
   transaction: mocks.transaction,
-  selectFrom: () => {
+  selectFrom: (table: string) => {
     const chain: Record<string, unknown> = {};
     chain.select = () => chain;
+    chain.selectAll = () => chain;
     chain.where = () => chain;
-    chain.executeTakeFirst = async () => ({ stage: mocks.orderStage });
+    chain.orderBy = () => chain;
+    chain.executeTakeFirst = async () =>
+      table === "orders"
+        ? { ...(mocks.dbOrder ?? {}), stage: mocks.orderStage }
+        : mocks.dbRows[table]?.[0];
+    chain.execute = async () => mocks.dbRows[table] ?? [];
     return chain;
   },
 } }));
@@ -35,18 +51,39 @@ vi.mock("@/lib/manufacture/load", () => ({
 vi.mock("@/lib/db/mesh-catalogue", () => ({
   loadMeshDrawRules: mocks.loadMeshDrawRules,
 }));
+vi.mock("@/lib/db/window-addons", () => ({ loadWindowCalcAddons: vi.fn() }));
 vi.mock("@/lib/logistics/load", () => ({
   materializeShipmentManifest: mocks.materializeShipmentManifest,
 }));
+vi.mock("@/lib/po/load", () => ({
+  loadPoInput: mocks.loadPoInput,
+  loadMeshPoInput: mocks.loadMeshPoInput,
+}));
+vi.mock("@/lib/po/build", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/po/build")>()),
+  buildPos: mocks.buildPos,
+}));
+vi.mock("@/lib/po/mesh-build", () => ({ buildMeshPos: mocks.buildMeshPos }));
+vi.mock("@/lib/po/render", () => ({ renderPo: mocks.renderPo }));
+vi.mock("@/lib/supabase/admin", () => ({ adminClient: mocks.adminClient }));
 vi.mock("./procurement", () => ({ generateOrderPos: mocks.generateOrderPos }));
 
 import type { ManufactureLine } from "@/lib/manufacture/load";
-import { amendManufactureMeasurements, confirmManufactureMeasurements } from "./manufacture";
+import {
+  amendManufactureMeasurements,
+  confirmManufactureMeasurements,
+  markOrderSentToVendor,
+} from "./manufacture";
 
 const orderId = "a31fd642-0fe2-4066-9762-880b0e023471";
 const windowId1 = "11111111-1111-4111-8111-111111111111";
 const windowId2 = "22222222-2222-4222-8222-222222222222";
 const panelId = "33333333-3333-4333-8333-333333333333";
+const meshPoIdA = "44444444-4444-4444-8444-444444444444";
+const meshPoIdB = "55555555-5555-4555-8555-555555555555";
+const meshPoIdVendor2 = "66666666-6666-4666-8666-666666666666";
+const blindPoId = "77777777-7777-4777-8777-777777777777";
+const meshPoBeforeAmendId = "88888888-8888-4888-8888-888888888888";
 
 type Where = [string, string, unknown];
 
@@ -72,29 +109,61 @@ type RecordedUpdate = {
 
 type Write = RecordedInsert | RecordedUpdate;
 
+type ManufacturePoRow = {
+  id: string;
+  category: "day" | "night" | "blind" | "mesh" | null;
+  superseded_at?: Date | null;
+};
+
 function setupOrder(
   currentStatus = "deposit_received",
   measurements: Record<string, unknown>[] = [],
   paymentLedger?: { payment_state: string | null; claim_token: string | null; claim_kind: string | null },
+  options: {
+    productLine?: "curtain" | "blind" | "mesh";
+    meshPoEnabled?: boolean;
+    manufacturePos?: ManufacturePoRow[];
+  } = {},
 ) {
   const writes: Write[] = [];
   const lockedTables: string[] = [];
   const trx = {
     selectFrom: (table: string) => {
+      const wheres: Where[] = [];
       const chain: Record<string, unknown> = {
         select: () => chain,
-        where: () => chain,
+        where: (lhs: string, op: string, rhs: unknown) => {
+          wheres.push([lhs, op, rhs]);
+          return chain;
+        },
         forUpdate: () => {
           lockedTables.push(table);
           return chain;
         },
         executeTakeFirst: async () =>
           table === "orders"
-            ? { current_status: currentStatus }
+            ? {
+                current_status: currentStatus,
+                product_line: options.productLine ?? "curtain",
+                mesh_po_enabled: options.meshPoEnabled ?? false,
+              }
             : table === "order_invoice_ledger"
               ? paymentLedger ?? undefined
               : undefined,
-        execute: async () => table === "manufacture_measurements" ? measurements : [],
+        execute: async () => {
+          if (table === "manufacture_measurements") return measurements;
+          if (table === "manufacture_pos") {
+            return (options.manufacturePos ?? []).filter((row) =>
+              wheres.every(([lhs, op, rhs]) => {
+                if (!(lhs in row)) return true;
+                if (op === "=") return row[lhs as keyof ManufacturePoRow] === rhs;
+                if (op === "is") return row[lhs as keyof ManufacturePoRow] === rhs;
+                return true;
+              })
+            );
+          }
+          return [];
+        },
       };
       return chain;
     },
@@ -150,7 +219,14 @@ function setupOrder(
               record.wheres.push([lhs, op, rhs]);
               return chain;
             },
-            execute: async () => [],
+            execute: async () => {
+              if (table === "manufacture_pos" && set.superseded_at instanceof Date) {
+                for (const row of options.manufacturePos ?? []) {
+                  if (row.superseded_at == null) row.superseded_at = set.superseded_at;
+                }
+              }
+              return [];
+            },
           };
           return chain;
         },
@@ -256,6 +332,18 @@ beforeEach(() => {
   mocks.requireRole.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
   mocks.loadAllowanceBook.mockResolvedValue(allowanceBook);
   mocks.loadMeshDrawRules.mockResolvedValue({});
+  mocks.dbOrder = undefined;
+  mocks.dbRows = {};
+  mocks.storageUpload.mockResolvedValue({ error: null });
+  mocks.storageRemove.mockResolvedValue({ error: null });
+  mocks.adminClient.mockReturnValue({
+    storage: {
+      from: () => ({
+        upload: mocks.storageUpload,
+        remove: mocks.storageRemove,
+      }),
+    },
+  });
   mocks.orderStage = "order";
 });
 
@@ -269,6 +357,424 @@ describe("ops visibility", () => {
     setupOrder();
     await expect(confirmManufactureMeasurements(payloadFor(lines))).rejects.toThrow("Order not found");
     expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+});
+
+describe("markOrderSentToVendor mesh purchase-order gate", () => {
+  const meshPo = {
+    id: meshPoIdA,
+    category: "mesh" as const,
+    superseded_at: null,
+  };
+  const secondVendorMeshPo = {
+    id: meshPoIdVendor2,
+    category: "mesh" as const,
+    superseded_at: null,
+  };
+
+  function setupMeshOrder(
+    manufacturePos: ManufacturePoRow[],
+    meshPoEnabled = true,
+  ) {
+    return setupOrder("po_ready", [], undefined, {
+      productLine: "mesh",
+      meshPoEnabled,
+      manufacturePos,
+    });
+  }
+
+  beforeEach(() => {
+    mocks.materializeShipmentManifest.mockResolvedValue(["mesh"]);
+  });
+
+  it("refuses a flagged mesh order with no mesh purchase order before the manifest or status write", async () => {
+    const { writes } = setupMeshOrder([]);
+
+    await expect(markOrderSentToVendor(orderId, [meshPoIdA])).rejects.toThrow(/mesh purchase order/i);
+
+    expect(mocks.materializeShipmentManifest).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses a flagged mesh order whose mesh purchase order has been superseded", async () => {
+    const { writes } = setupMeshOrder([
+      { ...meshPo, superseded_at: new Date("2026-12-01T10:00:00Z") },
+    ]);
+
+    await expect(markOrderSentToVendor(orderId, [meshPoIdA])).rejects.toThrow(/mesh purchase order/i);
+
+    expect(mocks.materializeShipmentManifest).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses a flagged mesh order when the current purchase order is for another category", async () => {
+    const { writes } = setupMeshOrder([
+      { id: blindPoId, category: "blind", superseded_at: null },
+    ]);
+
+    await expect(markOrderSentToVendor(orderId, [blindPoId])).rejects.toThrow(/mesh purchase order/i);
+
+    expect(mocks.materializeShipmentManifest).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it("accepts a flagged mesh order when the reviewed id exactly matches the current mesh purchase order", async () => {
+    const { writes } = setupMeshOrder([meshPo]);
+
+    await markOrderSentToVendor(orderId, [meshPoIdA]);
+
+    expect(mocks.materializeShipmentManifest).toHaveBeenCalled();
+    expect(writes).toContainEqual(
+      expect.objectContaining({
+        kind: "insert",
+        table: "order_status_events",
+        values: expect.objectContaining({ status: "sent_to_vendor" }),
+      }),
+    );
+  });
+
+  it("accepts the exact reviewed set when two vendors have current mesh purchase orders", async () => {
+    const { writes } = setupMeshOrder([meshPo, secondVendorMeshPo]);
+
+    await markOrderSentToVendor(orderId, [meshPoIdVendor2, meshPoIdA]);
+
+    expect(mocks.materializeShipmentManifest).toHaveBeenCalled();
+    expect(writes).toContainEqual(
+      expect.objectContaining({
+        kind: "insert",
+        table: "order_status_events",
+        values: expect.objectContaining({ status: "sent_to_vendor" }),
+      }),
+    );
+  });
+
+  it("refuses stale reviewed revision A after replacement B becomes current, with no manifest or status event", async () => {
+    const { writes } = setupMeshOrder([
+      { ...meshPo, id: meshPoIdB },
+    ]);
+
+    await expect(markOrderSentToVendor(orderId, [meshPoIdA])).rejects.toThrow(/refresh.*review|review.*refresh/i);
+
+    expect(mocks.materializeShipmentManifest).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses a flagged mesh handoff that omits the reviewed purchase-order ids", async () => {
+    const { writes } = setupMeshOrder([meshPo]);
+
+    await expect(markOrderSentToVendor(orderId)).rejects.toThrow(/review the current mesh purchase orders/i);
+
+    expect(mocks.materializeShipmentManifest).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses when one of two vendors is missing from the reviewed set", async () => {
+    const { writes } = setupMeshOrder([meshPo, secondVendorMeshPo]);
+
+    await expect(markOrderSentToVendor(orderId, [meshPoIdA])).rejects.toThrow(/refresh.*review|review.*refresh/i);
+
+    expect(mocks.materializeShipmentManifest).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it("rejects duplicate reviewed purchase-order ids", async () => {
+    const { writes } = setupMeshOrder([meshPo]);
+
+    await expect(
+      markOrderSentToVendor(orderId, [meshPoIdA, meshPoIdA]),
+    ).rejects.toThrow(/duplicate/i);
+
+    expect(mocks.materializeShipmentManifest).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it("rejects a malformed reviewed purchase-order id with the input validation", async () => {
+    setupMeshOrder([meshPo]);
+
+    await expect(
+      markOrderSentToVendor(orderId, ["po-mesh-current"]),
+    ).rejects.toThrow(/valid purchase order/i);
+
+    expect(mocks.transaction).not.toHaveBeenCalled();
+  });
+
+  it("keeps the one-argument API for a legacy curtain order", async () => {
+    const { writes } = setupOrder("po_ready", [], undefined, {
+      productLine: "curtain",
+      manufacturePos: [{ id: blindPoId, category: "day", superseded_at: null }],
+    });
+
+    await markOrderSentToVendor(orderId);
+
+    expect(mocks.materializeShipmentManifest).toHaveBeenCalled();
+    expect(writes).toContainEqual(
+      expect.objectContaining({
+        kind: "insert",
+        table: "order_status_events",
+        values: expect.objectContaining({ status: "sent_to_vendor" }),
+      }),
+    );
+  });
+
+  it("keeps the legacy exemption and one-argument API for an unflagged mesh order", async () => {
+    const { writes } = setupMeshOrder([], false);
+
+    await markOrderSentToVendor(orderId);
+
+    expect(mocks.materializeShipmentManifest).toHaveBeenCalled();
+    expect(writes).toContainEqual(
+      expect.objectContaining({
+        kind: "insert",
+        table: "order_status_events",
+        values: expect.objectContaining({ status: "sent_to_vendor" }),
+      }),
+    );
+  });
+});
+
+function meshMeasurementSnapshotRow(widthCm = 149) {
+  return {
+    mesh_panel_id: panelId,
+    mfg_width_cm: widthCm,
+    mfg_height_cm: 240,
+    mfg_split_left_cm: null,
+    mfg_split_right_cm: null,
+    confirmed_at_text: "2026-12-15 10:00:00+00",
+    updated_at_text: "2026-12-15 10:00:00+00",
+  };
+}
+
+function setupProcurementGeneration(options: {
+  initialMeasurements?: Record<string, unknown>[];
+  lockedMeasurements?: Record<string, unknown>[];
+  initialCurrentPoIds?: string[];
+  lockedCurrentPoIds?: string[];
+  lockedOrder?: Record<string, unknown>;
+  commitError?: Error;
+  productLine?: "curtain" | "mesh";
+  meshPoEnabled?: boolean;
+} = {}) {
+  const productLine = options.productLine ?? "mesh";
+  const meshPoEnabled = options.meshPoEnabled ?? true;
+  const initialMeasurements = options.initialMeasurements ?? [meshMeasurementSnapshotRow()];
+  const lockedMeasurements = options.lockedMeasurements ?? initialMeasurements;
+  const initialCurrentPos = (options.initialCurrentPoIds ?? []).map((id) => ({ id }));
+  const lockedCurrentPos = (options.lockedCurrentPoIds ?? options.initialCurrentPoIds ?? []).map((id) => ({ id }));
+  const order = {
+    current_status: "po_ready",
+    product_line: productLine,
+    mesh_po_enabled: meshPoEnabled,
+    order_reference: "PO-MESH-1",
+    po_customer_reference: "CUSTOMER-REF-1",
+    delivery_vendor_id: "99999999-9999-4999-8999-999999999999",
+  };
+  const lockedOrder = options.lockedOrder ?? order;
+  const writes: Write[] = [];
+  const lockedTables: string[] = [];
+
+  const trx = {
+    selectFrom: (table: string) => {
+      const chain: Record<string, unknown> = {};
+      chain.select = () => chain;
+      chain.selectAll = () => chain;
+      chain.where = () => chain;
+      chain.orderBy = () => chain;
+      chain.forUpdate = () => {
+        lockedTables.push(table);
+        return chain;
+      };
+      chain.executeTakeFirst = async () =>
+        table === "orders" ? lockedOrder : undefined;
+      chain.execute = async () => {
+        if (table === "manufacture_measurements") return lockedMeasurements;
+        if (table === "manufacture_pos") return lockedCurrentPos;
+        return [];
+      };
+      return chain;
+    },
+    insertInto: (table: string) => ({
+      values: (values: unknown) => {
+        writes.push({ kind: "insert", table, values, conflict: {} });
+        return { execute: async () => [] };
+      },
+    }),
+    updateTable: (table: string) => ({
+      set: (set: Record<string, unknown>) => {
+        writes.push({ kind: "update", table, set, wheres: [] });
+        const chain: Record<string, unknown> = {};
+        chain.where = () => chain;
+        chain.execute = async () => [];
+        return chain;
+      },
+    }),
+  };
+  mocks.transaction.mockReturnValue({
+    execute: async (callback: (tx: typeof trx) => unknown) => {
+      await callback(trx);
+      if (options.commitError) throw options.commitError;
+    },
+  });
+
+  mocks.dbOrder = order;
+  mocks.dbRows = {
+    manufacture_measurements: initialMeasurements,
+    manufacture_pos: initialCurrentPos,
+  };
+  const vendorId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const generatedDoc = {
+    vendor: { id: vendorId },
+    category: productLine === "mesh" ? "mesh" : "day",
+    poNumber: order.order_reference,
+    notes: null,
+  };
+  if (productLine === "mesh") {
+    mocks.loadMeshPoInput.mockResolvedValue({ input: { fixture: "mesh" }, problems: [] });
+    mocks.buildMeshPos.mockReturnValue({ problems: [], pos: [generatedDoc] });
+  } else {
+    mocks.loadPoInput.mockResolvedValue({ input: { fixture: "legacy" }, problems: [] });
+    mocks.buildPos.mockReturnValue({ problems: [], pos: [generatedDoc] });
+  }
+  mocks.renderPo.mockResolvedValue(new Uint8Array([1, 2, 3]));
+
+  return { writes, lockedTables };
+}
+
+async function actualGenerateOrderPos() {
+  const actual = await vi.importActual<typeof import("./procurement")>("./procurement");
+  return actual.generateOrderPos;
+}
+
+describe("generateOrderPos flagged mesh publish guard", () => {
+  it("publishes a flagged mesh generation when the locked snapshot still matches", async () => {
+    const { writes, lockedTables } = setupProcurementGeneration();
+    const generate = await actualGenerateOrderPos();
+
+    await expect(generate(orderId)).resolves.toEqual({ count: 1 });
+
+    expect(lockedTables).toContain("orders");
+    expect(writes).toContainEqual(
+      expect.objectContaining({ kind: "update", table: "manufacture_pos" }),
+    );
+    expect(writes).toContainEqual(
+      expect.objectContaining({ kind: "insert", table: "manufacture_pos" }),
+    );
+    expect(mocks.storageRemove).not.toHaveBeenCalled();
+  });
+
+  it("refuses to publish when frozen mesh measurements changed during generation, cleaning only this pre-commit upload", async () => {
+    setupProcurementGeneration({
+      lockedMeasurements: [meshMeasurementSnapshotRow(150)],
+    });
+    const generate = await actualGenerateOrderPos();
+
+    await expect(generate(orderId)).rejects.toThrow(/frozen mesh measurements changed/i);
+
+    expect(mocks.storageUpload).toHaveBeenCalledTimes(1);
+    expect(mocks.storageRemove).toHaveBeenCalledTimes(1);
+    expect(mocks.storageRemove).toHaveBeenCalledWith([
+      expect.stringMatching(new RegExp(`^pos/${orderId}/`)),
+    ]);
+  });
+
+  it("refuses an outdated overlapping generation when another generation publishes first", async () => {
+    const { writes, lockedTables } = setupProcurementGeneration({
+      initialCurrentPoIds: [],
+      lockedCurrentPoIds: [meshPoIdB],
+    });
+    const generate = await actualGenerateOrderPos();
+
+    await expect(generate(orderId)).rejects.toThrow(/another purchase order generation finished/i);
+
+    expect(lockedTables).toContain("orders");
+    expect(writes).toEqual([]);
+    expect(mocks.storageRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["order_reference", "PO-MESH-2"],
+    ["po_customer_reference", "CUSTOMER-REF-2"],
+    ["delivery_vendor_id", null],
+  ] as const)("refuses when the editable PO detail %s changes during generation", async (field, value) => {
+    const { writes } = setupProcurementGeneration({
+      lockedOrder: {
+        current_status: "po_ready",
+        product_line: "mesh",
+        mesh_po_enabled: true,
+        order_reference: "PO-MESH-1",
+        po_customer_reference: "CUSTOMER-REF-1",
+        delivery_vendor_id: "99999999-9999-4999-8999-999999999999",
+        [field]: value,
+      },
+    });
+    const generate = await actualGenerateOrderPos();
+
+    await expect(generate(orderId)).rejects.toThrow(/PO details changed/i);
+
+    expect(writes).toEqual([]);
+    expect(mocks.storageRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the original stale-generation error when orphan cleanup also fails", async () => {
+    setupProcurementGeneration({
+      lockedMeasurements: [meshMeasurementSnapshotRow(150)],
+    });
+    mocks.storageRemove.mockResolvedValueOnce({ error: { message: "cleanup unavailable" } });
+    const generate = await actualGenerateOrderPos();
+
+    await expect(generate(orderId)).rejects.toThrow(/frozen mesh measurements changed/i);
+
+    expect(mocks.storageRemove).toHaveBeenCalledTimes(1);
+  });
+
+  it("never removes uploaded objects when the publish commit outcome is ambiguous", async () => {
+    const { writes } = setupProcurementGeneration({
+      commitError: new Error("commit acknowledgement lost"),
+    });
+    const generate = await actualGenerateOrderPos();
+
+    await expect(generate(orderId)).rejects.toThrow(/commit acknowledgement lost/i);
+
+    expect(writes).toContainEqual(
+      expect.objectContaining({ kind: "insert", table: "manufacture_pos" }),
+    );
+    expect(mocks.storageRemove).not.toHaveBeenCalled();
+  });
+
+  it("leaves legacy non-mesh generation without the mesh lock or cleanup behaviour", async () => {
+    const { lockedTables } = setupProcurementGeneration({
+      productLine: "curtain",
+      meshPoEnabled: false,
+      commitError: new Error("commit acknowledgement lost"),
+    });
+    const generate = await actualGenerateOrderPos();
+
+    await expect(generate(orderId)).rejects.toThrow(/commit acknowledgement lost/i);
+
+    expect(lockedTables).not.toContain("orders");
+    expect(mocks.storageRemove).not.toHaveBeenCalled();
+  });
+});
+
+describe("mesh PO vendor note carry-forward", () => {
+  it("keeps current wording and uses only the newest superseded wording as a retry fallback", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/po/load")>("@/lib/po/load");
+    const vendor1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const vendor2 = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    const vendor3 = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+    const notes = actual.meshPoNotesByDocument([
+      // Rows are newest-first, as loadMeshPoInput orders them.
+      { vendor_id: vendor1, category: "mesh", notes: "current wording", superseded_at: null },
+      { vendor_id: vendor1, category: "mesh", notes: "older wording", superseded_at: new Date("2026-12-02T10:00:00Z") },
+      { vendor_id: vendor2, category: "mesh", notes: "newest superseded wording", superseded_at: new Date("2026-12-03T10:00:00Z") },
+      { vendor_id: vendor2, category: "mesh", notes: "oldest superseded wording", superseded_at: new Date("2026-12-01T10:00:00Z") },
+      { vendor_id: vendor3, category: "mesh", notes: null, superseded_at: null },
+      { vendor_id: vendor3, category: "mesh", notes: "must not resurrect", superseded_at: new Date("2026-12-02T10:00:00Z") },
+    ]);
+
+    expect(notes.get(`${vendor1}:mesh`)).toBe("current wording");
+    expect(notes.get(`${vendor2}:mesh`)).toBe("newest superseded wording");
+    expect(notes.get(`${vendor3}:mesh`)).toBeNull();
   });
 });
 
@@ -843,7 +1349,7 @@ describe("confirmManufactureMeasurements — track-only rails", () => {
 
 describe("amendManufactureMeasurements mesh draw rules", () => {
   const storedMesh = {
-    id: "stored-mesh",
+    id: "10101010-1010-4010-8010-101010101010",
     window_id: null,
     mesh_panel_id: panelId,
     source_width_cm: 149,
@@ -970,9 +1476,107 @@ describe("amendManufactureMeasurements mesh draw rules", () => {
   });
 });
 
+describe("amendManufactureMeasurements flagged mesh PO reissue", () => {
+  const storedMesh = {
+    id: "20202020-2020-4020-8020-202020202020",
+    window_id: null,
+    mesh_panel_id: panelId,
+    source_width_cm: 149,
+    source_height_cm: 240,
+    mfg_split_left_cm: null,
+    mfg_split_right_cm: null,
+  };
+
+  function setupMeshAmend(meshPoEnabled = true) {
+    mocks.loadManufactureLines.mockResolvedValue([
+      meshLine(panelId, 0, { widthCm: 149 }),
+    ]);
+    mocks.loadMeshDrawRules.mockResolvedValue(meshRules);
+    const currentPo: ManufacturePoRow = {
+      id: meshPoBeforeAmendId,
+      category: "mesh",
+      superseded_at: null,
+    };
+    const setup = setupOrder("po_ready", [storedMesh], undefined, {
+      productLine: "mesh",
+      meshPoEnabled,
+      manufacturePos: meshPoEnabled ? [currentPo] : [],
+    });
+    return { ...setup, currentPo };
+  }
+
+  const input = {
+    orderId,
+    reason: "site re-measure",
+    lines: [{ lineId: panelId, mfgWidthCm: 149.5, mfgHeightCm: 240 }],
+  };
+
+  it("locks the order, supersedes the mesh PO in the measurement transaction, and returns no warning after a successful reissue", async () => {
+    const { writes, lockedTables } = setupMeshAmend();
+
+    await expect(amendManufactureMeasurements(input)).resolves.toEqual({ poWarning: null });
+
+    expect(lockedTables[0]).toBe("orders");
+    expect(writes).toContainEqual(
+      expect.objectContaining({
+        kind: "update",
+        table: "manufacture_measurements",
+        set: expect.objectContaining({ mfg_width_cm: 149.5 }),
+      }),
+    );
+    expect(writes).toContainEqual(
+      expect.objectContaining({
+        kind: "update",
+        table: "manufacture_pos",
+        set: expect.objectContaining({ superseded_at: expect.any(Date) }),
+        wheres: expect.arrayContaining([
+          ["order_id", "=", orderId],
+          ["category", "=", "mesh"],
+          ["superseded_at", "is", null],
+        ]),
+      }),
+    );
+    expect(mocks.generateOrderPos).toHaveBeenCalledWith(orderId);
+  });
+
+  it("returns the reissue failure as a warning and leaves the stale PO unable to be marked sent", async () => {
+    const { writes } = setupMeshAmend();
+    mocks.generateOrderPos.mockRejectedValueOnce(new Error("storage unavailable"));
+    mocks.materializeShipmentManifest.mockResolvedValue(["mesh"]);
+
+    await expect(amendManufactureMeasurements(input)).resolves.toEqual({
+      poWarning: "storage unavailable",
+    });
+
+    // The measurement correction and its audit event are already committed;
+    // only the replacement document failed.
+    expect(writes).toContainEqual(
+      expect.objectContaining({ kind: "update", table: "manufacture_measurements" }),
+    );
+    expect(writes).toContainEqual(
+      expect.objectContaining({ kind: "insert", table: "order_status_events" }),
+    );
+
+    await expect(markOrderSentToVendor(orderId)).rejects.toThrow(/mesh purchase order/i);
+    expect(mocks.materializeShipmentManifest).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unflagged mesh order manual: measurements save without superseding or generating a PO", async () => {
+    const { writes } = setupMeshAmend(false);
+
+    await expect(amendManufactureMeasurements(input)).resolves.toEqual({ poWarning: null });
+
+    expect(writes).toContainEqual(
+      expect.objectContaining({ kind: "update", table: "manufacture_measurements" }),
+    );
+    expect(writes.some((write) => write.table === "manufacture_pos")).toBe(false);
+    expect(mocks.generateOrderPos).not.toHaveBeenCalled();
+  });
+});
+
 describe("amendManufactureMeasurements — track-only rails", () => {
   const storedRail = {
-    id: "stored-rail", window_id: windowId1, mesh_panel_id: null,
+    id: "30303030-3030-4030-8030-303030303030", window_id: windowId1, mesh_panel_id: null,
     source_width_cm: 200, source_height_cm: 0,
     mfg_split_left_cm: null, mfg_split_right_cm: null,
   };
@@ -1009,7 +1613,7 @@ describe("amendManufactureMeasurements — track-only rails", () => {
       {
         // Even a legacy covered row with no stored source height may not be
         // amended to null — the invariant keys on trackOnly identity.
-        id: "stored-row", window_id: windowId1, mesh_panel_id: null,
+        id: "40404040-4040-4040-8040-404040404040", window_id: windowId1, mesh_panel_id: null,
         source_width_cm: 150, source_height_cm: 0,
         mfg_split_left_cm: null, mfg_split_right_cm: null,
       },
@@ -1028,7 +1632,7 @@ describe("amendManufactureMeasurements — track-only rails", () => {
 });
 
 describe("amendManufactureMeasurements bead persistence", () => {
-  const stored = { id: "stored-row", window_id: windowId1, mesh_panel_id: null,
+  const stored = { id: "40404040-4040-4040-8040-404040404040", window_id: windowId1, mesh_panel_id: null,
     source_width_cm: 150, source_height_cm: 250, mfg_split_left_cm: null, mfg_split_right_cm: null };
   const amendment = (extra: Record<string, unknown> = {}) => ({ orderId, reason: "Local bead adjustment",
     lines: [{ lineId: windowId1, mfgWidthCm: 148, mfgHeightCm: 245, ...extra }] });

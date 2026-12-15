@@ -6,7 +6,17 @@ import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { markOrderSentToVendor } from "@/lib/actions/manufacture";
 
-export function SendToVendorButton({ orderId }: { orderId: string }) {
+export function SendToVendorButton({
+  orderId,
+  meshPo = false,
+  reviewedPoIds,
+}: {
+  orderId: string;
+  /** True only for mesh orders flagged into generated POs. */
+  meshPo?: boolean;
+  /** The current mesh PO ids displayed when the person opened the handoff. */
+  reviewedPoIds?: string[];
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [pending, startTransition] = useTransition();
@@ -14,7 +24,11 @@ export function SendToVendorButton({ orderId }: { orderId: string }) {
   function confirm() {
     startTransition(async () => {
       try {
-        await markOrderSentToVendor(orderId);
+        if (meshPo) {
+          await markOrderSentToVendor(orderId, reviewedPoIds);
+        } else {
+          await markOrderSentToVendor(orderId);
+        }
         toast.success("Order marked as Sent to Vendor");
         setOpen(false);
         router.refresh();
@@ -33,8 +47,9 @@ export function SendToVendorButton({ orderId }: { orderId: string }) {
       <DialogContent className="sm:max-w-md">
         <DialogHeader><DialogTitle>Confirm vendor handoff</DialogTitle></DialogHeader>
         <p className="text-sm text-slate-700">
-          This does not send any files. Confirm only after a person has sent every current
-          Day, Night, and Blinds PO, plus the Track Order text where required.
+          {meshPo
+            ? "This does not send any files. Confirm only after a person has sent every current mesh PO."
+            : "This does not send any files. Confirm only after a person has sent every current Day, Night, and Blinds PO, plus the Track Order text where required."}
         </p>
         <div className="flex justify-end gap-2 pt-3">
           <button type="button" onClick={() => setOpen(false)} disabled={pending}

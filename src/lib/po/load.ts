@@ -315,6 +315,46 @@ function resolveMeshPoLabels(
   return { labels: labels as MeshPoLabels, missing: [] };
 }
 
+type MeshPoNoteRow = {
+  vendor_id: string | null;
+  category: string | null;
+  notes: string | null;
+  superseded_at: Date | null;
+};
+
+/**
+ * Vendor-facing notes carried forward into a regeneration, keyed vendor:category.
+ *
+ * Rows must be newest-first. A current row always wins — even when its notes
+ * are null, because that is the state of the document in force. When a failed
+ * reissue leaves no current row, the newest superseded row is the retry's
+ * fallback so the wording somebody edited onto the last PDF is not silently
+ * lost.
+ */
+export function meshPoNotesByDocument(
+  rows: readonly MeshPoNoteRow[],
+): Map<string, string | null> {
+  const currentNotes = new Map<string, string | null>();
+  const supersededNotes = new Map<string, string | null>();
+  for (const row of rows) {
+    if (!row.vendor_id || !row.category) continue;
+    const key = `${row.vendor_id}:${row.category}`;
+    if (row.superseded_at == null) {
+      currentNotes.set(key, row.notes);
+    } else if (!supersededNotes.has(key)) {
+      supersededNotes.set(key, row.notes);
+    }
+  }
+  const notesByDocument = new Map<string, string | null>();
+  for (const key of new Set([...currentNotes.keys(), ...supersededNotes.keys()])) {
+    notesByDocument.set(
+      key,
+      currentNotes.has(key) ? currentNotes.get(key)! : supersededNotes.get(key)!,
+    );
+  }
+  return notesByDocument;
+}
+
 export async function loadMeshPoInput(
   orderId: string,
   generatedAt: Date,
@@ -569,18 +609,17 @@ export async function loadMeshPoInput(
     return { input: null, problems: [...new Set(problems)] };
   }
 
-  const current = await db
+  // Ordering is done by Postgres on the timestamptz itself — not the
+  // minute-precision label shown in the UI — so regenerations close together
+  // do not lose their order before the carry-forward helper reads them.
+  const meshPoRows = await db
     .selectFrom("manufacture_pos")
-    .select(["vendor_id", "category", "notes"])
+    .select(["vendor_id", "category", "notes", "generated_at", "superseded_at"])
     .where("order_id", "=", orderId)
-    .where("superseded_at", "is", null)
+    .where("category", "=", "mesh")
+    .orderBy("generated_at", "desc")
     .execute();
-  const notesByDocument = new Map<string, string | null>();
-  for (const row of current) {
-    if (row.vendor_id && row.category) {
-      notesByDocument.set(`${row.vendor_id}:${row.category}`, row.notes);
-    }
-  }
+  const notesByDocument = meshPoNotesByDocument(meshPoRows);
 
   const vendors: PoVendor[] = vendorRows.map((v) => ({
     id: v.id,

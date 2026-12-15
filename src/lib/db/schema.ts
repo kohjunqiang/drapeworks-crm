@@ -870,6 +870,19 @@ export interface Leads {
   updated_at: Generated<Timestamp>;
 }
 
+export interface LeadsLegacyArchive {
+  archived_at: Generated<Timestamp>;
+  latest_quote_cents: number | null;
+  latest_quote_note: string | null;
+  lead_id: string;
+  mobile: string | null;
+  name: string | null;
+  quotation_breakdown: string | null;
+  quotation_sent_at: Timestamp | null;
+  quote_valid_days: number | null;
+  telegram_chat_id: string | null;
+}
+
 export interface LeadStageEvents {
   changed_at: Timestamp;
   changed_by: string | null;
@@ -1811,6 +1824,7 @@ export interface DB {
   lead_legacy_quotes: LeadLegacyQuotes;
   lead_stage_events: LeadStageEvents;
   leads: Leads;
+  leads_legacy_archive: LeadsLegacyArchive;
   manufacture_allowances: ManufactureAllowances;
   manufacture_measurements: ManufactureMeasurements;
   manufacture_pos: ManufacturePos;

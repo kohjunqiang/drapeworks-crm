@@ -20,6 +20,22 @@ export type LeadBulkSelectionToggle = {
   anchorId: string | null;
 };
 
+export type LeadBulkSelectionLifecycleState = LeadBulkSelectionToggle & {
+  emptyEntry: boolean;
+  scopeKey: string;
+  visibleVersionsKey: string;
+  cardLayoutActive: boolean;
+};
+
+export type LeadBulkSelectionLifecycleEvent =
+  | { type: "sync"; targets: readonly LeadBulkSelectionTarget[]; scopeKey: string; cardLayoutActive: boolean }
+  | { type: "enter-card-mode"; targetCount: number }
+  | { type: "toggle-lead"; targets: readonly LeadBulkSelectionTarget[]; id: string; shiftKey: boolean }
+  | { type: "toggle-visible"; targets: readonly LeadBulkSelectionTarget[] }
+  | { type: "clear" }
+  | { type: "restore"; restored: readonly LeadBulkSelectionTarget[]; visible: readonly LeadBulkSelectionTarget[] }
+  | { type: "deselect"; ids: readonly string[] };
+
 const hasOwn = (selection: LeadBulkSelectionVersions, id: string) => Object.prototype.hasOwnProperty.call(selection, id);
 
 /** Drop departed or refreshed rows without silently recapturing their versions. */
@@ -77,7 +93,7 @@ export function toggleLeadSelection(
   const next = { ...selection };
   if (hasOwn(next, id)) delete next[id];
   else next[id] = orderedTargets[index].expected_updated_at;
-  return { selection: next, anchorId: id };
+  return { selection: next, anchorId: Object.keys(next).length ? id : null };
 }
 
 export function leadSelectionHeaderState(
@@ -113,15 +129,108 @@ export function deselectLeads(selection: LeadBulkSelectionVersions, ids: readonl
   return changed ? next : selection;
 }
 
+function selectionHasEntries(selection: LeadBulkSelectionVersions) {
+  return Object.keys(selection).length > 0;
+}
+
+function leadVisibleVersionsKey(targets: readonly LeadBulkSelectionTarget[]) {
+  return JSON.stringify(targets.map(target => [target.id, target.expected_updated_at]));
+}
+
+export function createLeadSelectionLifecycle(
+  targets: readonly LeadBulkSelectionTarget[],
+  scopeKey: string,
+  cardLayoutActive: boolean,
+): LeadBulkSelectionLifecycleState {
+  return {
+    selection: {},
+    anchorId: null,
+    emptyEntry: false,
+    scopeKey,
+    visibleVersionsKey: leadVisibleVersionsKey(targets),
+    cardLayoutActive,
+  };
+}
+
+export function leadCardModeVisible(emptyEntry: boolean, selectedCount: number, gridActive: boolean) {
+  return emptyEntry || selectedCount > 0 || gridActive;
+}
+
+export function transitionLeadSelection(
+  state: LeadBulkSelectionLifecycleState,
+  event: LeadBulkSelectionLifecycleEvent,
+): LeadBulkSelectionLifecycleState {
+  switch (event.type) {
+    case "sync": {
+      const visibleVersionsKey = leadVisibleVersionsKey(event.targets);
+      if (state.scopeKey !== event.scopeKey) return createLeadSelectionLifecycle(event.targets, event.scopeKey, event.cardLayoutActive);
+
+      let next = state;
+      if (!event.cardLayoutActive && next.emptyEntry) next = { ...next, emptyEntry: false };
+      if (next.visibleVersionsKey !== visibleVersionsKey) {
+        const selection = pruneLeadSelection(next.selection, event.targets);
+        const empty = !selectionHasEntries(selection);
+        const anchorId = !empty && next.anchorId && hasOwn(selection, next.anchorId) ? next.anchorId : null;
+        const emptyEntry = next.emptyEntry && empty;
+        if (selection !== next.selection || anchorId !== next.anchorId || emptyEntry !== next.emptyEntry) {
+          next = { ...next, selection, anchorId, emptyEntry };
+        }
+      }
+      if (next.visibleVersionsKey !== visibleVersionsKey || next.cardLayoutActive !== event.cardLayoutActive) {
+        next = { ...next, visibleVersionsKey, cardLayoutActive: event.cardLayoutActive };
+      }
+      return next;
+    }
+    case "enter-card-mode": {
+      if (!state.cardLayoutActive || event.targetCount < 1 || selectionHasEntries(state.selection) || state.emptyEntry) return state;
+      return { ...state, emptyEntry: true };
+    }
+    case "toggle-lead": {
+      const toggled = toggleLeadSelection(state.selection, event.targets, event.id, event.shiftKey, state.anchorId);
+      const emptyEntry = state.emptyEntry && !selectionHasEntries(toggled.selection);
+      if (toggled.selection === state.selection && toggled.anchorId === state.anchorId && emptyEntry === state.emptyEntry) return state;
+      return { ...state, selection: toggled.selection, anchorId: toggled.anchorId, emptyEntry };
+    }
+    case "toggle-visible": {
+      const visibleIds = event.targets.map(target => target.id);
+      const selection = leadSelectionHeaderState(state.selection, visibleIds) === "all" ? {} : selectVisibleLeads(state.selection, event.targets);
+      const empty = !selectionHasEntries(selection);
+      const anchorId = empty ? null : state.anchorId;
+      if (selection === state.selection && anchorId === state.anchorId && !state.emptyEntry) return state;
+      return { ...state, selection, anchorId, emptyEntry: false };
+    }
+    case "clear": {
+      if (!selectionHasEntries(state.selection) && !state.anchorId && !state.emptyEntry) return state;
+      return { ...state, selection: {}, anchorId: null, emptyEntry: false };
+    }
+    case "restore": {
+      const restored = Object.fromEntries(event.restored.map(target => [target.id, target.expected_updated_at] as const));
+      return { ...state, selection: pruneLeadSelection(restored, event.visible), anchorId: null, emptyEntry: false };
+    }
+    case "deselect": {
+      const selection = deselectLeads(state.selection, event.ids);
+      const empty = !selectionHasEntries(selection);
+      const anchorId = empty || (state.anchorId !== null && event.ids.includes(state.anchorId)) ? null : state.anchorId;
+      const emptyEntry = state.emptyEntry && empty;
+      if (selection === state.selection && anchorId === state.anchorId && emptyEntry === state.emptyEntry) return state;
+      return { ...state, selection, anchorId, emptyEntry };
+    }
+  }
+  return state;
+}
+
 export type LeadBulkSelectionValue = {
   selectedCount: number;
   headerState: LeadBulkHeaderState;
   allPageSelected: boolean;
+  cardMode: boolean;
   selectedTargets: LeadBulkSelectionTarget[];
   isSelected: (id: string) => boolean;
   toggleLead: (id: string, shiftKey?: boolean) => void;
   toggleAll: () => void;
   clearSelection: () => void;
+  enterCardMode: () => void;
+  exitCardMode: () => void;
   /** Restore only explicitly recovered targets still eligible in this page. */
   restoreSelection: (targets: readonly LeadBulkSelectionTarget[]) => void;
   /** Remove known completed rows after an interrupted request. */
@@ -131,26 +240,12 @@ export type LeadBulkSelectionValue = {
 export function useLeadSelection(
   targets: readonly LeadBulkSelectionTarget[],
   scopeKey: string,
+  cardLayoutActive: boolean,
 ): LeadBulkSelectionValue {
-  const [selectionState, setSelectionState] = useState<LeadBulkSelectionToggle>({ selection: {}, anchorId: null });
-  const { selection } = selectionState;
-  const visibleVersionsKey = JSON.stringify(targets.map(target => [target.id, target.expected_updated_at]));
-
-  const [appliedScopeKey, setAppliedScopeKey] = useState(scopeKey);
-  if (appliedScopeKey !== scopeKey) {
-    setAppliedScopeKey(scopeKey);
-    setSelectionState({ selection: {}, anchorId: null });
-  }
-
-  const [appliedVisibleVersionsKey, setAppliedVisibleVersionsKey] = useState(visibleVersionsKey);
-  if (appliedVisibleVersionsKey !== visibleVersionsKey) {
-    setAppliedVisibleVersionsKey(visibleVersionsKey);
-    setSelectionState(current => {
-      const selection = pruneLeadSelection(current.selection, targets);
-      const anchorId = current.anchorId && hasOwn(selection, current.anchorId) ? current.anchorId : null;
-      return selection === current.selection && anchorId === current.anchorId ? current : { selection, anchorId };
-    });
-  }
+  const [selectionState, setSelectionState] = useState(() => createLeadSelectionLifecycle(targets, scopeKey, cardLayoutActive));
+  const syncedSelectionState = transitionLeadSelection(selectionState, { type: "sync", targets, scopeKey, cardLayoutActive });
+  if (syncedSelectionState !== selectionState) setSelectionState(syncedSelectionState);
+  const { selection } = syncedSelectionState;
 
   const visibleIds = useMemo(() => targets.map(target => target.id), [targets]);
   const visibleSelection = useMemo(() => pruneLeadSelection(selection, targets), [selection, targets]);
@@ -161,30 +256,27 @@ export function useLeadSelection(
   );
 
   const toggleLead = useCallback((id: string, shiftKey = false) => {
-    setSelectionState(current => toggleLeadSelection(current.selection, targets, id, shiftKey, current.anchorId));
+    setSelectionState(current => transitionLeadSelection(current, { type: "toggle-lead", targets, id, shiftKey }));
   }, [targets]);
 
   const toggleAll = useCallback(() => {
-    setSelectionState(current => ({
-      ...current,
-      selection: leadSelectionHeaderState(current.selection, visibleIds) === "all" ? {} : selectVisibleLeads(current.selection, targets),
-    }));
-  }, [targets, visibleIds]);
+    setSelectionState(current => transitionLeadSelection(current, { type: "toggle-visible", targets }));
+  }, [targets]);
 
   const clearSelection = useCallback(() => {
-    setSelectionState({ selection: {}, anchorId: null });
+    setSelectionState(current => transitionLeadSelection(current, { type: "clear" }));
   }, []);
 
+  const enterCardMode = useCallback(() => {
+    setSelectionState(current => transitionLeadSelection(current, { type: "enter-card-mode", targetCount: targets.length }));
+  }, [targets.length]);
+
   const restoreSelection = useCallback((restored: readonly LeadBulkSelectionTarget[]) => {
-    const selection = Object.fromEntries(restored.map(target => [target.id, target.expected_updated_at]));
-    setSelectionState({ selection: pruneLeadSelection(selection, targets), anchorId: null });
+    setSelectionState(current => transitionLeadSelection(current, { type: "restore", restored, visible: targets }));
   }, [targets]);
 
   const deselect = useCallback((ids: readonly string[]) => {
-    setSelectionState(current => ({
-      selection: deselectLeads(current.selection, ids),
-      anchorId: current.anchorId && ids.includes(current.anchorId) ? null : current.anchorId,
-    }));
+    setSelectionState(current => transitionLeadSelection(current, { type: "deselect", ids }));
   }, []);
 
   const isSelected = useCallback((id: string) => hasOwn(visibleSelection, id), [visibleSelection]);
@@ -193,11 +285,14 @@ export function useLeadSelection(
     selectedCount: selectedTargets.length,
     headerState,
     allPageSelected: headerState === "all",
+    cardMode: leadCardModeVisible(syncedSelectionState.emptyEntry, selectedTargets.length, false),
     selectedTargets,
     isSelected,
     toggleLead,
     toggleAll,
     clearSelection,
+    enterCardMode,
+    exitCardMode: clearSelection,
     restoreSelection,
     deselect,
   };

@@ -25,7 +25,7 @@ import { LeadBatchToolbar } from "@/components/leads/batch-edit-toolbar";
 import { BatchLeadCard } from "@/components/leads/batch-lead-card";
 import { EditableLeadRow } from "@/components/leads/editable-lead-row";
 import { RemarkEditingProvider } from "@/components/leads/remark-cell";
-import { LeadBulkSelectAllCheckbox, LeadBulkSelectAllControl } from "@/components/leads/bulk-selection";
+import { LeadBulkCardSelectionControls, LeadBulkSelectAllCheckbox } from "@/components/leads/bulk-selection";
 import { BulkLeadBar } from "@/components/leads/bulk-bar";
 import { LeadRowFeedbackProvider } from "@/components/leads/lead-row-feedback";
 import { LeadAnalyticsView } from "@/components/leads/analytics-view";
@@ -280,9 +280,9 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       {hasFilters && <Link href={leadWorkspaceHref({ view }, { pageSize: String(pageSize) })} className="mt-2 inline-flex text-sm font-medium text-teal-700 underline">Clear filters</Link>}
     </div>}
     {rows.length > 0 && <>
-      <div className="min-[1100px]:hidden">
-        <div className="mb-1 flex items-center justify-between gap-2">
-          <LeadBulkSelectAllControl/>
+      <div data-card-results className="min-[1100px]:hidden">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+          <LeadBulkCardSelectionControls/>
           <LeadWorkspaceSort value={sortHref(sort, sortDirection)} options={sortOptions}/>
         </div>
         <div className="grid gap-2 min-[761px]:grid-cols-2">
@@ -292,7 +292,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
             pastCustomerId={pastCustomers.get(row.id)} followedJob={followedJobs.get(row.id)} today={today} canArchive={canArchive}/>)}
         </div>
       </div>
-      <div role="region" aria-label="Leads table" className="hidden rounded-xl border border-slate-200 bg-white shadow-sm min-[1100px]:block">
+      <div data-table-results role="region" aria-label="Leads table" className="hidden rounded-xl border border-slate-200 bg-white shadow-sm min-[1100px]:block">
         <table className="w-full table-fixed text-xs">
           <caption className="sr-only">Matching leads</caption>
           <colgroup>{[4.5, 14, 12.5, 17, 11, 9, 7, 15, 10].map((width, index) => <col key={index} style={{ width: width + "%" }}/>)}</colgroup>

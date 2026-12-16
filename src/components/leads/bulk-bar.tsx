@@ -7,6 +7,7 @@ import type { LeadBulkActionInput, LeadBulkActionResult, LeadBulkOperation } fro
 import { useBatchEdit } from "@/components/leads/batch-edit-context";
 import { matchesOpenedLeadSelection, type LeadBulkSelectionTarget } from "@/components/leads/use-lead-selection";
 import { BulkResultToasts, useLeadBulkNotices, type BulkUndo } from "@/components/leads/bulk-result-toast";
+import { restoreSelectionEntryFocus } from "@/components/leads/bulk-selection";
 import { StagePopover } from "@/components/leads/stage-popover";
 import { DatePopover, formatSgDateShort } from "@/components/leads/date-popover";
 
@@ -141,8 +142,10 @@ export function BulkLeadBar({ actorId }: { actorId: string }) {
     setOpen(null);
     try {
       const result = await executeBulkAction(input);
+      const updated = result.results.filter(row => row.status === "updated").map(row => row.id);
       if (result.status === "applied") selection.clearSelection();
-      else selection.deselect(result.results.filter(row => row.status === "updated").map(row => row.id));
+      else selection.deselect(updated);
+      if (updated.length === targets.length) restoreSelectionEntryFocus();
       feedback.record(bulkOperationLabel(operation), result, Object.fromEntries(targets.map(({ id, name, lead_ref }) => [id, { name, lead_ref }])));
     } finally {
       selection.finishWrite();
@@ -172,7 +175,7 @@ export function BulkLeadBar({ actorId }: { actorId: string }) {
       className="pointer-events-auto relative flex items-center justify-center gap-0.5 rounded-2xl bg-slate-900 p-1.5 text-xs text-white shadow-2xl max-[350px]:flex-wrap sm:gap-1 sm:p-2 sm:text-sm"
       role="toolbar" aria-label="Bulk lead actions">
       <span className="whitespace-nowrap px-1 font-medium sm:px-3" aria-live="polite">{selectedCount} selected</span>
-      <button type="button" onClick={() => { selection?.clearSelection(); setOpen(null); }} disabled={inactive}
+      <button type="button" onClick={() => { selection?.exitCardMode(); setOpen(null); restoreSelectionEntryFocus(); }} disabled={inactive}
         className="inline-flex h-11 w-7 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 disabled:opacity-50 sm:w-11"
         aria-label="Clear bulk selection">✕</button>
       <div className="sm:relative">

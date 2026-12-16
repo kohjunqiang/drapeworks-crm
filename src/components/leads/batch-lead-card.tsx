@@ -42,7 +42,7 @@ export function BatchLeadCard({ lead, consultants, ownerName = "Unassigned", act
   return <article aria-label={`${lead.name} ${lead.lead_ref}`}
     className={`min-w-0 rounded-xl border p-2.5 shadow-sm min-[761px]:p-3 ${selected ? "border-teal-300 bg-teal-50" : "border-slate-200 bg-white"}`}>
     <div className="flex min-w-0 items-start gap-1">
-      <LeadBulkSelectCheckbox leadId={lead.id} leadName={lead.name} className="-ml-1"/>
+      <LeadBulkSelectCheckbox leadId={lead.id} leadName={lead.name} layout="card" className="-ml-1"/>
       <div className="min-w-0 flex-1 py-1">
         <Link href={`/leads/${lead.id}`} className="font-semibold leading-tight text-teal-800 hover:underline focus-visible:outline-2 focus-visible:outline-teal-600 [overflow-wrap:anywhere]">{lead.name}</Link>
         <div className="flex flex-wrap items-baseline gap-x-1.5 text-[11px] leading-tight text-slate-500">

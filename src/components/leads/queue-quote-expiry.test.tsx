@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { QueueQuoteExpiryAction } from "@/lib/leads/queue-quote-expiry";
+
+const batchEdit = vi.hoisted(() => ({ selection: null as null | Record<string, unknown> }));
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn(), back: vi.fn(), forward: vi.fn(), prefetch: vi.fn() }),
@@ -12,7 +14,7 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/actions/leads", () => ({ archiveLead: vi.fn() }));
 vi.mock("@/lib/actions/leads-remark", () => ({ saveLeadRemark: vi.fn() }));
 vi.mock("@/components/leads/batch-edit-context", () => ({
-  useBatchEdit: () => null,
+  useBatchEdit: () => batchEdit.selection ? { selection: batchEdit.selection } : null,
   batchRowDomId: (id: string, variant: string) => `batch-${variant}-${id}`,
   batchFieldDomId: (id: string, field: string, variant: string) => `batch-${variant}-${id}-${field}`,
 }));
@@ -57,6 +59,36 @@ const expiry: QueueQuoteExpiryAction = {
   help: null,
 };
 const clean = (html: string) => html.replace(/<!-- -->/g, "");
+
+beforeEach(() => {
+  batchEdit.selection = null;
+});
+
+describe("card bulk selection affordance", () => {
+  const renderCards = () => clean(renderToStaticMarkup(<>
+    <BatchLeadCard lead={lead} consultants={[]} actionLabel="Push for Deposit" dueLabel="No Date" quoteExpiry={null}/>
+    <BatchLeadCard lead={{ ...lead, id: "00000000-0000-4000-8000-000000000102", lead_ref: "WA-0102", name: "Alicia Lim" }} consultants={[]} actionLabel="Push for Deposit" dueLabel="No Date" quoteExpiry={null}/>
+  </>));
+
+  it("omits card checkboxes in browse mode and reveals one checked checkbox per card in selection mode", () => {
+    expect(renderCards()).not.toContain('type="checkbox"');
+
+    batchEdit.selection = {
+      busy: false,
+      gridActive: false,
+      cardMode: true,
+      selectedCount: 2,
+      isSelected: () => true,
+      toggleLead: vi.fn(),
+    };
+    const html = renderCards();
+
+    expect(html.match(/type="checkbox"/g)).toHaveLength(2);
+    expect(html.match(/checked=""/g)).toHaveLength(2);
+    expect(html).toContain('aria-label="Select Bren Tan for bulk update"');
+    expect(html).toContain('aria-label="Select Alicia Lim for bulk update"');
+  });
+});
 
 describe("active queue expired quote prompt", () => {
   it("renders the earliest expiry with extend and decline actions in the mobile card", () => {

@@ -55,7 +55,7 @@ export function LeadWorkspaceViews({ preset, view, mine }: { preset?: LeadWorksp
 export function LeadWorkspaceSort({ value, options }: { value: string; options: { href: string; label: string }[] }) {
   const router = useRouter();
   const guardNavigation = useBatchEditGuard();
-  return <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+  return <label className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-xs text-slate-600">
     Sort
     <select aria-label="Sort leads" value={value} className="min-h-9 min-w-0 rounded-lg border border-slate-300 bg-white px-2 font-medium text-slate-800 focus-visible:outline-2 focus-visible:outline-teal-600"
       onChange={event => {

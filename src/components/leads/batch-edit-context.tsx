@@ -66,6 +66,12 @@ export type LeadWorkspaceSelection = LeadBulkSelectionValue & {
   finishWrite: (refresh?: boolean) => void;
 };
 
+export function runSafeCardModeTransition(busy: boolean, gridActive: boolean, transition: () => void): boolean {
+  if (busy || gridActive) return false;
+  transition();
+  return true;
+}
+
 interface BatchEditContextValue {
   selection: LeadWorkspaceSelection;
   grid: GridSession | null;
@@ -236,6 +242,19 @@ function browserLocation(previous?: LeadBrowserLocation | null): LeadBrowserLoca
   return { href: window.location.href, index, length };
 }
 
+function useCardLayoutActive() {
+  const [active, setActive] = useState(false);
+  useLayoutEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const desktop = window.matchMedia("(min-width: 1100px)");
+    const update = () => setActive(!desktop.matches);
+    update();
+    desktop.addEventListener("change", update);
+    return () => desktop.removeEventListener("change", update);
+  }, []);
+  return active;
+}
+
 export function LeadBatchProvider({ children, currentPage, actorId, scopeKey, targets }: {
   children: ReactNode;
   currentPage: number;
@@ -248,7 +267,8 @@ export function LeadBatchProvider({ children, currentPage, actorId, scopeKey, ta
   const searchParams = useSearchParams();
   const route = useRef<LeadBrowserLocation | null>(null);
   const returningTo = useRef<string | null>(null);
-  const selection = useLeadSelection(targets, scopeKey);
+  const cardLayoutActive = useCardLayoutActive();
+  const selection = useLeadSelection(targets, scopeKey, cardLayoutActive);
   const current = useRef({ targets, scopeKey, actorId, selection });
   useLayoutEffect(() => { current.current = { targets, scopeKey, actorId, selection }; });
 
@@ -301,6 +321,14 @@ export function LeadBatchProvider({ children, currentPage, actorId, scopeKey, ta
     else locked.current = false;
     setWriting(false);
   }, [router]);
+
+  const enterCardMode = useCallback(() => {
+    runSafeCardModeTransition(busy || locked.current, Boolean(gridRef.current), () => current.current.selection.enterCardMode());
+  }, [busy]);
+
+  const exitCardMode = useCallback(() => {
+    runSafeCardModeTransition(busy || locked.current, Boolean(gridRef.current), () => current.current.selection.exitCardMode());
+  }, [busy]);
 
   const loadGrid = async (opened: readonly LeadBulkSelectionTarget[], recovery?: StoredGrid) => {
     const page = current.current;
@@ -567,7 +595,16 @@ export function LeadBatchProvider({ children, currentPage, actorId, scopeKey, ta
   }, []);
 
   return <BatchEditContext.Provider value={{
-    selection: { ...selection, busy, gridActive: !!grid, beginWrite, finishWrite },
+    selection: {
+      ...selection,
+      cardMode: selection.cardMode || Boolean(grid),
+      enterCardMode,
+      exitCardMode,
+      busy,
+      gridActive: Boolean(grid),
+      beginWrite,
+      finishWrite,
+    },
     grid, changedCount: dirtyEntries(grid).length, saving: busy, storedCount: stored?.order.length ?? 0, saveErrors,
     openGrid: () => {
       const saved = readDraft();

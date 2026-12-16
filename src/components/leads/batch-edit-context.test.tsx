@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BATCH_DRAFT_MAX_AGE_MS, BATCH_EDITABLE_FIELDS, type BatchDraftValues } from "@/lib/leads/batch-draft";
-import { gridSnapshotsMatch, legacyDraftContexts, persistGridDraft, readStoredGrid } from "./batch-edit-context";
+import { gridSnapshotsMatch, legacyDraftContexts, persistGridDraft, readStoredGrid, runSafeCardModeTransition } from "./batch-edit-context";
 
 const iso = "2026-12-15T02:00:00.123Z";
 const exact = "2026-12-15 02:00:00.123456+00";
@@ -22,6 +22,20 @@ describe("lead grid loading", () => {
     expect(gridSnapshotsMatch([target], [{ ...snapshot, id: "two" }])).toBe(false);
     expect(gridSnapshotsMatch([target], [{ ...snapshot, is_archived: true }])).toBe(false);
     expect(gridSnapshotsMatch([target], [{ ...snapshot, updated_at: "2026-12-15T02:00:01.123Z" }])).toBe(false);
+  });
+});
+
+describe("card selection mode guards", () => {
+  it("blocks enter and exit transitions while a write is pending or the Grid is active", () => {
+    const transition = vi.fn();
+    expect(runSafeCardModeTransition(false, false, transition)).toBe(true);
+    expect(transition).toHaveBeenCalledTimes(1);
+
+    transition.mockClear();
+    expect(runSafeCardModeTransition(true, false, transition)).toBe(false);
+    expect(runSafeCardModeTransition(false, true, transition)).toBe(false);
+    expect(runSafeCardModeTransition(true, true, transition)).toBe(false);
+    expect(transition).not.toHaveBeenCalled();
   });
 });
 

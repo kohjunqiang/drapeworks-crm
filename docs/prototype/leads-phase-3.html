@@ -1,0 +1,2017 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Leads · Drapeworks CRM Phase 3 prototype</title>
+<style>
+  :root {
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: #1e293b;
+    background: #f8fafc;
+    --white: #fff;
+    --page: #f8fafc;
+    --line: #e2e8f0;
+    --line-strong: #cbd5e1;
+    --ink: #0f172a;
+    --muted: #475569;
+    --soft: #64748b;
+    --teal: #0f766e;
+    --accent: #0d9488;
+    --teal-line: #99f6e4;
+    --wash: #f0fdfa;
+    --danger: #b91c1c;
+    --shadow: 0 18px 46px #0f172a26, 0 2px 8px #0f172a12;
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--page); scroll-padding-block: 12px 76px; }
+  body { margin: 0; min-width: 0; font-size: 14px; line-height: 1.45; }
+  button, input, select, textarea { font: inherit; }
+  button, a, summary { -webkit-tap-highlight-color: transparent; }
+  button { color: inherit; cursor: pointer; }
+  button:disabled { cursor: default; opacity: .52; }
+  :focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+  input[type="checkbox"] { accent-color: var(--teal); width: 16px; height: 16px; margin: 0; }
+  a { color: var(--teal); }
+  p, h1, h2, h3, dl, dd { margin: 0; }
+  svg { display: block; flex: none; }
+  .page { width: 100%; max-width: 1480px; margin: auto; padding-inline: 24px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .wrap-row { flex-wrap: wrap; }
+  .between { justify-content: space-between; }
+  .fill { flex: 1; min-width: 0; }
+  .muted { color: var(--soft); }
+  .small { font-size: 12px; }
+  .strong { font-weight: 650; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+  .visually-hidden { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
+  [hidden] { display: none !important; }
+  .skip { position: fixed; z-index: 20; top: 8px; left: 8px; transform: translateY(-200%); }
+  .skip:focus { transform: none; }
+  .surface { background: var(--white); border: 1px solid var(--line); border-radius: 12px; }
+  .button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; border: 1px solid var(--line); border-radius: 8px; padding: 6px 11px; background: var(--white); font-weight: 600; text-decoration: none; white-space: nowrap; }
+  .button:not(:disabled):hover { background: var(--page); border-color: var(--line-strong); }
+  .button.primary { background: var(--teal); color: white; border-color: var(--teal); }
+  .button.primary:not(:disabled):hover { background: #115e59; border-color: #115e59; }
+  .button.danger { background: var(--danger); color: white; border-color: var(--danger); }
+  .button.danger:not(:disabled):hover { background: #991b1b; border-color: #991b1b; }
+  .button.ghost { border-color: transparent; background: transparent; }
+  .button.compact { min-height: 30px; padding: 4px 8px; font-size: 12px; }
+  .button.active { color: var(--teal); background: var(--wash); border-color: var(--teal-line); }
+  .icon-only { width: 36px; padding-inline: 0; flex: none; }
+  .text-button { border: 0; padding: 0; background: transparent; text-align: left; color: var(--teal); font-weight: 650; text-underline-offset: 3px; }
+  .text-button:hover { text-decoration: underline; }
+
+  /* Application header, mirroring the CRM's white nav, slate links and teal brand mark. */
+  .top { background: var(--white); border-bottom: 1px solid var(--line); }
+  .nav-inner { max-width: 1480px; min-height: 58px; margin: auto; padding-inline: 24px; display: flex; align-items: center; gap: 15px; }
+  .brand { display: inline-flex; align-items: center; gap: 8px; flex: none; color: var(--ink); font-size: 15px; font-weight: 700; letter-spacing: -.02em; text-decoration: none; white-space: nowrap; }
+  .mark { display: grid; place-items: center; width: 32px; height: 32px; color: white; background: var(--accent); border-radius: 7px; font-size: 17px; font-weight: 800; }
+  .desktop-nav { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .desktop-nav::-webkit-scrollbar { display: none; }
+  .nav-link { display: inline-flex; align-items: center; min-height: 32px; padding: 5px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 560; text-decoration: none; white-space: nowrap; }
+  .nav-link:hover { background: #f1f5f9; }
+  .nav-link.current { background: #f1f5f9; color: var(--ink); font-weight: 650; }
+  .nav-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+  .icon-button { display: inline-grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
+  .icon-button:hover { background: #f1f5f9; color: var(--ink); }
+  .account { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 3px 6px 3px 4px; border: 0; border-radius: 9px; background: transparent; font-size: 13px; font-weight: 620; }
+  .account:hover { background: #f1f5f9; }
+  .avatar { background: #ccfbf1; color: var(--teal); border-radius: 50%; display: grid; place-items: center; flex: none; width: 30px; height: 30px; font-size: 11px; font-weight: 750; }
+  .mobile-menu-button { display: none; }
+
+  main.page { padding-block: 19px 92px; }
+  .title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 13px; }
+  .title-main { display: flex; align-items: center; gap: 8px; }
+  .demo-trigger.button { color: var(--muted); min-height: 27px; padding: 3px 6px; gap: 3px; font-size: 11px; }
+  .demo-trigger.button:hover, .demo-trigger[aria-expanded="true"] { color: var(--teal); }
+  h1 { color: var(--ink); font-size: 26px; font-weight: 740; line-height: 1.15; letter-spacing: -.04em; }
+  .view-description { margin-top: 2px; color: var(--soft); font-size: 13px; }
+  .view-description a { margin-left: 6px; color: var(--teal); font-weight: 620; text-underline-offset: 3px; }
+  .title-actions { display: flex; align-items: center; gap: 10px; flex: none; }
+  .clock { white-space: nowrap; color: var(--soft); font-size: 12px; }
+  .guide { padding: 13px; margin-bottom: 13px; background: var(--wash); border-color: var(--teal-line); }
+  .guide h2 { font-size: 15px; }
+  .guide-layout { display: grid; grid-template-columns: 240px 1fr; gap: 12px; margin-top: 10px; }
+  .guide-list { display: grid; align-content: start; gap: 5px; }
+  .guide-list .button { justify-content: flex-start; white-space: normal; text-align: left; }
+  .guide-instructions { padding: 13px; }
+  .guide-instructions h3 { font-size: 15px; color: var(--ink); }
+  .guide-instructions ol { margin: 7px 0 10px; padding-left: 20px; }
+  .guide-instructions li { margin-block: 4px; }
+
+  .views { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); margin-bottom: 9px; }
+  .presets { display: flex; flex-wrap: wrap; min-width: 0; }
+  .preset-picker { display: none; }
+  .view-link { position: relative; min-height: 42px; display: inline-flex; align-items: center; gap: 6px; padding: 8px 10px 9px; border-bottom: 2px solid transparent; color: var(--muted); text-decoration: none; font-weight: 620; font-size: 13px; white-space: nowrap; }
+  .view-link:hover, .view-link[aria-current] { color: var(--teal); }
+  .view-link[aria-current] { border-bottom-color: var(--teal); }
+  .analytics-link { border-left: 1px solid var(--line); padding-left: 8px; margin-left: 2px; flex: none; }
+
+  .filter-bar { display: flex; align-items: center; gap: 7px; padding: 8px; margin-bottom: 7px; }
+  .search { min-width: 180px; flex: 1; display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 8px; padding-inline: 10px; background: white; }
+  .search:focus-within { border-color: var(--teal); box-shadow: 0 0 0 3px #ccfbf1; }
+  .search input { width: 100%; padding: 7px 0; min-height: 34px; border: 0; background: none; color: var(--ink); outline: none; }
+  .filter-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+  .filter-short { display: none; }
+  .chips { margin: 0 0 7px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .chip { max-width: 100%; min-height: 27px; border: 1px solid #ccfbf1; border-radius: 999px; padding: 2px 7px 2px 9px; display: inline-flex; align-items: center; gap: 5px; background: var(--wash); color: #115e59; font-size: 12px; text-align: left; text-decoration: none; overflow-wrap: break-word; }
+  .chip:hover { border-color: var(--teal); }
+  .metrics { margin: 0 0 9px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+  .metrics strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+  .metrics .money { color: var(--teal); font-weight: 700; }
+  .metrics-desktop { display: flex; flex-wrap: wrap; gap: 2px 11px; align-items: baseline; }
+  .metric-counts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+  .metric-counts > span { white-space: nowrap; }
+  .metrics-mobile { display: none; }
+
+  .notice { margin: 0 0 9px; padding: 10px 11px; background: var(--white); border: 1px solid var(--teal-line); border-left: 4px solid var(--teal); border-radius: 10px; box-shadow: 0 2px 10px #0f172a0d; }
+  .notice.warning { border-color: #fecaca; border-left-color: var(--danger); }
+  .notice-head { align-items: flex-start; }
+  .notice-copy { margin-block: 2px 6px; }
+  .notice-actions { flex-wrap: wrap; }
+  .note-box { padding: 9px 10px; background: var(--page); border: 1px solid var(--line); border-radius: 8px; }
+  .note-box.warning { color: #991b1b; background: #fef2f2; border-color: #fecaca; }
+
+  .list-top { display: none; }
+  .mobile-sort { display: none; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+  .mobile-sort select { min-height: 30px; border: 1px solid var(--line); border-radius: 7px; background: white; color: var(--ink); }
+  .context { margin: 0 0 8px; padding: 7px 10px; background: var(--wash); color: #115e59; border-color: var(--teal-line); }
+  .table-shell { width: 100%; overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+  th, td { text-align: left; vertical-align: middle; padding: 8px 6px; border-bottom: 1px solid #f1f5f9; min-width: 0; }
+  th { background: var(--page); color: var(--muted); font-size: 11px; font-weight: 680; border-color: var(--line); white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  th:first-child, td:first-child { padding-left: 10px; }
+  th:last-child, td:last-child { padding-right: 9px; }
+  tbody tr:hover td { background: #f8fafc; }
+  tbody tr.selected td, .lead-card.selected { background: var(--wash); }
+  .table-sort { display: inline-flex; align-items: center; gap: 2px; color: inherit; text-decoration: none; }
+  .table-sort:hover, .table-sort[aria-current="true"] { color: var(--teal); }
+  .header-sort { display: inline-flex; align-items: center; margin-left: 4px; gap: 5px; font-weight: 600; }
+  .actions-head { text-align: right; }
+  .customer-button { color: var(--teal); background: none; border: 0; padding: 0; text-align: left; font-size: 13px; font-weight: 730; line-height: 1.2; overflow-wrap: break-word; }
+  .customer-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .lead-meta { margin-top: 2px; display: flex; flex-wrap: wrap; gap: 1px 6px; font-size: 10px; color: var(--soft); }
+  .badge { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 6px; border: 1px solid transparent; border-radius: 999px; background: #f1f5f9; color: #334155; font-size: 11px; line-height: 1.25; font-weight: 650; white-space: normal; text-align: left; }
+  .badge.teal { color: #115e59; background: #ccfbf1; }
+  .badge.indigo { color: #3730a3; background: #e0e7ff; }
+  .badge.purple { color: #6b21a8; background: #f3e8ff; }
+  .badge.blue { color: #1d4ed8; background: #dbeafe; border-color: #bfdbfe; }
+  .badge.red { color: #991b1b; background: #fee2e2; }
+  .badge.green { color: #065f46; background: #d1fae5; border-color: #a7f3d0; }
+  .cell-button { min-height: 32px; max-width: 100%; display: inline-flex; align-items: center; justify-content: flex-start; gap: 3px; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; padding: 2px; margin: -2px; white-space: normal; }
+  .cell-button:hover { border-color: var(--teal-line); background: var(--wash); }
+  .cell-button .chev { color: var(--teal); flex: none; }
+  .cell-action { margin-top: 4px; }
+  .danger-text { color: var(--danger); }
+  .quote-link { display: block; width: 100%; margin-top: 3px; font-size: 10px; }
+  .next-step { display: grid; gap: 3px; min-width: 0; }
+  .next-action { color: var(--ink); font-weight: 680; line-height: 1.25; overflow-wrap: break-word; }
+  .next-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+  .date-button { font-size: 11px; color: var(--muted); }
+  .remark-entry { width: 100%; }
+  .remark-entry input { width: 100%; min-width: 0; }
+  .remark-button { max-width: 100%; color: var(--muted); overflow-wrap: break-word; }
+  .row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; white-space: nowrap; }
+  .row-actions .log-button { padding-inline: 7px; gap: 4px; }
+  .row-actions .icon-only { width: 30px; }
+  .select-check { display: inline-grid; place-items: center; min-width: 25px; min-height: 28px; cursor: pointer; }
+  .select-check input:disabled { opacity: .4; cursor: default; }
+  .card-list { display: none; }
+  .empty { padding: 34px 18px; text-align: center; }
+  .empty h2 { font-size: 16px; color: var(--ink); margin-bottom: 4px; }
+  .empty .button { margin-top: 10px; }
+  .pagination { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px; margin-top: 12px; }
+  .pagination label, .mobile-sort { gap: 6px; }
+  .pagination select, .mobile-sort select { min-height: 32px; border: 1px solid var(--line-strong); border-radius: 7px; padding: 3px 6px; background: white; color: var(--ink); }
+
+  .bulk-wrap { position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); z-index: 8; width: max-content; max-width: calc(100% - 20px); }
+  .bulk { display: flex; align-items: center; gap: 6px; border-radius: 12px; padding: 7px 8px; color: white; background: #0f172a; border: 1px solid #334155; box-shadow: 0 8px 28px #0f172a38; }
+  .bulk .button { min-height: 34px; color: white; background: transparent; border-color: #475569; font-size: 12px; }
+  .bulk .button:not(:disabled):hover { border-color: #5eead4; background: #334155; }
+  .bulk-label { padding-inline: 4px; font-size: 12px; white-space: nowrap; }
+  .bulk-divider { width: 1px; height: 23px; background: #475569; flex: none; }
+  .bulk .grid-action { color: #99f6e4; border-color: #0f766e; background: #134e4a; }
+  .bulk .grid-action:not(:disabled):hover { color: white; background: #115e59; }
+  .bulk .deselect { border-color: transparent !important; }
+  .bulk .clear-action { flex: none; padding-inline: 8px; }
+  .bulk .clear-label { margin-left: 2px; }
+
+  dialog { max-height: calc(100dvh - 32px); max-width: calc(100% - 28px); width: min(500px, calc(100% - 28px)); color: var(--ink); padding: 0; border: 1px solid var(--line); border-radius: 13px; box-shadow: var(--shadow); }
+  dialog.wide { width: min(680px, calc(100% - 28px)); }
+  dialog.popover { position: fixed; margin: 0; max-width: min(340px, calc(100vw - 24px)); max-height: min(490px, calc(100dvh - 24px)); overflow: auto; }
+  dialog::backdrop { background: #0f172a55; }
+  dialog.popover::backdrop { background: transparent; }
+  .dialog-head { padding: 13px 14px 10px; border-bottom: 1px solid var(--line); }
+  .dialog-head h2 { font-size: 16px; font-weight: 730; letter-spacing: -.02em; }
+  .dialog-body { padding: 12px 14px 14px; }
+  .stack { display: grid; gap: 9px; }
+  .subhead { color: var(--soft); font-size: 11px; letter-spacing: .065em; text-transform: uppercase; font-weight: 720; }
+  .dialog-actions { display: flex; flex-wrap: wrap; gap: 7px; justify-content: flex-end; margin-top: 13px; }
+  .option-list { display: grid; gap: 3px; }
+  .option { min-height: 34px; display: flex; justify-content: space-between; align-items: center; text-align: left; gap: 8px; padding: 6px 8px; background: var(--white); border: 1px solid transparent; border-radius: 7px; }
+  .option:not(:disabled):hover, .option[aria-pressed="true"], .option:has(input:checked) { background: var(--wash); border-color: var(--teal-line); color: #115e59; }
+  .option input { flex: none; }
+  .option .muted { flex: none; font-size: 11px; }
+  .field { display: grid; gap: 4px; min-width: 0; align-content: start; color: var(--muted); font-size: 12px; font-weight: 620; }
+  .field input:not([type="checkbox"]), .field select, .field textarea, .remark-entry input { background: white; color: var(--ink); border: 1px solid var(--line-strong); border-radius: 7px; min-height: 36px; min-width: 0; padding: 5px 7px; }
+  .field textarea { resize: vertical; }
+  .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .field-grid .span { grid-column: 1 / -1; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin: 0; min-width: 0; }
+  legend { color: var(--muted); font-size: 12px; font-weight: 650; padding-inline: 5px; }
+  .log-panel .button { white-space: normal; text-align: left; }
+  .log-panel .button[aria-pressed="true"], .log-panel .button[aria-pressed="true"]:hover { color: white; background: var(--teal); border-color: var(--teal); }
+  .log-panel textarea { min-height: 48px; }
+  .event-list { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0; }
+  .event-list li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+  .event-list li p { overflow-wrap: break-word; }
+  .analytics { padding: 16px; max-width: 740px; margin-top: 12px; }
+  .analytics h2 { font-size: 16px; }
+  .chart { margin-top: 12px; display: grid; gap: 10px; }
+  .chart .row > :first-child { width: 120px; }
+  .track { height: 8px; background: #f1f5f9; border-radius: 9px; overflow: hidden; }
+  .track span { background: var(--accent); display: block; height: 100%; border-radius: 9px; }
+
+  .phone-preview-shell { position: fixed; z-index: 14; top: 68px; right: 18px; width: 407px; max-height: calc(100dvh - 84px); overflow: auto; padding: 10px 12px 12px; color: white; background: #0f172a; border: 1px solid #334155; border-radius: 20px; box-shadow: var(--shadow); }
+  .phone-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+  .phone-preview-title { display: grid; gap: 1px; }
+  .phone-preview-title strong { font-size: 13px; }
+  .phone-preview-title span { color: #cbd5e1; font-size: 11px; }
+  .phone-preview-head .button { min-width: 36px; min-height: 36px; color: white; background: transparent; border-color: #475569; }
+  .phone-preview-head .button:hover { background: #334155; border-color: #5eead4; }
+  .phone-frame-wrap { width: 375px; height: 667px; overflow: hidden; background: white; border: 3px solid #475569; border-radius: 14px; }
+  .phone-frame { display: block; width: 375px; height: 667px; border: 0; background: white; }
+  .phone-preview-note { margin-top: 7px; color: #cbd5e1; font-size: 11px; }
+  html.phone-embed .phone-preview-launch, html.phone-embed .phone-preview-shell { display: none !important; }
+
+  @media (min-width: 1280px) and (max-width: 1370px) {
+    .nav-inner { gap: 10px; }
+    .nav-link { font-size: 12px; padding-inline: 6px; }
+  }
+  @media (max-width: 1279px) {
+    .desktop-nav { display: none; }
+    .mobile-menu-button { display: inline-grid; }
+  }
+  @media (max-width: 1099px) {
+    .table-shell { display: none; }
+    .list-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; margin: 0 0 6px; }
+    .list-select-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+    .list-select-controls .button.select-toggle { min-height: 44px; }
+    .select-page { min-height: 44px; display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; cursor: pointer; padding-inline: 3px; }
+    .mobile-sort { display: flex; margin-left: auto; }
+    .card-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+    .lead-card { min-width: 0; padding: 10px; }
+    .card-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+    .card-head.selecting { grid-template-columns: auto minmax(0, 1fr) auto; }
+    .card-head .select-check { min-width: 44px; min-height: 44px; margin-left: -8px; }
+    .card-title { min-width: 0; padding-top: 1px; }
+    .card-title .customer-button { font-size: 15px; }
+    .card-actions { display: flex; gap: 4px; align-items: center; }
+    .card-actions .button { min-height: 38px; }
+    .card-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+    .card-next { margin-top: 7px; padding-top: 7px; border-top: 1px solid #f1f5f9; }
+    .card-details { margin-top: 7px; border-top: 1px solid #f1f5f9; }
+    .card-details summary { min-height: 38px; display: flex; align-items: center; justify-content: space-between; color: var(--teal); font-size: 12px; font-weight: 680; cursor: pointer; list-style: none; }
+    .card-details summary::-webkit-details-marker { display: none; }
+    .card-details[open] summary svg { transform: rotate(180deg); }
+    .card-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px; }
+    .card-field { min-width: 0; display: grid; align-content: center; min-height: 52px; padding: 3px 0; border-bottom: 1px solid #f1f5f9; overflow-wrap: break-word; }
+    .card-field.wide { grid-column: 1 / -1; }
+    .card-field dt { color: var(--soft); font-size: 11px; }
+    .card-field dd { font-size: 12px; }
+    .card-field .cell-button { min-height: 40px; margin: -3px 0 -5px -2px; }
+    .card-secondary { display: flex; gap: 6px; flex-wrap: wrap; padding-top: 8px; }
+    .card-secondary .button { min-height: 40px; }
+  }
+
+  @media (max-width: 760px) {
+    html { scroll-padding-bottom: 124px; }
+    .page, .nav-inner { padding-inline: 14px; }
+    .bell-button { display: none; }
+    .nav-inner { min-height: 55px; gap: 8px; }
+    .brand { font-size: 14px; }
+    .account .actor-label { display: none; }
+    .nav-actions .icon-button, .account { min-height: 44px; }
+    main.page { padding-top: 12px; padding-bottom: 124px; }
+    .title-row { align-items: flex-start; gap: 8px; margin-bottom: 9px; }
+    h1 { font-size: 24px; }
+    .view-description { font-size: 11px; }
+    .title-actions { flex-direction: column-reverse; align-items: flex-end; gap: 3px; }
+    .clock { font-size: 10px; }
+    .title-actions .button { min-height: 40px; padding-inline: 9px; font-size: 12px; }
+    .demo-trigger.button { min-height: 34px; }
+    .phone-preview-launch { display: none; }
+    .guide-layout { grid-template-columns: 1fr; }
+    .guide-list { grid-template-columns: 1fr 1fr; }
+    .guide-list .button { font-size: 12px; }
+    .views { align-items: center; gap: 8px; margin-bottom: 8px; border: none; }
+    .presets { display: none; }
+    .preset-picker { display: grid; position: relative; flex: 1; min-width: 0; }
+    .preset-picker select { appearance: none; min-height: 44px; width: 100%; padding: 6px 28px 6px 45px; border: 1px solid var(--line-strong); border-radius: 8px; background: white; color: var(--ink); font-size: 13px; font-weight: 650; }
+    .picker-label { position: absolute; inset: 12px auto 0 9px; color: var(--soft); font-size: 12px; pointer-events: none; }
+    .preset-picker > .chev { position: absolute; right: 9px; top: 15px; pointer-events: none; color: var(--teal); }
+    .analytics-link { padding: 0; margin: 0; border: none; }
+    .analytics-link .view-link { min-height: 44px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: white; font-size: 12px; }
+    .analytics-link .view-link[aria-current] { border-color: var(--teal-line); background: var(--wash); }
+    .filter-bar { display: grid; grid-template-columns: 1fr; padding: 7px; gap: 6px; margin-bottom: 6px; }
+    .search input { min-height: 44px; }
+    .filter-buttons { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+    .filter-buttons .button { min-height: 44px; padding-inline: 3px; gap: 3px; font-size: 11px; }
+    .filter-count, .filter-long { display: none; }
+    .filter-short { display: inline; }
+    .chip { min-height: 30px; font-size: 11px; }
+    .metrics { margin-bottom: 3px; font-size: 12px; }
+    .metrics-desktop { display: none; }
+    .metrics-mobile { display: block; }
+    .metrics-mobile summary { display: flex; align-items: center; justify-content: space-between; min-height: 36px; gap: 9px; padding-inline: 3px; cursor: pointer; list-style: none; }
+    .metrics-mobile summary::-webkit-details-marker { display: none; }
+    .metrics-mobile[open] summary svg { transform: rotate(180deg); }
+    .metric-details { padding: 8px; margin-bottom: 6px; }
+    .notice { padding: 8px; font-size: 12px; }
+    .list-top { margin-bottom: 6px; }
+    .card-list { grid-template-columns: 1fr; gap: 8px; }
+    .lead-card { padding: 9px; }
+    .card-actions .button, .card-head .select-check { min-height: 44px; }
+    .card-details summary { min-height: 44px; }
+    .card-actions .log-button { min-width: 58px; }
+    .pagination { font-size: 12px; }
+    .bulk-wrap { width: calc(100% - 16px); bottom: max(8px, env(safe-area-inset-bottom)); }
+    .bulk { width: 100%; justify-content: space-between; padding: 5px; gap: 4px; }
+    .bulk .button { flex: 1; min-width: 0; padding-inline: 4px; min-height: 44px; gap: 3px; font-size: 11px; }
+    .bulk .clear-action { width: 29px; flex: none; padding-inline: 0; }
+    .bulk .clear-label { display: none; }
+    .bulk .icon-only { width: 29px; flex: none; }
+    .bulk-divider { display: none; }
+    .bulk-label { padding-inline: 3px; font-size: 11px; }
+    .bulk .grid-action { margin-left: 3px; flex: 1.5; }
+    dialog, dialog.wide, dialog.popover { position: fixed; inset: auto 0 0 !important; width: 100%; max-width: 100%; margin: 0; max-height: 86dvh; border-radius: 14px 14px 0 0; }
+    dialog.popover::backdrop { background: #0f172a44; }
+    .dialog-body { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+    .dialog-head .button { min-height: 40px; }
+    .field input:not([type="checkbox"]), .field select, .field textarea { min-height: 44px; font-size: 16px; }
+    .option { min-height: 44px; }
+  }
+  @media (max-width: 350px) {
+    .filter-buttons { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    .filter-buttons .button { grid-column: span 2; }
+    .filter-buttons .button:nth-last-child(-n + 2) { grid-column: span 3; }
+    .bulk { flex-wrap: wrap; justify-content: flex-start; }
+    .bulk .grid-action { flex: 0 0 100%; margin-left: 0; }
+    html { scroll-padding-bottom: 124px; }
+  }
+</style>
+</head>
+<body>
+<a class="skip button primary" href="#main">Skip to leads</a>
+<header class="top">
+  <div class="nav-inner">
+    <a class="brand" href="#view=work&amp;owner=me" data-preset="my" aria-label="Drapeworks CRM leads"><span class="mark" aria-hidden="true">D</span><span>Drapeworks CRM</span></a>
+    <nav class="desktop-nav" id="desktop-nav" aria-label="Workspace"></nav>
+    <div class="nav-actions">
+      <button class="icon-button bell-button" type="button" data-action="preview" data-value="Reminders" aria-label="Reminders preview"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></button>
+      <button class="account" id="role-trigger" type="button" aria-haspopup="dialog" aria-label="Change demo role" data-action="role"><span class="avatar" id="actor-avatar" aria-hidden="true">SL</span><span class="actor-label" id="actor-name">Sarah Lim</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      <button class="icon-button mobile-menu-button" type="button" data-action="menu" aria-label="Open workspace menu" aria-haspopup="dialog"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+    </div>
+  </div>
+</header>
+<main id="main" class="page" tabindex="-1">
+  <div class="title-row">
+    <div class="fill">
+      <div class="title-main"><h1>Leads</h1><button class="button ghost demo-trigger" type="button" id="demo-trigger" data-action="demo" aria-haspopup="dialog" aria-expanded="false">Prototype <svg class="chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button class="button ghost demo-trigger phone-preview-launch" type="button" id="phone-preview-trigger" data-action="phone-preview" aria-expanded="false">Phone preview · 375 × 667</button></div>
+      <p class="view-description" id="view-description">Your assigned leads requiring follow-up.</p>
+    </div>
+    <div class="title-actions"><time class="clock" datetime="2026-12-15">Tue, 15 Dec 2026 · SGT</time><button class="button primary" type="button" data-action="preview" data-value="New lead"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> New Lead</button></div>
+  </div>
+  <section id="guide" class="guide surface" aria-label="Guided scenarios" hidden></section>
+  <nav class="views" aria-label="Lead views"><div class="presets" id="presets"></div><div class="preset-picker" id="preset-picker"></div><div class="analytics-link" id="analytics-tab"></div></nav>
+  <div id="analytics" hidden></div>
+  <div id="workspace">
+    <section class="filter-bar surface" aria-label="Lead filters">
+      <label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" class="muted" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><span class="visually-hidden">Search by name, phone, lead reference or development</span><input type="search" id="search" placeholder="Search name, phone or ref" autocomplete="off"></label>
+      <div class="filter-buttons" id="filter-buttons"></div>
+    </section>
+    <div class="chips" id="chips" aria-label="Applied filters" hidden></div>
+    <div class="metrics" id="metrics" aria-label="Lead metrics"></div>
+    <aside class="notice" id="notice" aria-label="Latest change" hidden></aside>
+    <div id="list-toolbar"></div>
+    <div id="lead-list"></div>
+    <nav class="pagination" id="pagination" aria-label="Leads pagination"></nav>
+  </div>
+</main>
+<div class="bulk-wrap"><section class="bulk" id="bulk" aria-label="Selection actions" hidden></section></div>
+<aside class="phone-preview-shell" id="phone-preview" aria-label="Phone preview" hidden>
+  <div class="phone-preview-head"><div class="phone-preview-title"><strong>Phone preview</strong><span>375 × 667 responsive viewport</span></div><button class="button ghost icon-only" type="button" id="phone-close" data-action="close-phone-preview" aria-label="Close phone preview"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+  <div class="phone-frame-wrap"><iframe class="phone-frame" id="phone-frame" title="Leads prototype phone preview, 375 by 667 pixels" width="375" height="667"></iframe></div>
+  <p class="phone-preview-note">This demo uses separate sample data. Changes stay in the preview.</p>
+</aside>
+<div id="announce" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+<dialog id="layer" aria-labelledby="dialog-title"></dialog>
+<noscript><p class="empty">Enable JavaScript to use this offline prototype.</p></noscript>
+<script>
+"use strict";
+const PHONE_PREVIEW_EMBED = new URLSearchParams(location.search).has("phonePreview");
+if (PHONE_PREVIEW_EMBED) document.documentElement.classList.add("phone-embed");
+const TODAY = "2026-12-15";
+const STAGES = ["Qualify Lead", "Nurture Lead – Long Term", "Activate Lead – Short Term", "Book Appointment", "Attend Appointment", "Send Quotation", "Collect Deposit", "Decision Pending", "Won", "Lost", "Not Qualified"];
+const CLOSING_STAGES = ["Lost", "Not Qualified"];
+const TERMINAL = ["Won", ...CLOSING_STAGES];
+const TOP_STAGES = ["Not Qualified", "Activate Lead – Short Term"];
+const QUICK_OUTCOMES = ["No Response", "Customer Replied", "Awaiting Customer"];
+const OUTCOMES = ["Customer Replied", "Awaiting Customer", "No Response", "Pre-Appointment Barrier", "Appointment Booked", "Quotation Sent", "Post-Appointment Barrier", "Customer Declined", "Customer Confirmed"];
+const REASONS = ["Competitor", "Price / Budget", "Ghosted", "Small Order / Low Value", "Product Mismatch", "Timing / No Longer Needed", "Communication / Poor Fit", "Outside Scope", "Other"];
+const OWNERS = {
+  sarah: { name: "Sarah Lim", initials: "SL", active: true },
+  daniel: { name: "Daniel Tan", initials: "DT", active: true },
+  priya: { name: "Priya Nair", initials: "PN", active: true },
+  alex: { name: "Alex Koh", initials: "AK", active: false }
+};
+const ACTORS = {
+  admin: { id: "sarah", label: "Sarah Lim · Admin" },
+  consultant: { id: "daniel", label: "Daniel Tan · Consultant" },
+  otherConsultant: { id: "priya", label: "Priya Nair · Consultant" }
+};
+const DUE = ["Overdue", "Due Today", "Upcoming", "No Date", "Closed"];
+const PRODUCTS = ["Curtains", "Blinds", "Mesh", "Curtains / Blinds", "Both"];
+const PRIORITIES = ["A", "B", "C", "D", "Pending"];
+const STAGE_ACTIONS = ["Qualify Lead", "Nurture Lead", "Activate Lead", "Book Appointment", "Confirm / Attend Appointment", "Send Quotation", "Push for Deposit", "Push for Decision"];
+const ACTIONS = [...new Set([...STAGE_ACTIONS, "Follow-Up", "Awaiting Customer", "Reply Required", "Resolve Appointment Barrier", "Resolve Closing Barrier", "Closed", "Won", "Quote expired — extend or mark declined"])];
+const MORE_FIELDS = {
+  priority: ["Priority", PRIORITIES],
+  direction: ["Inbound / Outbound", ["Inbound", "Outbound"]],
+  status: ["Lead status", ["Active", "Unresponsive", "Closed – Won", "Closed – Lost", "Closed – Not Qualified"]],
+  outcome: ["Last contact outcome", OUTCOMES],
+  action: ["Action required", ACTIONS],
+  channel: ["Contact channel", ["Telegram", "WhatsApp", "Other"]],
+  source: ["Lead source", ["Telegram Group Buy", "SEM", "Organic", "Carousell", "Referral", "Existing Customer", "Other"]]
+};
+const DATE_FILTERS = { created: "Created date", initiated: "Initiated date", contact: "Last contact date", next: "Next action date" };
+const QUICK_FIELDS = { owner: "Owner", stage: "Stage", due: "Due", product: "Product" };
+const PRESETS = [
+  { key: "my", label: "My queue", query: "view=work&owner=me", description: "Open leads assigned to you." },
+  { key: "overdue", label: "Overdue", query: "view=work&due=Overdue", description: "Team leads past their next action date." },
+  { key: "today", label: "Due today", query: "view=work&due=Due+Today", description: "Team leads with a follow-up due today." },
+  { key: "unassigned", label: "Unassigned", query: "view=work&owner=unassigned", description: "Team leads waiting for an owner." },
+  { key: "closing", label: "Needs closing", query: "view=work&due=Closed", description: "Team leads awaiting formal closure." },
+  { key: "all", label: "All", query: "view=all", description: "Open and closed leads across the team." },
+  { key: "team", label: "Team queue", query: "view=work", description: "Open leads across the team." },
+  { key: "analytics", label: "Analytics", query: "view=analytics", description: "Lead conversion and sales performance." }
+];
+const seedRows = [
+  { id: 412, name: "Marcus Wee", stage: "Send Quotation", outcome: "Awaiting Customer", next: "2026-12-08", owner: "sarah", product: "Curtains", value: 355000, priority: "A", development: "Fernwood Court", mobile: "9123 4412", remark: "Chase on revised quote", summary: "Marcus asked for a revised quote covering the living room and study." },
+  { id: 418, name: "Cheryl Ong", stage: "Book Appointment", outcome: "No Response", next: "2026-12-09", owner: "sarah", product: "Blinds", value: 168000, priority: "B", unanswered: 2, development: "Juniper Walk", mobile: "9834 1186" },
+  { id: 421, name: "Hafiz Rahman", stage: "Decision Pending", outcome: "Quotation Sent", next: "2026-12-10", owner: "daniel", product: "Mesh", value: 480000, priority: "A", remark: "Comparing with another vendor", quote: "Q-1023", quoteOwner: "daniel", expires: "2026-12-13", development: "Riverbend Grove", mobile: "9118 4207" },
+  { id: 425, name: "Grace Lau", stage: "Activate Lead – Short Term", outcome: "No Response", next: "2026-12-11", owner: "priya", assigned: "sarah", product: "Curtains", value: 234000, priority: "B", development: "Pineglade View", mobile: "9225 7804" },
+  { id: 430, name: "Kelvin Goh", stage: "Book Appointment", outcome: "Customer Replied", next: TODAY, owner: "priya", product: "Curtains", value: 289000, priority: "A", past: true, development: "Poppy Residences", mobile: "9652 3341" },
+  { id: 433, name: "Aisha Kumar", stage: "Attend Appointment", outcome: "Appointment Booked", next: TODAY, owner: "daniel", product: "Blinds", value: 204000, priority: "B", remark: "Bring textured samples", development: "Canopy Vale", mobile: "9021 8455" },
+  { id: 437, name: "Benjamin Lee", stage: "Collect Deposit", outcome: "Customer Confirmed", next: "2026-12-16", owner: "sarah", product: "Curtains", value: 630000, priority: "A", remark: "Deposit via PayNow Fri", development: "Orchid Terrace", mobile: "9188 2946" },
+  { id: 440, name: "Wei Ling Chua", stage: "Nurture Lead – Long Term", outcome: "No Response", next: "2026-12-29", product: "Blinds", value: 156000, priority: "C", remark: "Keys in March", development: "Spring Grove", mobile: "9773 6621" },
+  { id: 444, name: "Ravi Menon", stage: "Qualify Lead", outcome: "No Response", product: "Mesh", priority: "Pending", needsReview: true, development: "Pearl Garden", mobile: "9345 7708" },
+  { id: 447, name: "Joanne Teo", stage: "Qualify Lead", outcome: "Customer Declined", owner: "priya", product: "Blinds", value: 55000, priority: "D", past: true, remark: "Only 1 window, budget too low", development: "Willow Rise", mobile: "9811 0362" },
+  { id: 452, name: "Meera Pillai", stage: "Won", outcome: "Customer Confirmed", owner: "sarah", product: "Curtains", value: 417000, priority: "A", past: true, order: "DW-0842", development: "Jade Court", mobile: "9696 5218" },
+  { id: 455, name: "Dylan Ho", stage: "Lost", outcome: "Customer Declined", owner: "sarah", product: "Mesh", value: 189000, priority: "C", reason: "Competitor", development: "Amber Lane", mobile: "9054 7891" },
+  { id: 459, name: "Nur Aisyah", stage: "Send Quotation", owner: "sarah", product: "Blinds", value: 164000, priority: "B", development: "Meadow Vale", mobile: "9238 1509" },
+  { id: 463, name: "Evelyn Seah", stage: "Not Qualified", outcome: "No Response", owner: "alex", product: "Curtains / Blinds", value: 45000, priority: "D", reason: "Outside Scope", development: "Clover Ridge", mobile: "9740 6113" },
+  { id: 467, name: "Sam Wong", stage: "Qualify Lead", outcome: "Awaiting Customer", owner: "alex", product: "Both", next: "2026-12-18", value: 120000, priority: "C", development: "Cassia Park", mobile: "9107 3068" }
+];
+const SEED = seedRows.map((lead, index) => ({
+  ref: "L-" + String(lead.id).padStart(4, "0"), assigned: null, owner: null, next: "", outcome: "", remark: "",
+  reason: "", value: 0, unanswered: 0, created: "2026-11-" + String(19 + index % 10),
+  initiated: "2026-11-" + String(21 + index % 9), contact: "2026-12-" + String(4 + index % 10).padStart(2, "0"),
+  direction: index % 3 ? "Inbound" : "Outbound", channel: index % 3 ? "WhatsApp" : "Telegram",
+  mobile: "9000 0000", source: ["Referral", "Telegram Group Buy", "Organic", "SEM"][index % 4],
+  summary: "Discussed covering options and renovation timing.", history: "", moveIn: "", keys: "",
+  timeline: [{ title: "Customer Message", date: "2026-12-" + String(4 + index % 10).padStart(2, "0"), note: "Earlier conversation recorded in this demo." }],
+  ...lead
+}));
+const GUIDE = [
+  { key: "views", title: "Saved views and filters", preset: "my", steps: [
+    "Compare My queue with Overdue and Due today. The description under Leads explains whose work is included.",
+    "Choose Overdue, then Product → Mesh. Remove either filter chip. Type a name or lead reference and pause briefly, then use the browser Back button.",
+    "Compare Needs closing with All. Joanne is still in Qualify Lead after declining. Benjamin confirmed and remains in deposit follow-up."
+  ] },
+  { key: "log", title: "Log a follow-up in three clicks", preset: "overdue", steps: [
+    "On Marcus Wee, choose Log beside his name, then No Response, then +2d. The date click saves both changes and records one interaction.",
+    "To add a note, type it before choosing the date. Use Find Marcus Wee in the confirmation to locate him after he leaves Overdue.",
+    "Open Marcus’s name to see the interaction timeline and verify that his remark and summary were preserved."
+  ] },
+  { key: "inline", title: "Inline edits and recovery", preset: "my", steps: [
+    "Open Marcus Wee’s Owner cell and choose another active consultant. Use Find Marcus Wee after the assignment removes him from My queue.",
+    "Change a next action date in Next step and confirm it. Correct an Outcome from its cell, or under Details & corrections on a card, and compare the timeline.",
+    "Choose Lost or Not Qualified from a stage cell. The change requires a closure reason and clears the next date."
+  ] },
+  { key: "quote", title: "Quote locks and permissions", preset: "overdue", steps: [
+    "On Hafiz Rahman, choose Stage → Lost. Read the quote refusal, then choose Open Q-1023 or Decline quote….",
+    "Switch demo roles from the account control to compare Sarah the admin, Daniel the quote owner and Priya another consultant.",
+    "Use the same Stage action in a mixed selection to see a partial result. Correct the allowed lead with Undo or recover the skipped lead through its quote."
+  ] },
+  { key: "bulk", title: "One selection, bulk and grid", preset: "overdue", steps: [
+    "At 1100 px or wider, tick Marcus Wee and Shift-click Grace Lau to select the range. Below 1100 px, press Select beside Sort, then use one labelled checkbox per card.",
+    "Select Marcus alone, move his inline date out of Overdue, and confirm the selection drops to zero before any bulk action can affect him. Cancel or Clear returns cards to browse without saving.",
+    "Open Edit as grid, change a draft, then choose Cancel and Discard changes. The leads stay selected. A successful grid save clears the selection; a partial quote refusal keeps only skipped leads selected."
+  ] }
+];
+const clone = value => structuredClone(value);
+const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const $ = selector => document.querySelector(selector);
+const dialog = $("#layer");
+const getLead = id => state.leads.find(lead => lead.id === Number(id));
+const SG_DATE = new Intl.DateTimeFormat("en-SG", { day: "numeric", month: "short", timeZone: "Asia/Singapore" });
+const SG_FULL = new Intl.DateTimeFormat("en-SG", { weekday: "short", day: "numeric", month: "short", timeZone: "Asia/Singapore" });
+const money = new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", maximumFractionDigits: 0 });
+const fmt = (date, full = false) => date ? (full ? SG_FULL : SG_DATE).format(new Date(date + "T00:00:00Z")) : "—";
+const addDays = (date, days) => {
+  const start = new Date(date + "T00:00:00Z");
+  start.setUTCDate(start.getUTCDate() + days);
+  return start.toISOString().slice(0, 10);
+};
+const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value ?? "") && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+const terminal = lead => TERMINAL.includes(lead.stage);
+const activeOwners = Object.keys(OWNERS).filter(id => OWNERS[id].active);
+const effectiveOwner = lead => lead.assigned ?? lead.owner;
+const ownerName = id => OWNERS[id]?.name || "Unassigned";
+const productName = product => product === "Curtains / Blinds" ? "Curtains & Blinds (legacy)" : product === "Both" ? "Both (legacy)" : product;
+const actorId = () => ACTORS[state.role].id;
+const canDecline = lead => Boolean(lead.quote) && !lead.invoiceInFlight && (state.role === "admin" || (!lead.invoice && lead.quoteOwner === actorId()));
+const ICONS = {
+  chevron: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
+  dots: '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>',
+  log: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.79 19.79 0 0 1 2.08 4.18 2 2 0 0 1 4.06 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg>',
+  x: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>'
+};
+const icon = name => ICONS[name] || "";
+
+function derive(lead) {
+  const map = {
+    "Customer Confirmed": "Push for Deposit", "Customer Declined": "Closed",
+    "Awaiting Customer": lead.next && lead.next <= TODAY ? "Follow-Up" : "Awaiting Customer",
+    "Customer Replied": "Reply Required", "No Response": "Follow-Up",
+    "Pre-Appointment Barrier": "Resolve Appointment Barrier", "Post-Appointment Barrier": "Resolve Closing Barrier",
+    "Appointment Booked": "Confirm / Attend Appointment", "Quotation Sent": "Push for Deposit"
+  };
+  const action = lead.stage === "Won" ? "Won" : terminal(lead) ? "Closed"
+    : (map[lead.outcome] || STAGE_ACTIONS[STAGES.indexOf(lead.stage)]);
+  const shownAction = scope() === "work" && lead.quote && lead.expires && lead.expires < TODAY && action !== "Closed"
+    ? "Quote expired — extend or mark declined" : action;
+  let due = "Upcoming";
+  if (["Closed", "Won"].includes(action)) due = "Closed";
+  else if (!lead.next) due = ["Reply Required", "Send Quotation"].includes(shownAction) ? "Due Today" : "No Date";
+  else if (lead.next <= TODAY) due = lead.next < TODAY ? "Overdue" : "Due Today";
+  const status = terminal(lead) ? "Closed – " + lead.stage : lead.unanswered >= 2 ? "Unresponsive" : "Active";
+  return { action: shownAction, due, status };
+}
+
+const state = {
+  leads: clone(SEED), role: "admin", params: readParams(), selected: new Set(),
+  anchor: null, notice: null, highlight: null, guideOpen: false, guide: "views", editRemark: null,
+  expandedCards: new Set(), emptyCardSelect: false
+};
+let searchTimer;
+let layerTrigger;
+let layerInput;
+let layerSource;
+let routeIndex = Number.isInteger(history.state?.leadViewIndex) ? history.state.leadViewIndex : 0;
+let routeUrl = location.href;
+let restoringRoute = false;
+let cardLayout = innerWidth < 1100;
+history.replaceState({ ...history.state, leadViewIndex: routeIndex }, "");
+
+function readParams() {
+  const hash = location.hash.slice(1);
+  let source = hash;
+  if (!hash.includes("=")) {
+    const search = new URLSearchParams(location.search.slice(1));
+    search.delete("phonePreview");
+    source = search.toString();
+  }
+  const params = new URLSearchParams(source || PRESETS[0].query);
+  if (!["work", "all", "analytics"].includes(params.get("view"))) params.set("view", "all");
+  return params;
+}
+function scope() { return state.params.get("view"); }
+function isCardLayout() { return innerWidth < 1100; }
+function cardSelectionActive() { return state.selected.size > 0 || state.emptyCardSelect; }
+function selectionFocusKey() { return isCardLayout() ? "card-select" : "select-all"; }
+function currentPreset() {
+  const current = new URLSearchParams(state.params);
+  for (const key of ["page", "pageSize", "order", "sort"]) current.delete(key);
+  current.sort();
+  return PRESETS.find(preset => {
+    const expected = new URLSearchParams(preset.query);
+    expected.sort();
+    return String(current) === String(expected);
+  });
+}
+function clearParams() {
+  return new URLSearchParams({ view: scope() === "all" ? "all" : "work", pageSize: state.params.get("pageSize") || "25" });
+}
+function navigate(params, focusKey, options = {}) {
+  if (gridDirty()) { requestCloseLayer(); return; }
+  clearTimeout(searchTimer);
+  const next = new URLSearchParams(params);
+  const url = "#" + next.toString();
+  if (!options.fromHistory && location.hash !== url) {
+    if (!options.replace) routeIndex += 1;
+    history[options.replace ? "replaceState" : "pushState"]({ ...history.state, leadViewIndex: routeIndex }, "", url);
+  } else if (options.fromHistory && Number.isInteger(history.state?.leadViewIndex)) {
+    routeIndex = history.state.leadViewIndex;
+  }
+  routeUrl = location.href;
+  if (String(next) !== String(state.params)) {
+    state.selected.clear();
+    state.anchor = null;
+    state.emptyCardSelect = false;
+    state.highlight = null;
+    state.editRemark = null;
+  }
+  state.params = next;
+  if (!options.keepNotice) state.notice = null;
+  renderAll();
+  if (focusKey) restoreFocus(focusKey);
+}
+function filterPatch(key, value, focusKey, options) {
+  const next = new URLSearchParams(state.params);
+  if (key !== "q") includeSearchDraft(next);
+  if (value) next.set(key, value); else next.delete(key);
+  if (key === "owner") next.delete("needs_owner");
+  if (key !== "page") next.delete("page");
+  navigate(next, focusKey, options);
+}
+function includeSearchDraft(params) {
+  const search = $("#search").value.trim();
+  if (search) params.set("q", search); else params.delete("q");
+}
+function makeFilterHref(updates) {
+  const next = new URLSearchParams(state.params);
+  next.delete("page");
+  for (const [key, value] of Object.entries(updates)) {
+    if (value) next.set(key, value); else next.delete(key);
+  }
+  return "#" + next.toString();
+}
+function filterValues(key, allowed) {
+  return [...new Set((state.params.get(key) || "").split(","))].filter(value => allowed.includes(value));
+}
+function matches(lead) {
+  if (lead.archived || (scope() === "work" && terminal(lead))) return false;
+  const params = state.params;
+  const find = params.get("q")?.trim().toLowerCase();
+  if (find && ![lead.name, lead.ref, lead.development, lead.mobile].some(value => value?.toLowerCase().includes(find))) return false;
+  const owner = params.get("owner");
+  if (owner === "unassigned" && effectiveOwner(lead)) return false;
+  const matchOwner = owner === "me" ? actorId() : owner;
+  if (OWNERS[matchOwner] && effectiveOwner(lead) !== matchOwner) return false;
+  const { action, due, status } = derive(lead);
+  const stages = filterValues("stage", STAGES);
+  if (stages.length && !stages.includes(lead.stage)) return false;
+  const priorities = filterValues("priority", PRIORITIES);
+  if (priorities.length && !priorities.includes(lead.priority)) return false;
+  const allowed = { direction: lead.direction, status, outcome: lead.outcome, action, due, product: lead.product, channel: lead.channel, source: lead.source };
+  for (const [key, value] of Object.entries(allowed)) {
+    const choices = MORE_FIELDS[key]?.[1] || (key === "due" ? DUE : PRODUCTS);
+    if (choices.includes(params.get(key)) && params.get(key) !== value) return false;
+  }
+  const remark = params.get("detail")?.trim().toLowerCase();
+  if (remark && !lead.remark.toLowerCase().includes(remark)) return false;
+  if (params.get("needs_review") === "1" && !lead.needsReview) return false;
+  if (params.get("needs_owner") === "1" && effectiveOwner(lead)) return false;
+  for (const key of Object.keys(DATE_FILTERS)) {
+    const from = params.get(key + "_from");
+    const to = params.get(key + "_to");
+    if (validDate(from) && (!lead[key] || lead[key] < from)) return false;
+    if (validDate(to) && (!lead[key] || lead[key] > to)) return false;
+  }
+  return true;
+}
+function compareRows(left, right) {
+  const sort = state.params.get("sort") || (scope() === "work" ? "due" : "priority");
+  const direction = state.params.get("order") === "desc" ? -1 : 1;
+  const compare = {
+    due: () => DUE.indexOf(derive(left).due) - DUE.indexOf(derive(right).due),
+    priority: () => PRIORITIES.indexOf(left.priority) - PRIORITIES.indexOf(right.priority),
+    next: () => (left.next || "9999").localeCompare(right.next || "9999"),
+    initiated: () => left.initiated.localeCompare(right.initiated)
+  };
+  return (compare[sort] || compare.due)() * direction || left.id - right.id;
+}
+function records() { return state.leads.filter(matches).sort(compareRows); }
+function pagination(recordsToPage) {
+  const requestedSize = Number(state.params.get("pageSize"));
+  const size = [10, 25, 50].includes(requestedSize) ? requestedSize : 25;
+  const pageCount = Math.max(1, Math.ceil(recordsToPage.length / size));
+  const page = Math.min(Math.max(1, Number.parseInt(state.params.get("page"), 10) || 1), pageCount);
+  const start = (page - 1) * size;
+  return { size, page, pageCount, start, rows: recordsToPage.slice(start, start + size) };
+}
+function button(label, action, options = {}) {
+  const { id, field, value, key, className = "button", popup, disabled, pressed, labelFor } = options;
+  return `<button type="button" class="${className}" data-action="${action}"${id != null ? ` data-id="${id}"` : ""}${field ? ` data-field="${field}"` : ""}${value != null ? ` data-value="${escapeHtml(value)}"` : ""}${key ? ` data-focus="${escapeHtml(key)}"` : ""}${popup ? ' aria-haspopup="dialog"' : ""}${disabled ? " disabled" : ""}${pressed != null ? ` aria-pressed="${pressed}"` : ""}${labelFor ? ` aria-label="${escapeHtml(labelFor)}"` : ""}>${label}</button>`;
+}
+const badge = (label, tone = "") => `<span class="badge ${tone}">${escapeHtml(label)}</span>`;
+const dropdownIcon = `<span class="chev" aria-hidden="true">${icon("chevron")}</span>`;
+
+function renderNav() {
+  const consultant = ["Leads", "Customers", "Orders", "Reminders", "Pricing Calculator"];
+  const adminExtra = ["Product", "Vendors", "Assumption", "Procurement", "Integrations"];
+  const items = state.role === "admin" ? [...consultant, ...adminExtra] : consultant;
+  $("#desktop-nav").innerHTML = items.map(label => label === "Leads"
+    ? `<a class="nav-link current" href="#view=work&amp;owner=me" data-preset="my" aria-current="page">Leads</a>`
+    : `<button class="nav-link" type="button" data-action="preview" data-value="${escapeHtml(label)}">${escapeHtml(label)}</button>`).join("");
+}
+function renderGuide() {
+  $("#guide").hidden = !state.guideOpen;
+  if (!state.guideOpen) return;
+  const current = GUIDE.find(guide => guide.key === state.guide);
+  $("#guide").innerHTML = `<div class="row between"><h2>Guided scenarios</h2>${button(icon("x"), "guide", { className: "button ghost icon-only compact", labelFor: "Close guided scenarios" })}</div>
+    <div class="guide-layout"><div class="guide-list" aria-label="Choose a scenario">
+      ${GUIDE.map(guide => button(escapeHtml(guide.title), "choose-guide", { value: guide.key, key: "guide-" + guide.key, className: "button" + (guide === current ? " active" : ""), pressed: guide === current })).join("")}
+    </div><div class="guide-instructions surface"><h3>${current.title}</h3><ol>${current.steps.map(step => `<li>${step}</li>`).join("")}</ol>
+    ${button("Open starting view", "start-guide", { className: "button primary compact" })}</div></div>`;
+}
+function renderViews() {
+  const current = currentPreset();
+  const viewLink = preset => `<a class="view-link" href="#${escapeHtml(preset.query)}" data-preset="${preset.key}" data-focus="preset-${preset.key}"${current?.key === preset.key ? ' aria-current="page"' : ""}>${preset.label}</a>`;
+  $("#presets").innerHTML = PRESETS.slice(0, 6).map(viewLink).join("");
+  $("#analytics-tab").innerHTML = viewLink(PRESETS.find(preset => preset.key === "analytics"));
+  const mine = scope() === "work" && state.params.get("owner") === "me";
+  const currentChoice = current?.key !== "analytics" ? current?.key : "";
+  const customLabel = scope() === "analytics" ? "Choose a queue" : mine ? "My queue · filtered" : "Filtered view";
+  $("#preset-picker").innerHTML = `<span class="picker-label" aria-hidden="true">View</span><select id="mobile-preset" data-focus="mobile-preset" aria-label="Saved lead view">
+    ${currentChoice ? "" : opt("", customLabel, true, true)}
+    ${PRESETS.filter(preset => preset.key !== "analytics").map(preset => opt(preset.key, preset.label, preset.key === currentChoice)).join("")}
+    </select>${dropdownIcon}`;
+  const description = current?.description || (mine ? "Your open leads with filters." : scope() === "work" ? "Team leads with filters." : "All leads with filters.");
+  $("#view-description").innerHTML = escapeHtml(description) + (mine ? ' <a href="#view=work" data-preset="team" data-focus="preset-team">Team queue</a>' : "");
+  $("#actor-name").textContent = ACTORS[state.role].label;
+  $("#actor-avatar").textContent = OWNERS[actorId()].initials;
+  $("#role-trigger").setAttribute("aria-label", `Change demo role · ${ACTORS[state.role].label}`);
+}
+function renderMetrics(rows) {
+  const active = rows.filter(lead => derive(lead).status === "Active").length;
+  const unresponsive = rows.filter(lead => derive(lead).status === "Unresponsive").length;
+  const pipelineRows = rows.filter(lead => !terminal(lead));
+  const sum = leads => leads.reduce((total, lead) => total + lead.value, 0);
+  const pre = sum(pipelineRows.filter(lead => STAGES.indexOf(lead.stage) < 4));
+  const post = sum(pipelineRows.filter(lead => STAGES.indexOf(lead.stage) >= 4));
+  const counts = `<span><strong>${active}</strong> active</span><span><strong>${unresponsive}</strong> unresponsive</span><span><strong>${rows.length - active - unresponsive}</strong> closed</span>`;
+  const results = `<strong>${rows.length}</strong> matching`;
+  const pipeline = `<span class="money">${money.format((pre + post) / 100)} pipeline</span>`;
+  const breakdown = `<span>${money.format(pre / 100)} pre-appt</span><span>${money.format(post / 100)} post-appt</span>`;
+  const expanded = $("#metrics-mobile")?.open;
+  $("#metrics").innerHTML = `<span class="visually-hidden" id="result-count">${rows.length} matching lead${rows.length === 1 ? "" : "s"}</span>
+    <div class="metrics-desktop"><div class="metric-counts"><span>${results}</span>${counts}</div><div class="metric-counts">${pipeline}${breakdown}</div></div>
+    <details class="metrics-mobile" id="metrics-mobile"${expanded ? " open" : ""}><summary><span class="row wrap-row"><span>${results}</span><span aria-hidden="true">·</span>${pipeline}</span>${dropdownIcon}</summary>
+    <div class="metric-details surface stack"><div class="metric-counts">${counts}</div><div class="metric-counts">${breakdown}</div></div></details>`;
+}
+function renderAnalytics(rows) {
+  const container = $("#analytics");
+  if (scope() !== "analytics") return;
+  const stages = [
+    ["Pre-appointment", rows.filter(lead => STAGES.indexOf(lead.stage) < 4).length],
+    ["Appointment", rows.filter(lead => lead.stage === "Attend Appointment").length],
+    ["Quote / deposit", rows.filter(lead => STAGES.indexOf(lead.stage) >= 5 && !terminal(lead)).length],
+    ["Won", rows.filter(lead => lead.stage === "Won").length],
+    ["Other closed", rows.filter(lead => ["Lost", "Not Qualified"].includes(lead.stage)).length]
+  ];
+  container.innerHTML = `<section class="surface analytics"><h2>Lead distribution</h2><p class="muted small">Prototype snapshot · all fictional leads</p>
+    <div class="chart">${stages.map(([label, count]) => `<div class="row"><span>${label}</span><span class="track fill" aria-hidden="true"><span style="width:${rows.length ? count * 100 / rows.length : 0}%"></span></span><strong>${count}</strong></div>`).join("")}</div></section>`;
+}
+function moreEntries() {
+  const params = state.params;
+  const entries = [];
+  for (const [key, [label, values]] of Object.entries(MORE_FIELDS)) {
+    for (const value of filterValues(key, values)) entries.push({ key, label, value });
+  }
+  for (const [kind, label] of Object.entries(DATE_FILTERS)) {
+    for (const bound of ["from", "to"]) {
+      const key = kind + "_" + bound;
+      if (validDate(params.get(key))) entries.push({ key, label: label + " " + bound, value: params.get(key), display: fmt(params.get(key), true) });
+    }
+  }
+  if (params.get("detail")?.trim()) entries.push({ key: "detail", label: "Remark", value: params.get("detail") });
+  if (params.get("needs_review") === "1") entries.push({ key: "needs_review", label: "Needs review" });
+  if (params.get("needs_owner") === "1") entries.push({ key: "needs_owner", label: "Needs owner" });
+  return entries;
+}
+function filterEntries() {
+  const params = state.params;
+  const entries = [];
+  const owner = params.get("owner");
+  if ((owner === "me" && scope() !== "work") || owner === "unassigned" || OWNERS[owner]) {
+    const display = owner === "me" ? "Me" : ownerName(owner);
+    entries.push({ key: "owner", label: "Owner", value: owner, display });
+  }
+  const query = params.get("q")?.trim();
+  if (query) entries.push({ key: "q", label: "Search", value: query });
+  for (const stage of filterValues("stage", STAGES)) entries.push({ key: "stage", label: "Stage", value: stage });
+  const due = params.get("due");
+  if (DUE.includes(due)) entries.push({ key: "due", label: "Due", value: due });
+  const product = params.get("product");
+  if (PRODUCTS.includes(product)) entries.push({ key: "product", label: "Product", value: product, display: productName(product) });
+  return entries.concat(moreEntries());
+}
+function removeChipHref(key, value) {
+  if (["stage", "priority"].includes(key)) {
+    const allowed = key === "stage" ? STAGES : PRIORITIES;
+    return makeFilterHref({ [key]: filterValues(key, allowed).filter(item => item !== value).join(",") });
+  }
+  return makeFilterHref({ [key]: "" });
+}
+function renderFilters() {
+  const chips = filterEntries();
+  const search = $("#search");
+  const query = state.params.get("q") || "";
+  if (search.value !== query) search.value = query;
+  $("#filter-buttons").innerHTML = Object.entries(QUICK_FIELDS).map(([key, label]) => {
+    const count = chips.filter(chip => chip.key === key).length;
+    return button(escapeHtml(label) + (count ? `<span class="filter-count">· ${count}</span>` : "") + dropdownIcon, "filter", {
+      value: key, key: "filter-" + key, popup: true, className: "button" + (count ? " active" : ""), labelFor: label + (count ? " · " + count + " applied" : "")
+    });
+  }).join("") + button('<span class="filter-long">More filters</span><span class="filter-short">More</span>' + dropdownIcon, "more", {
+    key: "filter-more", popup: true, className: "button" + (moreEntries().length ? " active" : ""), labelFor: "More filters"
+  });
+  $("#chips").hidden = chips.length === 0;
+  $("#chips").innerHTML = chips.map(({ key, label, value, display }) => {
+    const summary = label + (value ? " · " + (display || value) : "");
+    return `<a class="chip" href="${escapeHtml(removeChipHref(key, value))}" data-route data-chip="${escapeHtml(key)}" aria-label="Remove ${escapeHtml(summary)} filter">${escapeHtml(summary)} <span aria-hidden="true">×</span></a>`;
+  }).join("") + (chips.length ? `<a class="button ghost compact" href="#${escapeHtml(clearParams().toString())}" data-route data-focus="clear-filters" data-clear-filters>Clear filters</a>` : "");
+}
+function stageBadge(stage) {
+  const blue = ["Qualify Lead", "Nurture Lead – Long Term", "Activate Lead – Short Term", "Book Appointment"];
+  const green = ["Send Quotation", "Collect Deposit", "Decision Pending"];
+  const tone = ["Lost", "Not Qualified"].includes(stage) ? "red"
+    : stage === "Won" ? "green"
+    : green.includes(stage) ? "green"
+    : stage === "Attend Appointment" ? "indigo"
+    : blue.includes(stage) ? "blue" : "";
+  return badge(stage, tone);
+}
+function dueBadge(due) {
+  return badge(due, { "Overdue": "red", "Due Today": "teal", "Upcoming": "blue" }[due] || "");
+}
+function cell(label, lead, field) {
+  if (terminal(lead)) return label;
+  return button(label + " " + dropdownIcon, "cell", {
+    id: lead.id, field, key: `cell-${field}-${lead.id}`, popup: true,
+    className: "cell-button", labelFor: `Edit ${{ stage: "stage", outcome: "outcome", next: "next action date", owner: "owner" }[field]} for ${lead.name}`
+  });
+}
+function nextStepHTML(lead) {
+  const { action, due } = derive(lead);
+  const dateLabel = lead.next ? fmt(lead.next) : (terminal(lead) ? "—" : "Set date");
+  return `<div class="next-step"><span class="next-action${action.startsWith("Quote expired") ? " danger-text" : ""}">${escapeHtml(action)}</span>
+    <span class="next-meta">${cell(`<span class="date-button">${escapeHtml(dateLabel)}</span>`, lead, "next")}${dueBadge(due)}</span></div>`;
+}
+function fieldContent(lead) {
+  const { status } = derive(lead);
+  const followed = lead.quote || lead.order;
+  const quoted = followed ? button(`Follows ${lead.quote ? "quote" : "order"} ${escapeHtml(followed)}`, "quote", {
+    id: lead.id, key: "quote-" + lead.id, popup: true, className: "quote-link text-button"
+  }) : "";
+  return {
+    stage: cell(stageBadge(lead.stage), lead, "stage") + quoted,
+    outcome: cell(escapeHtml(lead.outcome || "No outcome"), lead, "outcome"),
+    remark: remarkHTML(lead),
+    nextStep: nextStepHTML(lead),
+    priority: badge(lead.priority, lead.priority === "A" ? "purple" : ""),
+    owner: cell(escapeHtml(ownerName(effectiveOwner(lead))), lead, "owner"),
+    status: badge(status, status === "Active" ? "green" : status === "Unresponsive" ? "purple" : "")
+  };
+}
+function remarkHTML(lead) {
+  if (state.editRemark === lead.id) {
+    return `<div class="remark-entry row"><input data-remark-input="${lead.id}" aria-label="Remark for ${escapeHtml(lead.name)}" maxlength="500" value="${escapeHtml(lead.remark)}">
+      ${button("✓", "save-remark", { id: lead.id, className: "text-button", labelFor: "Save remark" })}
+      ${button("×", "cancel-remark", { id: lead.id, className: "text-button", labelFor: "Cancel remark" })}</div>`;
+  }
+  const label = lead.remark ? escapeHtml(lead.remark) : '<span class="muted">+ Add remark</span>';
+  return button(label, "remark", { id: lead.id, key: "remark-" + lead.id, className: "cell-button remark-button", labelFor: "Edit remark for " + lead.name });
+}
+function recordKey(lead, compact = false) {
+  return button(escapeHtml(lead.name), "detail", { id: lead.id, key: "lead-" + lead.id, popup: true, className: "customer-button" }) +
+    `<div class="lead-meta"><span class="mono">${lead.ref}</span>${compact ? '<span>' + escapeHtml(productName(lead.product)) + '</span>' : ""}</div>` +
+    (lead.past ? '<div class="cell-action">' + badge("Past customer", "purple") + "</div>" : "");
+}
+function selectionInput(lead, layout = "table") {
+  if (layout === "card" && !cardSelectionActive()) return "";
+  return `<label class="select-check" title="Select ${escapeHtml(lead.name)}"><input type="checkbox" aria-label="Select ${escapeHtml(lead.name)}" data-select="row" data-layout="${layout}" data-id="${lead.id}" data-focus="select-${lead.id}"${state.selected.has(lead.id) ? " checked" : ""}></label>`;
+}
+function logButton(lead) {
+  return terminal(lead) ? "" : button(icon("log") + " Log", "log", { id: lead.id, key: "log-" + lead.id, className: "button compact active log-button", popup: true, labelFor: "Log interaction for " + lead.name });
+}
+function overflowButton(lead) {
+  return button(icon("dots"), "row-menu", { id: lead.id, key: "menu-" + lead.id, className: "button compact ghost icon-only overflow-action", popup: true, labelFor: "More actions for " + lead.name });
+}
+function actionsHTML(lead) {
+  return `<div class="row-actions">${logButton(lead)}${overflowButton(lead)}</div>`;
+}
+const SORT_KEYS = ["priority", "initiated", "next", "due"];
+const sortKey = () => state.params.get("sort") || (scope() === "work" ? "due" : "priority");
+const sortHref = key => makeFilterHref({ sort: key, order: sortKey() === key && state.params.get("order") !== "desc" ? "desc" : "asc" });
+const sortDisplay = (key, label) => `<a class="table-sort" href="${escapeHtml(sortHref(key))}" data-route data-focus="sort-${key}"${sortKey() === key ? ' aria-current="true"' : ""}><span>${label}</span><span aria-hidden="true">${sortKey() === key ? state.params.get("order") === "desc" ? "↓" : "↑" : "↕"}</span></a>`;
+function listTable(page) {
+  const sort = sortKey();
+  const ariaSort = state.params.get("order") === "desc" ? "descending" : "ascending";
+  return `<div class="table-shell surface" role="region" aria-label="Leads table"><table><caption class="visually-hidden">Matching leads</caption>
+    <colgroup><col style="width:3%"><col style="width:15%"><col style="width:12%"><col style="width:18%"><col style="width:12%"><col style="width:10%"><col style="width:6%"><col style="width:15%"><col style="width:9%"></colgroup>
+    <thead><tr><th scope="col"><label title="Select all on this page" class="select-check"><input type="checkbox" aria-label="Select all on this page" data-select="all" data-focus="select-all"></label></th><th scope="col">Customer</th><th scope="col">Stage</th>
+    <th scope="col"${["next", "due"].includes(sort) ? ` aria-sort="${ariaSort}"` : ""}>Next step <span class="header-sort row">${sortDisplay("next", "Date")}${sortDisplay("due", "Due")}</span></th><th scope="col">Outcome</th><th scope="col">Owner</th>
+    <th scope="col"${sort === "priority" ? ` aria-sort="${ariaSort}"` : ""}>${sortDisplay("priority", "Priority")}</th><th scope="col">Remark</th><th scope="col" class="actions-head">Actions</th></tr></thead>
+    <tbody>${page.rows.map(lead => {
+      const fields = fieldContent(lead);
+      return `<tr data-record="${lead.id}" class="${state.selected.has(lead.id) || state.highlight === lead.id ? "selected" : ""}"><td>${selectionInput(lead)}</td><td>${recordKey(lead)}</td><td>${fields.stage}</td>
+      <td>${fields.nextStep}</td><td>${fields.outcome}</td><td>${fields.owner}</td><td>${fields.priority}</td><td>${fields.remark}</td><td>${actionsHTML(lead)}</td></tr>`;
+    }).join("")}</tbody></table></div>`;
+}
+function listCards(page) {
+  const selecting = cardSelectionActive();
+  return `<div class="card-list">${page.rows.map(lead => {
+    const fields = fieldContent(lead);
+    const open = state.expandedCards.has(lead.id);
+    return `<article class="lead-card surface ${state.selected.has(lead.id) || state.highlight === lead.id ? "selected" : ""}" data-record="${lead.id}" aria-label="${escapeHtml(lead.name)} ${lead.ref}">
+      <div class="card-head${selecting ? " selecting" : ""}">${selectionInput(lead, "card")}<div class="card-title">${recordKey(lead, true)}</div><div class="card-actions">${logButton(lead)}${overflowButton(lead)}</div></div>
+      <div class="card-summary">${fields.stage}${fields.owner}</div>
+      <div class="card-next">${fields.nextStep}</div>
+      <details class="card-details" data-card-details="${lead.id}"${open ? " open" : ""}><summary>Details &amp; corrections ${dropdownIcon}</summary>
+        <dl class="card-detail-grid">
+          <div class="card-field"><dt>Outcome</dt><dd>${fields.outcome}</dd></div>
+          <div class="card-field"><dt>Priority</dt><dd>${fields.priority}</dd></div>
+          <div class="card-field"><dt>Lead status</dt><dd>${fields.status}</dd></div>
+          <div class="card-field"><dt>Last contact</dt><dd>${fmt(lead.contact)}</dd></div>
+          <div class="card-field wide"><dt>Remark</dt><dd>${fields.remark}</dd></div>
+        </dl>
+      </details></article>`;
+  }).join("")}</div>`;
+}
+function mobileSortControl() {
+  const current = sortKey() + "-" + (state.params.get("order") === "desc" ? "desc" : "asc");
+  const options = [
+    ["due-asc", "Due · urgent first"], ["due-desc", "Due · least urgent"],
+    ["priority-asc", "Priority · A first"], ["priority-desc", "Priority · reversed"],
+    ["next-asc", "Next date · earliest"], ["next-desc", "Next date · latest"],
+    ["initiated-desc", "Initiated · latest"], ["initiated-asc", "Initiated · earliest"]
+  ];
+  return `<label class="mobile-sort">Sort <select id="mobile-sort" data-focus="mobile-sort" aria-label="Sort leads">${options.map(([value, label]) => opt(value, label, value === current)).join("")}</select></label>`;
+}
+function renderList(rows, page) {
+  const selecting = cardSelectionActive();
+  const selectToggle = button(selecting ? "Cancel" : "Select", "card-select", {
+    key: "card-select", className: "button compact select-toggle", pressed: selecting,
+    labelFor: selecting ? "Cancel lead selection" : "Select leads on this page"
+  });
+  const selectPage = selecting ? `<label class="select-page"><input type="checkbox" aria-label="Select all on this page" data-select="all" data-layout="card" data-focus="select-all"> Select page</label>` : "";
+  $("#list-toolbar").innerHTML = page.rows.length ? `<div class="list-top"><div class="list-select-controls">${selectToggle}${selectPage}</div>${mobileSortControl()}</div>` : "";
+  $("#lead-list").innerHTML = page.rows.length ? listTable(page) + listCards(page) :
+    `<section class="surface empty"><h2>No leads match these filters</h2><p class="muted">Adjust your search or clear the filters.</p>
+    <a class="button" data-route data-clear-filters href="#${escapeHtml(clearParams().toString())}">Clear filters</a></section>`;
+  document.querySelectorAll('[data-select="all"]').forEach(input => {
+    const count = page.rows.filter(lead => state.selected.has(lead.id)).length;
+    input.checked = count !== 0 && count === page.rows.length;
+    input.indeterminate = count > 0 && count < page.rows.length;
+  });
+  const pageLink = (label, newPage) => {
+    if (newPage < 1 || newPage > page.pageCount) return `<button type="button" class="button compact" disabled>${label}</button>`;
+    return `<a class="button compact" data-route data-focus="page-${label}" href="${escapeHtml(makeFilterHref({ page: newPage }))}">${label}</a>`;
+  };
+  $("#pagination").innerHTML = rows.length ? `
+  ${page.pageCount > 1 ? `<p class="small muted">Showing ${page.start + 1}–${page.start + page.rows.length} of ${rows.length}</p>` : ""}
+  <div class="row wrap-row"><label class="row small muted">Rows per page <select id="page-size" aria-label="Rows per page">${[10, 25, 50].map(size => opt(size, size, size === page.size)).join("")}</select></label>
+  ${page.pageCount > 1 ? `${pageLink("Previous", page.page - 1)}<span class="small muted">Page ${page.page} of ${page.pageCount}</span>${pageLink("Next", page.page + 1)}` : ""}</div>` : "";
+}
+function pageIdSet() {
+  return new Set(pagination(records()).rows.map(lead => lead.id));
+}
+function reconcileSelection() {
+  const visibleIds = pageIdSet();
+  const before = state.selected.size;
+  state.selected = new Set([...state.selected].filter(id => visibleIds.has(id)));
+  if (!visibleIds.has(state.anchor)) state.anchor = null;
+  return before !== state.selected.size;
+}
+function checkedSelection() {
+  const search = $("#search").value.trim();
+  if (search !== (state.params.get("q") || "") && !gridDirty()) {
+    closeLayer(false);
+    filterPatch("q", search, null);
+    state.notice = { title: "Search applied", body: "Select leads from the updated results before editing." };
+    renderNotice();
+    restoreFocus(selectionFocusKey());
+    announce("Search applied. Select leads from the updated results before editing.");
+    return null;
+  }
+  const requested = [...state.selected];
+  const changed = reconcileSelection();
+  const ids = [...state.selected];
+  if (!ids.length) {
+    closeLayer(false);
+    state.notice = { title: "No selectable leads", body: "The selection is empty on the current page." };
+    renderAll();
+    restoreFocus(selectionFocusKey());
+    announce("No selectable leads on the current page");
+    return null;
+  }
+  if (changed || ids.length !== requested.length) {
+    closeLayer(false);
+    state.notice = { title: "Selection changed before saving", body: `${requested.length - ids.length} selected lead${requested.length - ids.length === 1 ? " is" : "s are"} no longer on this page. Review the revised selection before trying again.` };
+    renderAll();
+    restoreFocus(selectionFocusKey());
+    announce("Selection changed before saving");
+    return null;
+  }
+  return ids;
+}
+function renderBulk() {
+  const count = state.selected.size;
+  const bar = $("#bulk");
+  bar.hidden = scope() === "analytics" || count === 0;
+  if (bar.hidden) { bar.innerHTML = ""; return; }
+  bar.innerHTML = `<strong class="bulk-label">${count} selected</strong>
+    ${button(icon("x") + '<span class="clear-label">Clear</span>', "clear-selection", { key: "bulk-clear", className: "button deselect clear-action", labelFor: "Clear selection" })}
+    <span class="bulk-divider" aria-hidden="true"></span>
+    ${button("Stage " + dropdownIcon, "bulk-cell", { field: "stage", key: "bulk-stage", popup: true })}
+    ${button("Next date " + dropdownIcon, "bulk-cell", { field: "next", key: "bulk-next", popup: true })}
+    <span class="bulk-divider" aria-hidden="true"></span>
+    ${button(`Edit as grid (${count})`, "grid", { key: "grid-open", className: "button grid-action", popup: true })}`;
+}
+function renderAll() {
+  reconcileSelection();
+  const analytics = scope() === "analytics";
+  const details = analytics ? state.leads.filter(lead => !lead.archived) : records();
+  $("#analytics").hidden = !analytics;
+  $("#workspace").hidden = analytics;
+  renderNav();
+  renderGuide();
+  renderViews();
+  if (analytics) renderAnalytics(details);
+  else {
+    renderFilters();
+    renderMetrics(details);
+    renderList(details, pagination(details));
+  }
+  renderBulk();
+  renderNotice();
+}
+function syncCardLayout() {
+  const cards = isCardLayout();
+  if (!cards) state.emptyCardSelect = false;
+  if (cards === cardLayout) return;
+  const active = document.activeElement;
+  const prior = focusKey(active);
+  const restore = !dialog.open && Boolean(active?.closest?.("#list-toolbar, #lead-list, #bulk"));
+  cardLayout = cards;
+  renderAll();
+  if (!restore) return;
+  if (prior && visible(`[data-focus="${CSS.escape(prior)}"]`)) restoreFocus(prior);
+  else if (cards && state.selected.size) restoreFocus("select-all");
+  else if (cards) restoreFocus("card-select");
+  else restoreFocus("select-all");
+}
+function visible(selector) {
+  return [...document.querySelectorAll(selector)].find(element => element.getClientRects().length && !element.disabled);
+}
+function restoreFocus(key, fallback = "#search") {
+  const target = (key ? visible(`[data-focus="${CSS.escape(key)}"]`) : null) || visible(fallback) || $("#main");
+  target.focus({ preventScroll: true });
+  if (!state.selected.size || target.closest("#bulk")) return;
+  const tray = $("#bulk").getBoundingClientRect();
+  if (target.getBoundingClientRect().bottom > tray.top) target.scrollIntoView({ block: "nearest" });
+}
+function focusKey(node) { return node?.dataset?.focus || ""; }
+function openLayer(title, subtitle, contents, trigger, options = {}) {
+  if (!dialog.open) {
+    layerTrigger = trigger || document.activeElement;
+    layerSource = focusKey(layerTrigger);
+  }
+  layerInput = options;
+  dialog.className = options.popover ? "popover" : options.wide ? "wide" : "";
+  dialog.innerHTML = `<div class="dialog-head row between"><div class="fill"><h2 id="dialog-title">${escapeHtml(title)}</h2>
+    ${subtitle ? `<p class="small muted">${escapeHtml(subtitle)}</p>` : ""}</div>
+    ${button(icon("x"), "close-layer", { className: "button ghost icon-only", labelFor: "Close " + title })}</div>
+    <div class="dialog-body">${contents}</div>`;
+  if (!dialog.open) dialog.showModal();
+  if (options.popover && layerTrigger?.isConnected && innerWidth > 760) {
+    const rect = layerTrigger.getBoundingClientRect();
+    const top = rect.bottom + 7 + dialog.offsetHeight <= innerHeight ? rect.bottom + 7 : Math.max(10, rect.top - dialog.offsetHeight - 7);
+    const left = Math.min(Math.max(10, rect.left), innerWidth - dialog.offsetWidth - 10);
+    dialog.style.top = top + "px";
+    dialog.style.left = left + "px";
+  } else {
+    dialog.style.removeProperty("top");
+    dialog.style.removeProperty("left");
+  }
+  const target = options.focus ? dialog.querySelector(options.focus) : null;
+  (target || dialog.querySelector(".dialog-head button")).focus({ preventScroll: true });
+}
+function closeLayer(restore = true) {
+  if (!dialog.open) return;
+  dialog.close();
+  $("#demo-trigger").setAttribute("aria-expanded", "false");
+  if (restore) {
+    if (layerTrigger?.isConnected && !layerTrigger.disabled && layerTrigger.getClientRects().length) layerTrigger.focus({ preventScroll: true });
+    else restoreFocus(layerSource);
+  }
+  layerTrigger = null;
+  layerInput = null;
+  layerSource = "";
+}
+function announce(message) { $("#announce").textContent = message; }
+function refusalFor(lead, target) {
+  if (target === "Won") return "Won follows the order when an admin records the deposit.";
+  if (lead.order && target !== "Won") return `This lead follows order ${lead.order} and stays Won.`;
+  if (!lead.quote || ["Decision Pending", "Collect Deposit"].includes(target)) return "";
+  if (["Lost", "Not Qualified"].includes(target)) return `This lead follows quote ${lead.quote}. Decline the quote to mark it Lost.`;
+  return `This lead follows quote ${lead.quote}. Its stage can be Decision Pending or Collect Deposit while the quote is live.`;
+}
+function renderNotice() {
+  const notice = $("#notice");
+  const result = state.notice;
+  notice.hidden = !result;
+  notice.tabIndex = result ? -1 : 0;
+  if (!result) { notice.innerHTML = ""; return; }
+  notice.classList.toggle("warning", !!result.skipped?.length);
+  notice.innerHTML = `<div class="notice-head row"><span aria-hidden="true">${result.skipped?.length ? "⚠" : "✓"}</span><div class="fill">
+    <strong>${escapeHtml(result.title)}</strong>
+    ${result.body ? `<p class="notice-copy muted small">${escapeHtml(result.body)}</p>` : ""}</div>
+    ${button(icon("x"), "dismiss", { className: "button ghost icon-only compact", labelFor: "Dismiss update" })}</div>
+    <div class="notice-actions row">
+    ${result.before ? button("Undo", "undo", { key: "undo", className: "button compact" }) : ""}
+    ${result.find ? button("Find " + escapeHtml(getLead(result.find)?.name), "find", { id: result.find, key: "find-" + result.find, className: "button compact active" }) : ""}
+    ${result.returnTo ? button("Back to previous view", "return-view", { className: "button compact", key: "return-view" }) : ""}</div>
+    ${(result.skipped || []).map(({ id, message }) => {
+      const lead = getLead(id);
+      const job = lead.quote || lead.order;
+      return `<div class="note-box warning small cell-action"><strong>${escapeHtml(lead.name)} · ${lead.ref}</strong><p>${escapeHtml(message)}</p>
+        <div class="row wrap-row">
+        ${job ? button("Open " + escapeHtml(job), "quote", { id, key: "notice-quote-" + id, className: "button compact", popup: true }) : ""}
+        ${canDecline(lead) ? button("Decline quote…", "decline", { id, key: "notice-decline-" + id, className: "button compact", popup: true }) : ""}</div></div>`;
+    }).join("")}`;
+}
+function commit(ids, build, options = {}) {
+  const priorPage = pagination(records()).rows.map(lead => lead.id);
+  const prior = new URLSearchParams(state.params);
+  const before = [];
+  const skipped = [];
+  for (const id of ids) {
+    const lead = getLead(id);
+    if (!lead) continue;
+    const patch = build(lead);
+    if (typeof patch === "string") { skipped.push({ id, message: patch }); continue; }
+    if (patch && Object.keys(patch).length) {
+      before.push(clone(lead));
+      Object.assign(lead, patch);
+    }
+  }
+  const remainingRows = pagination(records()).rows.map(lead => lead.id);
+  const departed = before.filter(lead => priorPage.includes(lead.id) && !remainingRows.includes(lead.id));
+  const first = before[0];
+  const lead = ids.length === 1 ? getLead(ids[0]) : null;
+  const title = skipped.length ? `${before.length} updated · ${skipped.length} skipped` : before.length
+    ? (typeof options.title === "function" ? options.title(before.length) : options.title) : "No change to save";
+  const archived = lead?.archived;
+  const departure = departed.length
+    ? (archived ? "This lead was removed from the list." : lead ? "This lead no longer matches the filters." : `${departed.length} updated leads are outside this view.`)
+    : "";
+  const summary = options.body && departure && !/[.!?]$/.test(options.body) ? options.body + "." : options.body;
+  const body = [summary, departure].filter(Boolean).join(" ");
+  const find = departed.find(item => !getLead(item.id).archived)?.id || (options.find && !archived ? first?.id : null);
+  const originKey = options.sourceKey || layerSource;
+  closeLayer(false);
+  if (options.bulk || options.grid) {
+    const skippedIds = new Set(skipped.map(item => item.id));
+    state.selected = skippedIds.size ? new Set([...state.selected].filter(id => skippedIds.has(id))) : new Set();
+    state.anchor = null;
+    state.emptyCardSelect = false;
+  }
+  reconcileSelection();
+  state.notice = { title, body, skipped, before: before.length && options.undo !== false ? before : null, find, original: prior.toString() };
+  renderAll();
+  if (options.nextFocus) options.nextFocus();
+  else restoreFocus(archived ? "" : originKey, find ? `[data-focus="find-${find}"]` : "#search");
+  if (options.bulk && before.length && skipped.length) {
+    const notice = $("#notice");
+    notice.scrollIntoView({ block: "start" });
+    notice.focus({ preventScroll: true });
+  }
+  announce([title, body].filter(Boolean).join(". "));
+}
+function openRole(trigger) {
+  const options = Object.entries(ACTORS).map(([role, actor]) =>
+    button(escapeHtml(actor.label) + (state.role === role ? " ✓" : ""), "switch-role", { value: role, field: "role", className: "option", pressed: state.role === role })
+  ).join("");
+  openLayer("Demo role", "Switch the current user and quote permissions.", '<div class="option-list">' + options + '</div>', trigger, { popover: true, focus: '.option[aria-pressed="true"]' });
+}
+function openMobileMenu(trigger) {
+  const consultant = ["Leads", "Customers", "Orders", "Reminders", "Pricing Calculator"];
+  const adminExtra = ["Product", "Vendors", "Assumption", "Procurement", "Integrations"];
+  const items = state.role === "admin" ? [...consultant, ...adminExtra] : consultant;
+  openLayer("Workspace", ACTORS[state.role].label, `<div class="option-list">${items.map(label => label === "Leads"
+    ? button("Leads ✓", "workspace-leads", { className: "option", pressed: true })
+    : button(escapeHtml(label), "preview", { value: label, className: "option" })).join("")}</div>`, trigger, { focus: '.option[aria-pressed="true"]' });
+}
+function openDemoMenu(trigger) {
+  trigger.setAttribute("aria-expanded", "true");
+  openLayer("Offline prototype", "Try changes with fictional leads.", `<div class="option-list">
+    ${button("Guided scenarios", "guide", { className: "option" })}
+    ${button("Reset demo", "reset", { className: "option" })}</div>`, trigger, { popover: true, focus: ".option" });
+}
+function phonePreviewUrl() {
+  const url = new URL(location.href);
+  url.searchParams.set("phonePreview", "1");
+  if (!url.hash.includes("=")) url.hash = PRESETS[0].query;
+  return url.toString();
+}
+function closePhonePreview(restore = true) {
+  const shell = $("#phone-preview");
+  const trigger = $("#phone-preview-trigger");
+  if (!shell || shell.hidden) return;
+  shell.hidden = true;
+  trigger?.setAttribute("aria-expanded", "false");
+  if (restore && trigger && trigger.getClientRects().length) trigger.focus({ preventScroll: true });
+  announce("Phone preview closed");
+}
+function togglePhonePreview(trigger) {
+  if (PHONE_PREVIEW_EMBED) return;
+  const shell = $("#phone-preview");
+  if (!shell.hidden) {
+    closePhonePreview();
+    return;
+  }
+  const frame = $("#phone-frame");
+  const src = phonePreviewUrl();
+  if (frame.src !== src) frame.src = src;
+  shell.hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  $("#phone-close").focus({ preventScroll: true });
+  announce("Phone preview opened at 375 by 667 pixels");
+}
+function quickFilterOptions(field) {
+  if (field === "owner") return [
+    ["", "Any owner"], ["me", "Me · " + ownerName(actorId())], ["unassigned", "Unassigned"],
+    ...Object.entries(OWNERS).map(([id, person]) => [id, person.name + (person.active ? "" : " (inactive)")])
+  ];
+  const fields = { due: DUE, product: PRODUCTS };
+  return [["", "Any " + field], ...fields[field].map(value => [value, field === "product" ? productName(value) : value])];
+}
+function quickFilter(field, trigger, focus) {
+  if (field === "stage") {
+    const selected = filterValues("stage", STAGES);
+    const stages = scope() === "work" ? STAGES.filter(stage => !TERMINAL.includes(stage)) : STAGES;
+    const markup = stages.map((stage, index) => `<label class="option" for="filter-stage-${index}">${escapeHtml(stage)}<input id="filter-stage-${index}" type="checkbox" data-stage-value="${escapeHtml(stage)}"${selected.includes(stage) ? " checked" : ""}></label>`).join("");
+    openLayer("Filter by stage", "Select one or more stages. Changes apply immediately.", `<div class="option-list">${markup}</div>
+      <div class="dialog-actions">${button("Clear stage", "filter-option", { value: "", field: "stage", disabled: !selected.length })}${button("Done", "close-layer", { className: "button primary" })}</div>`, trigger, { popover: true, focus: focus || ".option input" });
+    return;
+  }
+  const chosen = state.params.get(field) || "";
+  const markup = quickFilterOptions(field).map(([value, label]) => button(escapeHtml(label) + (chosen === value ? " ✓" : ""), "filter-option", { field, value, className: "option", pressed: chosen === value })).join("");
+  openLayer("Filter by " + field, "Changes apply immediately.", '<div class="option-list">' + markup + "</div>", trigger, { popover: true, focus: '.option[aria-pressed="true"]' });
+}
+function opt(value, display = value, selected = false, disabled = false) {
+  return `<option value="${escapeHtml(value)}"${selected ? " selected" : ""}${disabled ? " disabled" : ""}>${escapeHtml(display)}</option>`;
+}
+function selectField(name, label, items, current, options = {}) {
+  const attributes = (options.required ? " required" : "") + (options.disabled ? " disabled" : "");
+  return `<label class="field ${options.span ? "span" : ""}">${label}<select name="${name}"${attributes}>${items.map(item => {
+    const [value, display, disabled] = Array.isArray(item) ? item : [item, item, false];
+    return opt(value, display, value === (current ?? ""), disabled);
+  }).join("")}</select></label>`;
+}
+function textField(name, label, value, type = "text", options = {}) {
+  const attributes = (options.required ? " required" : "") + (options.disabled ? " disabled" : "") + (options.min ? ` min="${options.min}"` : "") + (options.max ? ` max="${options.max}"` : "");
+  const control = type === "textarea" ? `<textarea name="${name}" rows="2"${attributes}>${escapeHtml(value)}</textarea>` : `<input name="${name}" type="${type}" value="${escapeHtml(value)}"${attributes}>`;
+  return `<label class="field ${options.span ? "span" : ""}">${label}${control}</label>`;
+}
+function moreFilters(trigger) {
+  const params = state.params;
+  const selects = Object.entries(MORE_FIELDS).map(([key, [label, options]]) => {
+    if (key !== "priority") return selectField(key, label, [["", "Any"], ...options], params.get(key));
+    return `<fieldset class="span"><legend>Priority</legend><div class="row wrap-row">${options.map(value => `<label class="option small"><input type="checkbox" name="priority" value="${value}"${filterValues("priority", PRIORITIES).includes(value) ? " checked" : ""}>${value}</label>`).join("")}</div></fieldset>`;
+  }).join("");
+  const dates = Object.entries(DATE_FILTERS).map(([key, label]) => `<fieldset class="span"><legend>${label}</legend><div class="field-grid">
+  ${textField(key + "_from", "From", params.get(key + "_from"), "date")}${textField(key + "_to", "To", params.get(key + "_to"), "date")}</div></fieldset>`).join("");
+  openLayer("More filters", "Combine these with the quick filters.", `<form data-form="more">
+    <div class="field-grid">${selects}${textField("detail", "Contains remark text", params.get("detail"), "text", { span: true })}${dates}
+    ${["needs_review", "needs_owner"].map((key, index) => `<label class="option small"><input type="checkbox" name="${key}" value="1"${params.get(key) === "1" ? " checked" : ""}>${index ? "Needs owner" : "Needs review"}</label>`).join("")}</div>
+    <div class="dialog-actions">${button("Cancel", "close-layer")}<button class="button primary" type="submit">Apply filters</button></div></form>`, trigger, { wide: true });
+}
+function stageMenu(lead, trigger) {
+  const id = lead?.id;
+  const option = stage => button(`<span>${escapeHtml(stage)}</span>${stage === "Won" ? '<span class="muted">Order flow</span>' : lead?.stage === stage ? '<span aria-hidden="true">✓</span>' : ""}`, "pick-stage", {
+    id, value: stage, className: "option", pressed: lead ? lead.stage === stage : null, disabled: stage === "Won"
+  });
+  openLayer("Set stage", lead ? lead.name + " · " + lead.ref : state.selected.size + " selected on this page",
+    `<div class="stack"><p class="subhead">Most used</p><div class="option-list">${TOP_STAGES.map(option).join("")}</div>
+    <p class="subhead">All stages</p><div class="option-list">${STAGES.filter(stage => !TOP_STAGES.includes(stage)).map(option).join("")}</div>
+    <p class="muted small">Won follows the order when an admin records the deposit.</p></div>`, trigger, { popover: true, focus: lead ? '.option[aria-pressed="true"]' : '.option' });
+}
+function refusalPanel(lead, target, message, trigger) {
+  const buttons = `<div class="row wrap-row">${lead.quote || lead.order ? button("Open " + escapeHtml(lead.quote || lead.order), "quote", { id: lead.id, popup: true }) : ""}
+  ${canDecline(lead) ? button("Decline quote…", "decline", { id: lead.id, popup: true }) : ""}</div>`;
+  openLayer("Stage change refused", lead.name + " · " + lead.ref,
+    `<div class="stack"><p class="note-box warning" role="alert">${escapeHtml(message)}</p>${buttons}
+    ${lead.quote && !canDecline(lead) ? '<p class="small muted">Ask the quote owner or an admin to review the quote.</p>' : ""}
+    <div class="dialog-actions">${button("Back to stages", "cell", { id: lead.id, field: "stage" })}</div></div>`, trigger, { popover: true, focus: '[data-action="quote"]' });
+}
+function closurePanel(lead, target, trigger) {
+  openLayer("Set stage to " + target, lead ? lead.name + " · " + lead.ref : state.selected.size + " selected on this page",
+    `<form data-form="stage-close" data-id="${lead?.id || ""}" data-value="${escapeHtml(target)}" class="stack">
+    ${selectField("reason", "Closure reason", [["", "Choose a reason"], ...REASONS], "", { required: true })}
+    ${lead ? "" : textField("remark", "Optional remark · fills empty remarks", "", "textarea")}
+    <div class="dialog-actions">${button("Back to stages", lead ? "cell" : "bulk-cell", { id: lead?.id, field: "stage" })}
+    <button class="button primary" type="submit" disabled>Apply</button></div></form>`, trigger, { popover: true, focus: '[name="reason"]' });
+}
+function stageSave(id, stage, reason = "", remark = "") {
+  const bulk = !id;
+  const ids = bulk ? checkedSelection() : [id];
+  if (!ids) return;
+  const closing = CLOSING_STAGES.includes(stage);
+  commit(ids, lead => {
+    const refusal = refusalFor(lead, stage);
+    if (refusal) return refusal;
+    const next = closing ? "" : lead.next;
+    if (stage === lead.stage && next === lead.next && (!reason || reason === lead.reason) && (!remark || lead.remark)) return null;
+    return { stage, reason, remark: lead.remark || remark, next };
+  }, { bulk, title: bulk ? count => `Stage set to ${stage} · ${count} updated` : "Stage set to " + stage,
+    body: [bulk ? "" : getLead(id).name + " · " + getLead(id).ref + ".", reason ? "Closure reason · " + reason + "." : ""].filter(Boolean).join(" ") });
+}
+function outcomeMenu(lead, trigger) {
+  const choices = ["", ...OUTCOMES].map(outcome => button(escapeHtml(outcome || "No outcome") + (lead.outcome === outcome ? " ✓" : ""), "save-outcome", { id: lead.id, value: outcome, className: "option", pressed: lead.outcome === outcome })).join("");
+  openLayer("Correct outcome", lead.name + " · " + lead.ref,
+    `<div class="stack"><p class="small muted">Use Log to record a new interaction. A correction updates the outcome field.</p><div class="option-list">${choices}</div></div>`, trigger, { popover: true, focus: '.option[aria-pressed="true"]' });
+}
+function ownerMenu(lead, trigger) {
+  const choices = activeOwners.map(id => button(escapeHtml(ownerName(id)) + (effectiveOwner(lead) === id ? " ✓" : ""), "save-owner", {
+    id: lead.id, value: id, className: "option", pressed: effectiveOwner(lead) === id
+  })).join("");
+  openLayer("Set owner", lead.name + " · " + lead.ref,
+    `<div class="stack"><p class="small muted">Current owner · ${escapeHtml(ownerName(effectiveOwner(lead)))}${OWNERS[effectiveOwner(lead)]?.active === false ? " (inactive)" : ""}</p>
+    <div class="option-list">${choices}</div></div>`, trigger, { popover: true, focus: '.option[aria-pressed="true"], .option:first-child' });
+}
+const BULK_DATES = [["Tomorrow", 1], ["In 3 days", 3], ["Next Monday", 6]];
+const SINGLE_DATES = [["Today", 0], ["Tomorrow", 1], ["+2d", 2], ["Next Monday", 6]];
+function dateMenu(lead, trigger) {
+  const bulk = !lead;
+  const buttons = (bulk ? BULK_DATES : SINGLE_DATES).map(([label, days]) => {
+    const date = addDays(TODAY, days);
+    return button(`<span>${label}</span><span class="muted">${fmt(date, true)}</span>`, bulk ? "save-date" : "choose-date",
+      { id: lead?.id, value: date, className: "option" });
+  }).join("");
+  openLayer("Set next action date", lead ? lead.name + " · " + lead.ref : state.selected.size + " selected on this page",
+    `<div class="stack"><p class="small muted">${lead ? "Current date · " + fmt(lead.next, true) : "Dates apply to the selected leads."}</p>
+    <div class="option-list">${buttons}</div>
+    <form class="stack" data-form="custom-date" data-id="${lead?.id || ""}">
+    ${textField("date", "Choose a date", "", "date", { required: true })}
+    <div class="row wrap-row between">${lead ? button("Clear date", "choose-date", { id: lead.id, value: "", className: "button ghost compact", disabled: !lead.next }) : "<span></span>"}
+    <button type="submit" class="button ${bulk ? "primary" : ""}">${bulk ? "Apply date" : "Review date"}</button></div></form></div>`, trigger, { popover: true, focus: ".option" });
+}
+function confirmDate(lead, date, trigger) {
+  const text = date ? "Set the next action date to " + fmt(date, true) + "." : "Clear the next action date. Due status will be recalculated.";
+  openLayer("Confirm next action date", lead.name + " · " + lead.ref,
+    `<p>${escapeHtml(text)}</p><div class="dialog-actions">
+    ${button("Back", "cell", { id: lead.id, field: "next" })}${button("Confirm date", "save-date", { id: lead.id, value: date, className: "button primary" })}</div>`, trigger, { popover: true, focus: '[data-action="save-date"]' });
+}
+function logPanel(lead, trigger, draft = {}) {
+  const note = draft.note || "";
+  const outcome = draft.outcome || "";
+  const previousDate = lead.next ? fmt(lead.next, true) : "No date";
+  const dateOptions = [["Today", 0], ["Tomorrow", 1], ["+2d", 2], ["+1 week", 7]];
+  openLayer("Log interaction", lead.name + " · " + lead.ref,
+    `<div class="stack log-panel"><fieldset><legend>Outcome</legend><div class="row wrap-row">
+    ${QUICK_OUTCOMES.map(value => {
+      const checked = outcome === value;
+      return button(value + (checked ? ' <span aria-hidden="true">✓</span>' : ""), "log-outcome", { id: lead.id, value, className: "button compact", pressed: checked });
+    }).join("")}
+    </div></fieldset><label class="field">Timeline note <span class="visually-hidden">(optional)</span><textarea id="log-note" maxlength="500" rows="2" placeholder="Optional · saved to the timeline">${escapeHtml(note)}</textarea></label>
+    <fieldset><legend>Next action date</legend><div class="row wrap-row">${dateOptions.map(([label, days]) =>
+      button(label, "log-save", { id: lead.id, value: addDays(TODAY, days), className: "button compact", disabled: !outcome, labelFor: label + " · " + fmt(addDays(TODAY, days), true) })
+    ).join("")}
+    ${button("Keep date · " + previousDate, "log-save", { id: lead.id, value: lead.next, className: "button compact", disabled: !outcome })}
+    </div><form class="row wrap-row cell-action" data-form="log-date" data-id="${lead.id}">
+    ${textField("date", "Custom date", draft.date || "", "date", { required: true, disabled: !outcome })}
+    <button class="button compact" type="submit"${outcome ? "" : " disabled"}>Confirm &amp; log</button></form></fieldset>
+    <p class="small muted">Choosing a shortcut or confirming a custom date saves the interaction. Add the optional note first.</p></div>`, trigger,
+    { popover: true, focus: outcome ? '[data-action="log-outcome"][aria-pressed="true"]' : '[data-action="log-outcome"]', outcome });
+}
+function logSave(lead, date) {
+  const outcome = layerInput?.outcome;
+  const note = $("#log-note")?.value.trim() || "";
+  if (!QUICK_OUTCOMES.includes(outcome) || (date && !validDate(date)) || terminal(lead)) return;
+  const interaction = {
+    "No Response": { title: "Follow-Up", direction: "Outbound" },
+    "Customer Replied": { title: "Customer Message", direction: "Inbound" },
+    "Awaiting Customer": { title: "Reply", direction: "Outbound" }
+  }[outcome];
+  const event = { ...interaction, date: TODAY, outcome, next: date, note };
+  const unanswered = outcome === "No Response" ? lead.unanswered + 1 : outcome === "Customer Replied" ? 0 : lead.unanswered;
+  commit([lead.id], record => ({ outcome, next: date, contact: TODAY, unanswered, timeline: [event, ...record.timeline] }),
+    { title: "Interaction logged · " + outcome, body: lead.name + " · " + (date ? "Next action " + fmt(date, true) + "." : "No next action date."), find: true, undo: false });
+}
+function leadDetail(lead, trigger) {
+  const { action, due, status } = derive(lead);
+  const facts = [
+    ["Stage", lead.stage], ["Lead status", status], ["Owner", ownerName(effectiveOwner(lead))],
+    ["Outcome", lead.outcome || "No outcome"], ["Next action", fmt(lead.next, true)], ["Due status", due],
+    ["Product", productName(lead.product)], ["Action required", action], ["Priority", lead.priority],
+    ["Contact channel", lead.channel], ["Development", lead.development], ["Lead source", lead.source], ["Demo phone", lead.mobile],
+    ["Initiated", fmt(lead.initiated, true)], ["Last contact", fmt(lead.contact, true)],
+    ...(lead.reason ? [["Closure reason", lead.reason]] : [])
+  ];
+  const timeline = lead.timeline.map(event => `<li><div class="row between"><strong>${escapeHtml(event.title)}${event.outcome ? " · " + escapeHtml(event.outcome) : ""}</strong><span class="small muted">${fmt(event.date, true)}</span></div>
+    ${event.direction ? `<p class="small muted">${escapeHtml(event.direction)}</p>` : ""}
+    ${event.next ? `<p class="small muted">Next action · ${fmt(event.next, true)}</p>` : ""}${event.note ? `<p>${escapeHtml(event.note)}</p>` : ""}</li>`).join("");
+  openLayer(lead.name, lead.ref, `<div class="stack">
+    ${lead.past ? '<div>' + badge("Past customer", "purple") + "</div>" : ""}
+    <dl class="field-grid note-box">${facts.map(([label, value]) => `<div><dt class="small muted">${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>
+    <div class="note-box"><h3 class="small strong">Remark <span class="muted">(Action detail)</span></h3><p>${escapeHtml(lead.remark || "—")}</p>
+    <h3 class="small strong cell-action">Interaction summary</h3><p>${escapeHtml(lead.summary || "—")}</p></div>
+    <div><h3 class="small strong">Interaction timeline</h3><ul class="event-list cell-action">${timeline}</ul></div>
+    <div class="dialog-actions">${lead.quote || lead.order ? button("Open " + escapeHtml(lead.quote || lead.order), "quote", { id: lead.id, popup: true }) : ""}
+    ${terminal(lead) && !lead.order && !lead.archived ? button("Reopen enquiry", "reopen", { id: lead.id, popup: true }) : ""}
+    ${button("Edit lead", "edit", { id: lead.id, className: "button primary" })}</div></div>`, trigger, { wide: true });
+}
+function editLead(lead, trigger) {
+  const owner = effectiveOwner(lead);
+  const owners = [["", "Unassigned", Boolean(owner)], ...activeOwners.map(id => [id, ownerName(id)])];
+  if (owner && OWNERS[owner]?.active === false) owners.unshift([owner, ownerName(owner) + " (inactive)"]);
+  const stageOptions = STAGES.map(stage => [stage, stage, stage === "Won" && lead.stage !== "Won"]);
+  const productOptions = ["Curtains", "Blinds", "Mesh"];
+  if (!productOptions.includes(lead.product)) productOptions.unshift(lead.product);
+  const body = `<form data-form="edit" data-id="${lead.id}">
+    <div class="field-grid">
+    ${textField("name", "Customer", lead.name, "text", { required: true })}${textField("development", "Development", lead.development)}
+    ${selectField("stage", "Stage", stageOptions, lead.stage)}${selectField("owner", "Owner", owners, owner)}
+    ${selectField("outcome", "Last contact outcome", [["", "No outcome"], ...OUTCOMES], lead.outcome)}${textField("next", "Next action date", lead.next, "date")}
+    ${selectField("reason", "Closure reason", [["", "Choose a reason if closing"], ...REASONS], lead.reason)}
+    ${selectField("product", "Primary product", productOptions.map(product => [product, productName(product)]), lead.product)}
+    ${selectField("channel", "Contact channel", MORE_FIELDS.channel[1], lead.channel)}${selectField("source", "Lead source", MORE_FIELDS.source[1], lead.source)}
+    ${textField("moveIn", "Move-in date", lead.moveIn, "date")}${selectField("keys", "Keys collected", [["", "Unknown"], "Yes", "No"], lead.keys)}
+    ${textField("value", "Estimated value (SGD)", lead.value / 100, "number", { min: "0" })}
+    ${textField("remark", "Remark (Action detail)", lead.remark, "textarea", { span: true })}
+    ${textField("summary", "Interaction summary", lead.summary, "textarea", { span: true })}
+    ${textField("history", "Historical summary", lead.history, "textarea", { span: true })}
+    </div><p class="note-box warning cell-action" data-form-error hidden role="alert"></p>
+    <p class="muted small cell-action">Changes to stage, date and outcome update the derived work fields.</p>
+    <div class="dialog-actions">${button("Cancel", "close-layer")}${button("View lead and timeline", "detail", { id: lead.id })}<button class="button primary" type="submit">Save changes</button></div>
+    </form>`;
+  openLayer("Edit lead", lead.name + " · " + lead.ref, body, trigger, { wide: true });
+}
+function quoteView(lead, trigger) {
+  const job = lead.quote || lead.order || lead.declinedQuote;
+  if (!job) return;
+  openLayer(job, lead.name + " · " + lead.ref, `<div class="stack">
+    <div class="note-box"><strong>${lead.order ? "Order · Deposit received" : lead.quote ? "Quote · Sent" : "Quote · Declined"}</strong>
+    <p class="muted small">Fictional record · ${money.format(lead.value / 100)}${lead.expires ? " · Valid through " + fmt(lead.expires, true) : ""}</p></div>
+    ${lead.quote ? '<p>The lead follows this sent quote. Decline the quote to close the enquiry as Lost.</p>' : ""}
+    ${lead.quote && !canDecline(lead) ? '<p class="small muted">The quote owner or an admin can review quote actions.</p>' : ""}
+    <div class="dialog-actions">${button("View lead", "detail", { id: lead.id })}${canDecline(lead) ? button("Decline quote…", "decline", { id: lead.id }) : ""}</div></div>`, trigger);
+}
+function declineQuote(lead, trigger) {
+  if (!canDecline(lead)) return quoteView(lead, trigger);
+  openLayer("Decline quote " + lead.quote, lead.name + " · " + lead.ref, `<form data-form="decline" data-id="${lead.id}" class="stack">
+    <p class="note-box warning">This demo has one live quote for this enquiry. Declining it moves the lead to Lost.</p>
+    ${selectField("reason", "Decline reason", [["", "Choose a reason"], ...REASONS], "", { required: true })}
+    <div class="dialog-actions">${button("Back to quote", "quote", { id: lead.id })}<button type="submit" class="button danger" disabled>Decline quote</button></div></form>`, trigger, { focus: '[name="reason"]' });
+}
+function archiveLead(lead, trigger) {
+  openLayer("Archive lead?", lead.name + " · " + lead.ref,
+    `<p>Archiving removes this lead from the queue and All leads. You can undo this demo change from the confirmation.</p>
+    <div class="dialog-actions">${button("Cancel", "close-layer")}${button("Archive lead", "confirm-archive", { id: lead.id, className: "button danger" })}</div>`, trigger);
+}
+function reopenLead(lead, trigger) {
+  openLayer("Reopen enquiry", lead.name + " · " + lead.ref,
+    `<p>Start a new enquiry at Qualify Lead with a next action date of ${fmt(TODAY, true)}. Earlier interactions stay in the timeline.</p>
+    <div class="dialog-actions">${button("Cancel", "close-layer")}${button("Reopen enquiry", "confirm-reopen", { id: lead.id, className: "button primary" })}</div>`, trigger);
+}
+function rowMenu(lead, trigger) {
+  openLayer("Actions", lead.name + " · " + lead.ref, `<div class="option-list">
+    ${button("View details and timeline", "detail", { id: lead.id, className: "option" })}
+    ${button("Edit lead", "edit", { id: lead.id, className: "option" })}
+    ${button('<span class="danger-text">Archive lead…</span>', "archive", { id: lead.id, className: "option" })}
+  </div>`, trigger, { popover: true, focus: ".option" });
+}
+function gridSnapshot(form) {
+  return JSON.stringify([...new FormData(form)].sort(([left], [right]) => left.localeCompare(right)));
+}
+function gridDirty() {
+  const form = dialog.querySelector('[data-form="grid"]');
+  return Boolean(form && layerInput?.initialGrid && gridSnapshot(form) !== layerInput.initialGrid);
+}
+function requestCloseLayer(explicitDiscard = false) {
+  if (gridDirty()) {
+    const form = dialog.querySelector('[data-form="grid"]');
+    if (explicitDiscard && form.dataset.confirmDiscard) { closeLayer(); return; }
+    if (!form.dataset.confirmDiscard) {
+      form.dataset.confirmDiscard = "1";
+      formError(form, "You have unsaved grid changes. Choose Discard changes to leave without saving; the selected leads stay selected.");
+      const cancel = dialog.querySelector('[data-action="cancel-grid"]');
+      if (cancel) {
+        cancel.textContent = "Discard changes";
+        cancel.classList.add("danger");
+        cancel.focus({ preventScroll: true });
+      }
+    }
+    return;
+  }
+  closeLayer();
+}
+function openGrid(trigger) {
+  const ids = checkedSelection();
+  if (!ids) return;
+  const leads = ids.map(getLead).filter(Boolean);
+  const inputs = leads.map(lead => `<fieldset class="field-grid"><legend>${escapeHtml(lead.name)} · ${lead.ref}</legend>
+    ${selectField("stage_" + lead.id, "Funnel stage", STAGES.map(stage => [stage, stage, stage === "Won" && lead.stage !== "Won"]), lead.stage)}
+    ${textField("next_" + lead.id, "Next action date", lead.next, "date")}
+    ${selectField("reason_" + lead.id, "Closure reason", [["", "Choose a reason if closing"], ...REASONS], lead.reason)}
+    ${textField("remark_" + lead.id, "Remark", lead.remark)}</fieldset>`).join("");
+  openLayer("Edit as grid", leads.length + " selected lead" + (leads.length === 1 ? "" : "s") + " · separate drafts", `<form class="stack" data-form="grid">
+    ${inputs}<p class="note-box warning" data-form-error hidden role="alert"></p>
+    <p class="small muted">Cancel keeps the current selection. Saving applies each draft and clears it.</p>
+    <div class="dialog-actions">${button("Cancel", "cancel-grid")}<button class="button primary" type="submit">Save grid changes</button></div></form>`, trigger, { wide: true });
+  const form = dialog.querySelector('[data-form="grid"]');
+  if (form) {
+    layerInput.initialGrid = gridSnapshot(form);
+    layerInput.gridIds = ids;
+  }
+}
+function formError(form, message) {
+  const notice = form.querySelector("[data-form-error]");
+  if (!notice) return;
+  notice.textContent = message;
+  notice.hidden = false;
+}
+function saveDetails(form, lead) {
+  const data = Object.fromEntries(new FormData(form));
+  const stage = data.stage;
+  if (stage !== lead.stage) {
+    const refused = refusalFor(lead, stage);
+    if (refused) return formError(form, refused + " Use the quote link on the leads list to review it.");
+  }
+  const closing = CLOSING_STAGES.includes(stage);
+  if (closing && !REASONS.includes(data.reason)) return formError(form, "Choose a closure reason.");
+  if (data.owner !== (effectiveOwner(lead) || "") && !activeOwners.includes(data.owner)) return formError(form, "Choose an active owner.");
+  const { owner, value, ...fields } = data;
+  const patch = { ...fields, value: Math.round(Number(value) * 100), reason: closing ? data.reason : "", next: closing ? "" : data.next };
+  if (owner !== (effectiveOwner(lead) || "")) Object.assign(patch, { assigned: owner, owner });
+  commit([lead.id], () => patch, { title: "Lead details saved", body: lead.name });
+}
+function saveGrid(form) {
+  const ids = checkedSelection();
+  if (!ids) return;
+  if (ids.length !== layerInput.gridIds.length || ids.some(id => !layerInput.gridIds.includes(id))) {
+    return formError(form, "The selected leads changed. Close the draft and open the updated selection to continue.");
+  }
+  const formValues = new FormData(form);
+  const patches = new Map();
+  for (const id of ids) {
+    const lead = getLead(id);
+    const stage = formValues.get("stage_" + id);
+    const reason = formValues.get("reason_" + id);
+    const closing = CLOSING_STAGES.includes(stage);
+    const next = closing ? "" : formValues.get("next_" + id);
+    const remark = formValues.get("remark_" + id);
+    if (closing && !REASONS.includes(reason)) return formError(form, "Choose a closure reason for " + lead.name + ".");
+    if (stage !== lead.stage) {
+      const refusal = refusalFor(lead, stage);
+      if (refusal) return formError(form, lead.name + " · " + refusal);
+    }
+    if (stage !== lead.stage || next !== lead.next || remark !== lead.remark || reason !== lead.reason) {
+      patches.set(id, { stage, next, remark, reason: closing ? reason : "" });
+    }
+  }
+  commit(ids, lead => patches.get(lead.id), { grid: true, title: count => `Grid saved · ${count} updated` });
+}
+function editRemark(id) {
+  state.editRemark = id;
+  const rows = records();
+  renderList(rows, pagination(rows));
+  const input = visible(`[data-remark-input="${id}"]`);
+  if (input) { input.focus(); input.select(); }
+}
+function saveRemark(id, move = false) {
+  const input = visible(`[data-remark-input="${id}"]`);
+  if (!input) return;
+  const rows = pagination(records()).rows;
+  const next = rows[rows.findIndex(lead => lead.id === id) + 1];
+  const remark = input.value.trim();
+  state.editRemark = null;
+  commit([id], lead => lead.remark === remark ? null : { remark }, {
+    title: "Remark saved", body: getLead(id).name, sourceKey: "remark-" + id,
+    nextFocus: move && next ? () => editRemark(next.id) : null
+  });
+}
+function toggleSelection(input, shiftKey) {
+  const rows = pagination(records()).rows;
+  const id = Number(input.dataset.id);
+  if (input.dataset.select === "all") {
+    state.selected = input.checked ? new Set(rows.map(lead => lead.id)) : new Set();
+    state.anchor = null;
+  } else {
+    const target = rows.findIndex(lead => lead.id === id);
+    const anchor = rows.findIndex(lead => lead.id === state.anchor);
+    const subset = shiftKey && anchor >= 0 ? rows.slice(Math.min(anchor, target), Math.max(anchor, target) + 1).map(lead => lead.id) : [id];
+    for (const item of subset) {
+      if (input.checked) state.selected.add(item); else state.selected.delete(item);
+    }
+    state.anchor = id;
+  }
+  if (input.dataset.layout === "card" && state.selected.size) state.emptyCardSelect = false;
+  const prior = focusKey(input);
+  renderList(records(), pagination(records()));
+  renderBulk();
+  restoreFocus(prior, isCardLayout() ? '[data-focus="card-select"]' : "#search");
+  announce(state.selected.size + " selected on this page");
+}
+function clearSelection() {
+  const rows = records();
+  state.selected.clear();
+  state.anchor = null;
+  state.emptyCardSelect = false;
+  renderList(rows, pagination(rows));
+  renderBulk();
+  restoreFocus(selectionFocusKey());
+  announce("Selection cleared");
+}
+function toggleCardSelectionMode() {
+  if (dialog.open) return;
+  if (cardSelectionActive()) {
+    clearSelection();
+    return;
+  }
+  state.emptyCardSelect = true;
+  const rows = records();
+  renderList(rows, pagination(rows));
+  renderBulk();
+  restoreFocus("card-select");
+  announce("Selection mode. Choose one or more leads.");
+}
+function navigatePreset(name, focus = true) {
+  const preset = PRESETS.find(item => item.key === name);
+  if (!preset) return;
+  const mobilePicker = name !== "analytics" && visible("#mobile-preset");
+  navigate(preset.query, focus ? mobilePicker ? "mobile-preset" : "preset-" + name : "");
+}
+function resetDemo() {
+  clearTimeout(searchTimer);
+  closeLayer(false);
+  state.leads = clone(SEED);
+  state.role = "admin";
+  state.notice = null;
+  state.guideOpen = false;
+  state.guide = "views";
+  state.selected.clear();
+  state.anchor = null;
+  state.emptyCardSelect = false;
+  state.highlight = null;
+  state.editRemark = null;
+  state.expandedCards.clear();
+  navigatePreset("my");
+  announce("Demo reset to the original fictional data");
+}
+function handleAction(trigger) {
+  const { action, field, value } = trigger.dataset;
+  const id = Number(trigger.dataset.id) || null;
+  const lead = id ? getLead(id) : null;
+  switch (action) {
+    case "demo": openDemoMenu(trigger); break;
+    case "phone-preview": togglePhonePreview(trigger); break;
+    case "close-phone-preview": closePhonePreview(); break;
+    case "guide":
+      state.guideOpen = dialog.open;
+      closeLayer(false);
+      renderGuide();
+      if (state.guideOpen) restoreFocus("guide-" + state.guide);
+      else $("#demo-trigger").focus();
+      break;
+    case "choose-guide":
+      state.guide = value;
+      renderGuide();
+      restoreFocus("guide-" + value);
+      break;
+    case "start-guide": navigatePreset(GUIDE.find(guide => guide.key === state.guide).preset); break;
+    case "reset": resetDemo(); break;
+    case "role": openRole(trigger); break;
+    case "menu": openMobileMenu(trigger); break;
+    case "workspace-leads": closeLayer(false); navigatePreset("my"); break;
+    case "switch-role":
+      state.role = value;
+      state.notice = null;
+      state.selected.clear();
+      state.anchor = null;
+      state.emptyCardSelect = false;
+      closeLayer(false);
+      renderAll();
+      $("#role-trigger").focus();
+      announce("Viewing as " + ACTORS[state.role].label);
+      break;
+    case "preview":
+      openLayer(value, "Context preview", `<p>${value === "New lead" ? "This entry opens the existing lead creation form in the CRM." : "This entry opens the " + escapeHtml(value) + " workspace in the CRM."}</p><div class="dialog-actions">${button("Back to Leads", "close-layer", { className: "button primary" })}</div>`, trigger);
+      break;
+    case "filter": quickFilter(value, trigger); break;
+    case "filter-option": {
+      const source = layerSource || "filter-" + field;
+      closeLayer(false);
+      filterPatch(field, value, source);
+      announce($("#result-count").textContent);
+      break;
+    }
+    case "more": moreFilters(trigger); break;
+    case "close-layer": requestCloseLayer(); break;
+    case "cancel-grid": requestCloseLayer(true); break;
+    case "clear-selection": clearSelection(); break;
+    case "card-select": toggleCardSelectionMode(); break;
+    case "row-menu": if (lead) rowMenu(lead, trigger); break;
+    case "cell":
+      if (!lead || terminal(lead)) return;
+      if (field === "stage") stageMenu(lead, trigger);
+      else if (field === "outcome") outcomeMenu(lead, trigger);
+      else if (field === "owner") ownerMenu(lead, trigger);
+      else if (field === "next") dateMenu(lead, trigger);
+      break;
+    case "bulk-cell":
+      if (field === "stage") stageMenu(null, trigger);
+      else dateMenu(null, trigger);
+      break;
+    case "pick-stage": {
+      const refusal = lead && refusalFor(lead, value);
+      if (refusal) refusalPanel(lead, value, refusal, trigger);
+      else if (["Lost", "Not Qualified"].includes(value)) closurePanel(lead, value, trigger);
+      else stageSave(id, value);
+      break;
+    }
+    case "save-owner":
+      if (!lead || terminal(lead) || !activeOwners.includes(value)) return;
+      commit([id], record => effectiveOwner(record) === value ? null : { owner: value, assigned: value },
+        { title: "Owner set to " + ownerName(value), body: lead.name });
+      break;
+    case "save-outcome":
+      if (!lead || terminal(lead) || (value && !OUTCOMES.includes(value))) return;
+      commit([id], record => record.outcome === value ? null : { outcome: value },
+        { title: "Outcome corrected · " + (value || "No outcome"), body: lead.name + " · Timeline unchanged." });
+      break;
+    case "choose-date": confirmDate(lead, value, trigger); break;
+    case "save-date": {
+      if (value && !validDate(value)) return;
+      const ids = lead ? [id] : checkedSelection();
+      if (!ids) return;
+      const label = value ? "Next action date · " + fmt(value, true) : "Next action date cleared";
+      commit(ids, record => record.next === value ? null : { next: value },
+        { bulk: !id, title: lead ? label : count => label + " · " + count + " updated", body: lead?.name });
+      break;
+    }
+    case "log": if (lead && !terminal(lead)) logPanel(lead, trigger); break;
+    case "log-outcome":
+      logPanel(lead, trigger, { outcome: value, note: $("#log-note").value, date: dialog.querySelector('[data-form="log-date"] [name="date"]')?.value });
+      break;
+    case "log-save": logSave(lead, value); break;
+    case "detail": leadDetail(lead, trigger); break;
+    case "edit": editLead(lead, trigger); break;
+    case "quote": quoteView(lead, trigger); break;
+    case "decline": declineQuote(lead, trigger); break;
+    case "archive": archiveLead(lead, trigger); break;
+    case "confirm-archive": commit([id], () => ({ archived: true }), { title: "Lead archived", body: lead.name }); break;
+    case "reopen": reopenLead(lead, trigger); break;
+    case "confirm-reopen":
+      if (terminal(lead) && !lead.order && !lead.quote) commit([id], () => ({ stage: "Qualify Lead", outcome: "", reason: "", next: TODAY, unanswered: 0,
+        timeline: [{ title: "Enquiry reopened", date: TODAY }, ...lead.timeline] }), { title: "Enquiry reopened", body: lead.name, find: true });
+      break;
+    case "grid": openGrid(trigger); break;
+    case "remark": editRemark(id); break;
+    case "save-remark": saveRemark(id); break;
+    case "cancel-remark":
+      state.editRemark = null;
+      renderAll();
+      restoreFocus("remark-" + id);
+      break;
+    case "undo": {
+      const before = state.notice?.before;
+      if (!before) return;
+      for (const original of before) {
+        const current = getLead(original.id);
+        if (current) Object.keys(current).forEach(key => delete current[key]);
+        if (current) Object.assign(current, clone(original));
+      }
+      reconcileSelection();
+      state.notice = { title: "Change undone", body: before.length === 1 ? before[0].name : before.length + " leads restored" };
+      renderAll();
+      restoreFocus(before.length === 1 ? "lead-" + before[0].id : selectionFocusKey());
+      announce("Change undone");
+      break;
+    }
+    case "find": {
+      const result = state.notice;
+      const prior = result.original || state.params.toString();
+      navigate({ view: "all", q: lead.ref }, null, { keepNotice: true });
+      state.highlight = id;
+      state.notice = { ...result, find: null, returnTo: prior };
+      renderAll();
+      const rowLink = visible(`[data-focus="lead-${id}"]`);
+      rowLink?.focus();
+      rowLink?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      announce(`${lead.name} · ${lead.ref} in All leads`);
+      break;
+    }
+    case "return-view": {
+      const prior = state.notice?.returnTo;
+      if (prior) navigate(prior, null);
+      restoreFocus("filter-owner");
+      break;
+    }
+    case "dismiss":
+      state.notice = null;
+      renderNotice();
+      restoreFocus(null);
+      break;
+  }
+}
+
+document.addEventListener("click", event => {
+  if (event.target.closest(".skip")) {
+    event.preventDefault();
+    $("#main").focus();
+    return;
+  }
+  const route = event.target.closest("a[data-preset], a[data-route]");
+  if (route && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    if (route.dataset.preset) navigatePreset(route.dataset.preset);
+    else {
+      const updated = new URLSearchParams(route.getAttribute("href").slice(1));
+      const key = route.dataset.chip;
+      if (key && key !== "q") includeSearchDraft(updated);
+      navigate(updated, focusKey(route) || (QUICK_FIELDS[key] ? "filter-" + key : "filter-more"));
+    }
+    announce($("#result-count")?.textContent || "Analytics");
+    return;
+  }
+  const input = event.target.closest("input[data-select]");
+  if (input) { toggleSelection(input, event.shiftKey); return; }
+  const trigger = event.target.closest("button[data-action]");
+  if (trigger) { handleAction(trigger); return; }
+  if (event.target === dialog) {
+    const rect = dialog.getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) requestCloseLayer();
+  }
+});
+document.addEventListener("submit", event => {
+  const form = event.target;
+  if (!form.dataset.form) return;
+  event.preventDefault();
+  const id = Number(form.dataset.id) || null;
+  const lead = getLead(id);
+  const values = new FormData(form);
+  switch (form.dataset.form) {
+    case "more": {
+      const params = new URLSearchParams(state.params);
+      includeSearchDraft(params);
+      for (const { key } of moreEntries()) params.delete(key);
+      for (const [key, value] of values) {
+        if (!String(value).trim()) continue;
+        if (key === "priority" && params.has(key)) params.set(key, params.get(key) + "," + value);
+        else params.set(key, String(value).trim());
+      }
+      if (params.get("needs_owner") === "1") params.delete("owner");
+      params.delete("page");
+      closeLayer(false);
+      navigate(params, "filter-more");
+      announce($("#result-count").textContent);
+      break;
+    }
+    case "custom-date": {
+      const date = values.get("date");
+      if (!validDate(date)) return;
+      if (lead) confirmDate(lead, date);
+      else {
+        const ids = checkedSelection();
+        if (!ids) return;
+        commit(ids, record => record.next === date ? null : { next: date },
+          { bulk: true, title: count => "Next action date · " + fmt(date, true) + " · " + count + " updated" });
+      }
+      break;
+    }
+    case "log-date": {
+      const date = values.get("date");
+      if (validDate(date)) logSave(lead, date);
+      break;
+    }
+    case "stage-close": {
+      const reason = values.get("reason");
+      if (REASONS.includes(reason)) stageSave(id, form.dataset.value, reason, String(values.get("remark") || "").trim());
+      break;
+    }
+    case "decline": {
+      const reason = values.get("reason");
+      if (!canDecline(lead) || !REASONS.includes(reason)) return;
+      commit([id], record => ({ stage: "Lost", outcome: "Customer Declined", reason, next: "", declinedQuote: record.quote, quote: "",
+        timeline: [{ title: "Quote " + record.quote + " declined", date: TODAY, note: reason }, ...record.timeline] }),
+        { title: "Quote declined · " + lead.quote, body: lead.name + " moved to Lost. Closure reason · " + reason + ".", find: true, undo: false });
+      break;
+    }
+    case "edit": saveDetails(form, lead); break;
+    case "grid": saveGrid(form); break;
+  }
+});
+document.addEventListener("change", event => {
+  const target = event.target;
+  if (target.matches("[data-stage-value]")) {
+    const values = [...dialog.querySelectorAll("[data-stage-value]:checked")].map(input => input.dataset.stageValue);
+    const checkedValue = target.dataset.stageValue;
+    filterPatch("stage", values.join(","));
+    layerTrigger = visible('[data-focus="filter-stage"]');
+    layerSource = "filter-stage";
+    quickFilter("stage", layerTrigger, `[data-stage-value="${CSS.escape(checkedValue)}"]`);
+    announce($("#result-count").textContent);
+  } else if (target.id === "page-size") {
+    filterPatch("pageSize", target.value);
+    $("#page-size").focus();
+  } else if (target.id === "mobile-preset") {
+    navigatePreset(target.value);
+    announce(scope() === "analytics" ? "Analytics" : $("#result-count").textContent);
+  } else if (target.id === "mobile-sort") {
+    const [sort, order] = target.value.split("-");
+    const params = new URLSearchParams(state.params);
+    params.set("sort", sort);
+    params.set("order", order);
+    params.delete("page");
+    includeSearchDraft(params);
+    navigate(params, "mobile-sort");
+  } else if (target.name === "reason") {
+    const form = target.closest("[data-form]");
+    if (["stage-close", "decline"].includes(form?.dataset.form)) form.querySelector('button[type="submit"]').disabled = !REASONS.includes(target.value);
+  }
+});
+document.addEventListener("toggle", event => {
+  const details = event.target.closest?.("[data-card-details]");
+  if (!details) return;
+  const id = Number(details.dataset.cardDetails);
+  if (details.open) state.expandedCards.add(id); else state.expandedCards.delete(id);
+}, true);
+document.addEventListener("keydown", event => {
+  if (!event.target.matches("[data-remark-input]")) return;
+  const id = Number(event.target.dataset.remarkInput);
+  if (event.key === "Enter" || event.key === "Tab") {
+    event.preventDefault();
+    saveRemark(id, event.key === "Tab" && !event.shiftKey);
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    state.editRemark = null;
+    renderAll();
+    restoreFocus("remark-" + id);
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || dialog.open) return;
+  if (event.target.closest('textarea, select, input:not([type="checkbox"]), [contenteditable]')) return;
+  if (!$("#phone-preview").hidden) {
+    event.preventDefault();
+    closePhonePreview();
+    return;
+  }
+  if (!isCardLayout() || !cardSelectionActive()) return;
+  event.preventDefault();
+  clearSelection();
+});
+dialog.addEventListener("cancel", event => {
+  event.preventDefault();
+  requestCloseLayer();
+});
+$("#search").addEventListener("input", event => {
+  clearTimeout(searchTimer);
+  const raw = event.target.value;
+  searchTimer = setTimeout(() => {
+    filterPatch("q", raw.trim());
+    announce($("#result-count").textContent);
+  }, 300);
+});
+function followHistory() {
+  if (location.href === routeUrl) {
+    restoringRoute = false;
+    return;
+  }
+  if (restoringRoute) return;
+  if (gridDirty()) {
+    const distance = routeIndex - history.state?.leadViewIndex;
+    if (Number.isInteger(distance) && distance !== 0) {
+      restoringRoute = true;
+      history.go(distance);
+    } else {
+      history.replaceState({ ...history.state, leadViewIndex: routeIndex }, "", routeUrl);
+    }
+    requestCloseLayer();
+    return;
+  }
+  if (dialog.open) closeLayer(false);
+  navigate(readParams(), null, { fromHistory: true });
+}
+window.addEventListener("beforeunload", event => {
+  if (!gridDirty()) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+window.addEventListener("resize", syncCardLayout);
+window.addEventListener("popstate", followHistory);
+window.addEventListener("hashchange", followHistory);
+renderAll();
+</script>
+</body>
+</html>

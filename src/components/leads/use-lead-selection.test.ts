@@ -2,12 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   areLeadTargetsVisible,
+  createLeadSelectionLifecycle,
   deselectLeads,
+  leadCardModeVisible,
   leadSelectionHeaderState,
   matchesOpenedLeadSelection,
   pruneLeadSelection,
   selectVisibleLeads,
   toggleLeadSelection,
+  transitionLeadSelection,
+  type LeadBulkSelectionLifecycleState,
   type LeadBulkSelectionTarget,
 } from "@/components/leads/use-lead-selection";
 import { nextActionQuickDates, strictlyNextMonday } from "@/components/leads/date-popover";
@@ -119,6 +123,130 @@ describe("page selection helpers", () => {
       d: version("123456"),
       e: version("123456"),
     });
+  });
+});
+
+describe("card selection lifecycle", () => {
+  const rows = () => targets();
+  const start = (scopeKey = "scope", cardLayoutActive = true) => createLeadSelectionLifecycle(rows(), scopeKey, cardLayoutActive);
+  const enter = (state = start()) => transitionLeadSelection(state, { type: "enter-card-mode", targetCount: rows().length });
+  const toggle = (state: LeadBulkSelectionLifecycleState, id: string, shiftKey = false) => transitionLeadSelection(state, {
+    type: "toggle-lead", targets: rows(), id, shiftKey,
+  });
+  const sync = (
+    state: LeadBulkSelectionLifecycleState,
+    visibleTargets: LeadBulkSelectionTarget[] = rows(),
+    scopeKey = "scope",
+    cardLayoutActive = true,
+  ) => transitionLeadSelection(state, { type: "sync", targets: visibleTargets, scopeKey, cardLayoutActive });
+
+  it("starts explicit entry empty and derives visibility from entry, selection and Grid", () => {
+    const initial = start();
+    expect(leadCardModeVisible(initial.emptyEntry, 0, false)).toBe(false);
+
+    const entered = enter(initial);
+    expect(entered).toMatchObject({ selection: {}, anchorId: null, emptyEntry: true });
+    expect(leadCardModeVisible(entered.emptyEntry, 0, false)).toBe(true);
+
+    const selected = toggle(entered, "a");
+    expect(leadCardModeVisible(selected.emptyEntry, 1, false)).toBe(true);
+    expect(leadCardModeVisible(false, 0, true)).toBe(true);
+  });
+
+  it("consumes the transient empty entry on the first selection", () => {
+    const selected = toggle(enter(), "a");
+    expect(selected.selection).toEqual({ a: version("123456") });
+    expect(selected.anchorId).toBe("a");
+    expect(selected.emptyEntry).toBe(false);
+  });
+
+  it("returns to browse and resets the range anchor when the last selected lead is unchecked", () => {
+    const selected = toggle(enter(), "a");
+    const removed = toggle(selected, "a");
+    expect(removed).toMatchObject({ selection: {}, anchorId: null, emptyEntry: false });
+    expect(leadCardModeVisible(removed.emptyEntry, 0, false)).toBe(false);
+  });
+
+  it("unchecking the page exits and resets the anchor when it removes the last leads", () => {
+    const selected = toggle(enter(), "b");
+    const page = transitionLeadSelection(selected, { type: "toggle-visible", targets: rows() });
+    expect(page.selection).toEqual(Object.fromEntries(ids.map(id => [id, version("123456")])));
+    expect(page.anchorId).toBe("b");
+
+    const cleared = transitionLeadSelection(page, { type: "toggle-visible", targets: rows() });
+    expect(cleared).toMatchObject({ selection: {}, anchorId: null, emptyEntry: false });
+    expect(leadCardModeVisible(cleared.emptyEntry, 0, false)).toBe(false);
+  });
+
+  it("Clear resets membership, the range anchor and explicit empty entry", () => {
+    const withTwo = toggle(toggle(enter(), "a"), "b");
+    const cleared = transitionLeadSelection(withTwo, { type: "clear" });
+    expect(cleared).toMatchObject({ selection: {}, anchorId: null, emptyEntry: false });
+    expect(leadCardModeVisible(cleared.emptyEntry, 0, false)).toBe(false);
+  });
+
+  it("scope changes reset membership, anchor and empty entry", () => {
+    const selected = toggle(toggle(enter(), "a"), "b");
+    const reset = sync(selected, rows(), "other-scope", true);
+    expect(reset).toMatchObject({ selection: {}, anchorId: null, emptyEntry: false, scopeKey: "other-scope" });
+    expect(leadCardModeVisible(reset.emptyEntry, 0, false)).toBe(false);
+  });
+
+  it("drops only empty card mode on desktop and preserves selection across the breakpoint", () => {
+    const emptyOnDesktop = sync(enter(), rows(), "scope", false);
+    expect(emptyOnDesktop).toMatchObject({ selection: {}, emptyEntry: false });
+
+    const selected = toggle(enter(), "a");
+    const desktop = sync(selected, rows(), "scope", false);
+    expect(desktop.selection).toEqual({ a: version("123456") });
+    expect(desktop.emptyEntry).toBe(false);
+
+    const cardsAgain = sync(desktop, rows(), "scope", true);
+    expect(cardsAgain.selection).toEqual({ a: version("123456") });
+    expect(leadCardModeVisible(cardsAgain.emptyEntry, 1, false)).toBe(true);
+  });
+
+  it("keeps surviving partial results visible and exits after the last completed target is deselected", () => {
+    const withTwo = toggle(toggle(enter(), "a"), "b");
+    const remaining = transitionLeadSelection(withTwo, { type: "deselect", ids: ["a"] });
+    expect(remaining.selection).toEqual({ b: version("123456") });
+    expect(leadCardModeVisible(remaining.emptyEntry, 1, false)).toBe(true);
+
+    const empty = transitionLeadSelection(remaining, { type: "deselect", ids: ["b"] });
+    expect(empty).toMatchObject({ selection: {}, anchorId: null, emptyEntry: false });
+    expect(leadCardModeVisible(empty.emptyEntry, 0, false)).toBe(false);
+  });
+
+  it("refresh pruning keeps survivors selected and exits when the last target departs", () => {
+    const withTwo = toggle(toggle(enter(), "a"), "b");
+    const refreshed = sync(withTwo, [target("b")], "scope", true);
+    expect(refreshed.selection).toEqual({ b: version("123456") });
+    expect(leadCardModeVisible(refreshed.emptyEntry, 1, false)).toBe(true);
+
+    const departed = sync(refreshed, [], "scope", true);
+    expect(departed).toMatchObject({ selection: {}, anchorId: null, emptyEntry: false });
+    expect(leadCardModeVisible(departed.emptyEntry, 0, false)).toBe(false);
+  });
+
+  it("restores only visible recovered targets with exact versions and no empty entry", () => {
+    const recovered = transitionLeadSelection(enter(), {
+      type: "restore",
+      restored: [target("a", "111111"), target("missing", "222222")],
+      visible: [target("a", "111111")],
+    });
+    expect(recovered).toMatchObject({
+      selection: { a: version("111111") },
+      anchorId: null,
+      emptyEntry: false,
+    });
+    expect(leadCardModeVisible(recovered.emptyEntry, 1, true)).toBe(true);
+  });
+
+  it("does not enter empty mode on desktop or for empty results", () => {
+    const desktop = start("scope", false);
+    expect(enter(desktop)).toBe(desktop);
+    const emptyResults = start();
+    expect(transitionLeadSelection(emptyResults, { type: "enter-card-mode", targetCount: 0 })).toBe(emptyResults);
   });
 });
 

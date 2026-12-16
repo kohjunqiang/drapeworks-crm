@@ -86,11 +86,31 @@ function installationHref(status: FulfilmentStatus): string {
 }
 
 function installationMatch(status: FulfilmentStatus) {
-  return (pathname: string, searchParams?: NavSearchParams) =>
-    pathname === "/orders" &&
-    searchParams?.get("tab") === "orders" &&
-    searchParams?.get("status") === status;
+  return (pathname: string, searchParams?: NavSearchParams) => {
+    const tab = searchParams?.get("tab") ?? null;
+    return (
+      pathname === "/orders" &&
+      (tab === null || tab === "orders") &&
+      searchParams?.get("status") === status
+    );
+  };
 }
+
+const INSTALLATION_SCHEDULE_LINK: NavLink = {
+  href: "/installations",
+  label: "Schedule & follow-ups",
+  roles: ["admin", "ops"],
+  match: (p) =>
+    p === "/installations" ||
+    (p.startsWith("/installations/") && !p.startsWith("/installations/crew")),
+};
+
+const CREW_AVAILABILITY_LINK: NavLink = {
+  href: "/installations/crew",
+  label: "Crew availability",
+  roles: ["admin", "ops"],
+  match: (p) => p.startsWith("/installations/crew"),
+};
 
 const INSTALLATION_LINKS: NavLink[] = INSTALLATION_STATUSES.map((status) => ({
   href: installationHref(status),
@@ -169,6 +189,8 @@ export const NAV_LINKS: NavLink[] = [
   ORDERS_LINK,
   REMINDERS_LINK,
   CALCULATOR_LINK,
+  INSTALLATION_SCHEDULE_LINK,
+  CREW_AVAILABILITY_LINK,
   ...INSTALLATION_LINKS,
   INSTALLATION_BOOKING_SETTINGS_LINK,
   ...SETTINGS_LINKS,
@@ -179,7 +201,12 @@ const INSTALLATIONS_MENU: NavMenuEntry = {
   id: "installations",
   label: "Installations",
   roles: ["admin", "ops"],
-  items: [...INSTALLATION_LINKS, INSTALLATION_BOOKING_SETTINGS_LINK],
+  items: [
+    INSTALLATION_SCHEDULE_LINK,
+    CREW_AVAILABILITY_LINK,
+    ...INSTALLATION_LINKS,
+    INSTALLATION_BOOKING_SETTINGS_LINK,
+  ],
 };
 
 const SETTINGS_MENU: NavMenuEntry = {

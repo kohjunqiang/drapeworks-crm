@@ -6,6 +6,12 @@ const mocks = vi.hoisted(() => ({
   role: vi.fn(),
   revalidatePath: vi.fn(),
   sync: vi.fn(),
+  ready: vi.fn(),
+  lockSchedule: vi.fn(),
+  workFor: vi.fn(),
+  jobsFor: vi.fn(),
+  readRules: vi.fn(),
+  refreshShortages: vi.fn(),
   // Phase 18 visibility: ops sessions read the job's stage first.
   selectFrom: vi.fn(() => {
     const chain: Record<string, unknown> = {};
@@ -24,8 +30,20 @@ vi.mock("@/lib/db/kysely", () => ({
 vi.mock("@/lib/calendar/fulfilment-sync", () => ({
   syncFulfilmentArrangement: mocks.sync,
 }));
+vi.mock("@/lib/scheduling/capacity", () => ({
+  DEFAULT_CREW: "00000000-0000-4000-8000-000000000001",
+  ready: mocks.ready,
+  lockSchedule: mocks.lockSchedule,
+  workFor: mocks.workFor,
+  jobsFor: mocks.jobsFor,
+  readRules: mocks.readRules,
+}));
+vi.mock("@/lib/scheduling/tasks", () => ({
+  refreshShortages: mocks.refreshShortages,
+}));
 
 import {
+  cancelFulfilmentArrangement,
   resetInstallerLink,
   saveFulfilmentArrangement,
   saveInstallationDetails,
@@ -54,7 +72,10 @@ const arrived: RawShipmentRow = {
 
 function setup(
   status: string,
-  opts: { shipments?: RawShipmentRow[]; previousBooking?: { cancelled_at: Date | null } | null } = {},
+  opts: {
+    shipments?: RawShipmentRow[];
+    previousBooking?: { cancelled_at: Date | null; installation_crew_id?: string } | null;
+  } = {},
 ) {
   const state = { status, bookingCreated: false };
   const events: { table: string; values: Record<string, unknown> }[] = [];
@@ -62,13 +83,18 @@ function setup(
     insertValues?: Record<string, unknown>;
     updateSet?: Record<string, unknown>;
   } = {};
+  const orderLock = vi.fn();
+  const updates: { table: string; values: Record<string, unknown>; where: unknown[][] }[] = [];
   let arrangementReads = 0;
   const trx = {
     selectFrom: (table: string) => {
       const chain: Record<string, unknown> = {
         select: () => chain,
         where: () => chain,
-        forUpdate: () => chain,
+        forUpdate: () => {
+          if (table === "orders") orderLock();
+          return chain;
+        },
         execute: async () => [],
         executeTakeFirst: async () => undefined,
       };
@@ -79,16 +105,27 @@ function setup(
       } else if (table === "fulfilment_arrangements") {
         chain.executeTakeFirst = async () => {
           arrangementReads += 1;
-          if (arrangementReads === 1) {
-            return opts.previousBooking
-              ? { id: "arr-0", cancelled_at: opts.previousBooking.cancelled_at }
-              : undefined;
-          }
-          return state.bookingCreated ? { id: "arr-1" } : undefined;
+          if (arrangementReads > 1 && state.bookingCreated) return { id: "arr-1" };
+          return opts.previousBooking
+            ? { id: "arr-0", scheduled_at: new Date("2026-09-20T02:00:00Z"), duration_mins: 60, address: input.address, ...opts.previousBooking }
+            : undefined;
         };
       }
       return chain;
     },
+    updateTable: (table: string) => ({
+      set: (values: Record<string, unknown>) => {
+        const where: unknown[][] = [];
+        const chain = {
+          where: (...predicate: unknown[]) => {
+            where.push(predicate);
+            return chain;
+          },
+          execute: async () => updates.push({ table, values, where }),
+        };
+        return chain;
+      },
+    }),
     insertInto: (table: string) => {
       if (table === "fulfilment_arrangements") {
         return {
@@ -129,7 +166,7 @@ function setup(
   mocks.transaction.mockReturnValue({
     execute: async (callback: (tx: typeof trx) => unknown) => callback(trx),
   });
-  return { events, captured };
+  return { events, captured, updates, orderLock, trx };
 }
 
 const statusEvents = (events: { table: string; values: Record<string, unknown> }[]) =>
@@ -139,6 +176,18 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.role.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
   mocks.sync.mockResolvedValue({ ok: true });
+  mocks.ready.mockResolvedValue(false);
+  mocks.lockSchedule.mockResolvedValue(undefined);
+  mocks.workFor.mockResolvedValue({ minutes: 45, summary: "Installation", route: "crew" });
+  mocks.jobsFor.mockResolvedValue([]);
+  mocks.readRules.mockResolvedValue({
+    shippingDays: 7,
+    windowDays: 14,
+    afternoonMaxMinutes: 120,
+    bufferMinutes: 60,
+    minimumDates: 2,
+  });
+  mocks.refreshShortages.mockResolvedValue(undefined);
 });
 
 describe("saveFulfilmentArrangement status reconciliation", () => {
@@ -231,6 +280,97 @@ describe("saveFulfilmentArrangement installer token", () => {
     });
     await saveFulfilmentArrangement(input);
     expect(captured.updateSet).toHaveProperty("installer_token");
+  });
+});
+
+describe("staff installation capacity", () => {
+  const crewId = "00000000-0000-4000-8000-000000000077";
+
+  it("uses the assigned crew, excludes the edited order, and locks before reading the order for update", async () => {
+    mocks.ready.mockResolvedValue(true);
+    const { captured, orderLock, trx } = setup("fulfilment", {
+      previousBooking: { cancelled_at: null, installation_crew_id: crewId },
+    });
+
+    await saveFulfilmentArrangement({ ...input, time: "14:00", duration_mins: 180 });
+
+    expect(mocks.lockSchedule.mock.invocationCallOrder[0]).toBeLessThan(orderLock.mock.invocationCallOrder[0]);
+    expect(mocks.jobsFor).toHaveBeenCalledWith(trx, crewId, input.date, input.date, orderId);
+    expect(captured.updateSet).toMatchObject({ duration_mins: 180 });
+    expect(captured.updateSet).not.toHaveProperty("installer_token");
+    expect(mocks.refreshShortages).toHaveBeenCalledWith(trx);
+    expect(mocks.refreshShortages.mock.invocationCallOrder[0]).toBeLessThan(mocks.sync.mock.invocationCallOrder[0]);
+  });
+
+  it.each([
+    ["10:00", "am", 30, "already has a booking"],
+    ["14:00", "am", 91, "lunch and travel time"],
+    ["12:01", "pm", 30, "lunch and travel time"],
+  ])("rejects a %s booking with an incompatible %s appointment", async (time, session, minutes, message) => {
+    mocks.ready.mockResolvedValue(true);
+    mocks.jobsFor.mockResolvedValue([{ date: input.date, session, minutes }]);
+    const { captured } = setup("shipping_sg");
+
+    await expect(saveFulfilmentArrangement({ ...input, time })).rejects.toThrow(message);
+    expect(captured.insertValues).toBeUndefined();
+    expect(mocks.refreshShortages).not.toHaveBeenCalled();
+    expect(mocks.sync).not.toHaveBeenCalled();
+  });
+
+  it("uses the work estimate even if staff enter a shorter morning duration", async () => {
+    mocks.ready.mockResolvedValue(true);
+    mocks.workFor.mockResolvedValue({ minutes: 135, route: "crew" });
+    mocks.jobsFor.mockResolvedValue([{ date: input.date, session: "pm", minutes: 45 }]);
+    setup("shipping_sg");
+
+    await expect(saveFulfilmentArrangement({ ...input, duration_mins: 15 })).rejects.toThrow("lunch and travel time");
+  });
+
+  it("keeps the legacy path when the schema is absent and fails closed when readiness errors", async () => {
+    const { captured } = setup("shipping_sg");
+    await saveFulfilmentArrangement(input);
+    expect(captured.insertValues).toBeDefined();
+    expect(mocks.lockSchedule).not.toHaveBeenCalled();
+    expect(mocks.jobsFor).not.toHaveBeenCalled();
+
+    mocks.sync.mockClear();
+    mocks.ready.mockRejectedValueOnce(new Error("Database unavailable"));
+    await expect(saveFulfilmentArrangement(input)).rejects.toThrow("Database unavailable");
+    expect(mocks.sync).not.toHaveBeenCalled();
+  });
+
+  it("keeps Jason work independent of crew occupancy", async () => {
+    mocks.ready.mockResolvedValue(true);
+    mocks.workFor.mockResolvedValue({ minutes: 45, route: "jason" });
+    const { captured } = setup("shipping_sg");
+
+    await saveFulfilmentArrangement(input);
+
+    expect(captured.insertValues).toBeDefined();
+    expect(mocks.jobsFor).not.toHaveBeenCalled();
+  });
+
+  it("revokes only this order's active customer links in the cancellation transaction", async () => {
+    mocks.ready.mockResolvedValue(true);
+    const { events, updates, trx } = setup("fulfilment", { previousBooking: { cancelled_at: null } });
+
+    await cancelFulfilmentArrangement({ order_id: orderId, reason: "Customer requested cancellation" });
+
+    expect(updates).toContainEqual({
+      table: "installation_links",
+      values: { revoked_at: expect.any(Date) },
+      where: [["order_id", "=", orderId], ["kind", "=", "customer"], ["revoked_at", "is", null]],
+    });
+    expect(events).toContainEqual({
+      table: "fulfilment_arrangement_events",
+      values: expect.objectContaining({ event_type: "cancelled", arrangement_id: "arr-0" }),
+    });
+    expect(statusEvents(events)).toContainEqual({
+      table: "order_status_events",
+      values: expect.objectContaining({ status: "delivered_checked" }),
+    });
+    expect(mocks.refreshShortages).toHaveBeenCalledWith(trx);
+    expect(mocks.sync).toHaveBeenCalledWith("arr-0");
   });
 });
 

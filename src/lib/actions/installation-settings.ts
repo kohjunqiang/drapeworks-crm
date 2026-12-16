@@ -7,8 +7,9 @@ import { revalidatePath } from "next/cache";
 
 import { requireRole } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
-import { userMessage } from "@/lib/errors";
 import { installationBookingSettingsSchema } from "@/lib/fulfilment/installation-notice-validation";
+import { lockSchedule, ready } from "@/lib/scheduling/capacity";
+import { refreshShortages } from "@/lib/scheduling/tasks";
 
 const SETTINGS_PATH = "/admin/installations/settings";
 
@@ -26,11 +27,15 @@ export type SaveInstallationBookingSettingsResult =
       currentVersion?: number;
     };
 
-/**
- * Save the global customer installation notice. The staff-side manual booking
- * path deliberately does not read this setting; this is admin configuration
- * for future customer scheduling only.
- */
+function unavailable(): SaveInstallationBookingSettingsResult {
+  return {
+    ok: false,
+    code: "unavailable",
+    error: "Installation booking settings are not available yet.",
+  };
+}
+
+/** Save the global customer notice and refresh outstanding scheduling shortages. */
 export async function saveInstallationBookingSettings(
   input: unknown,
 ): Promise<SaveInstallationBookingSettingsResult> {
@@ -57,51 +62,54 @@ export async function saveInstallationBookingSettings(
   }
 
   try {
-    const updated = await db
-      .updateTable("installation_booking_settings")
-      .set({
-        customer_notice_days: parsed.data.customerNoticeDays,
-        version: sql`version + 1`,
-        updated_by: session.user.id,
-      })
-      .where("singleton", "=", true)
-      .where("version", "=", parsed.data.expectedVersion)
-      .returning(["customer_notice_days", "version"])
-      .executeTakeFirst();
+    const result = await db.transaction().execute(async (trx): Promise<SaveInstallationBookingSettingsResult> => {
+      await lockSchedule(trx);
 
-    if (!updated) {
-      const current = await db
-        .selectFrom("installation_booking_settings")
-        .select(["customer_notice_days", "version"])
+      if (!(await ready(trx))) return unavailable();
+
+      const updated = await trx
+        .updateTable("installation_booking_settings")
+        .set({
+          customer_notice_days: parsed.data.customerNoticeDays,
+          version: sql`version + 1`,
+          updated_by: session.user.id,
+        })
         .where("singleton", "=", true)
+        .where("version", "=", parsed.data.expectedVersion)
+        .returning(["customer_notice_days", "version"])
         .executeTakeFirst();
-      if (!current) {
+
+      if (!updated) {
+        const current = await trx
+          .selectFrom("installation_booking_settings")
+          .select(["customer_notice_days", "version"])
+          .where("singleton", "=", true)
+          .executeTakeFirst();
+        if (!current) return unavailable();
         return {
           ok: false,
-          code: "unavailable",
-          error: "Installation booking settings are not initialized.",
+          code: "conflict",
+          error: "These installation booking settings changed elsewhere. Review the latest saved value, then save again if still needed.",
+          currentCustomerNoticeDays: current.customer_notice_days,
+          currentVersion: current.version,
         };
       }
-      return {
-        ok: false,
-        code: "conflict",
-        error: "These installation booking settings changed elsewhere. Review the latest saved value, then save again if still needed.",
-        currentCustomerNoticeDays: current.customer_notice_days,
-        currentVersion: current.version,
-      };
-    }
 
-    revalidatePath(SETTINGS_PATH);
-    return {
-      ok: true,
-      customerNoticeDays: updated.customer_notice_days,
-      version: updated.version,
-    };
-  } catch (error) {
+      await refreshShortages(trx);
+      return {
+        ok: true,
+        customerNoticeDays: updated.customer_notice_days,
+        version: updated.version,
+      };
+    });
+
+    if (result.ok) revalidatePath(SETTINGS_PATH);
+    return result;
+  } catch {
     return {
       ok: false,
       code: "error",
-      error: userMessage(error, "Could not save installation booking settings."),
+      error: "Could not save installation booking settings.",
     };
   }
 }

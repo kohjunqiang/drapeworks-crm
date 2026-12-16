@@ -44,3 +44,47 @@ export type InstallationBookingSettingsInput = z.output<
 export type InstallationBookingSettingsFormInput = z.input<
   typeof installationBookingSettingsSchema
 >;
+
+function integerSetting(message: string, minimum: number, maximum: number) {
+  const numeric = z
+    .number({ error: message })
+    .int(message)
+    .min(minimum, message)
+    .max(maximum, message);
+  const typed = z
+    .string({ error: message })
+    .trim()
+    .min(1, message)
+    .regex(/^\d+$/, message)
+    .transform((value) => Number(value))
+    .pipe(numeric);
+  return z.union([numeric, typed], { error: message });
+}
+
+export const schedulingLimitsSchema = z
+  .strictObject({
+    shippingDays: integerSetting("Enter shipping days as a whole number from 0 to 90.", 0, 90),
+    windowDays: integerSetting("Enter the booking window as a whole number from 2 to 60 days.", 2, 60),
+    afternoonMaxMinutes: integerSetting("Enter the afternoon limit as a whole number from 1 to 480 minutes.", 1, 480),
+    bufferMinutes: integerSetting("Enter the travel and lunch buffer as a whole number from 0 to 240 minutes.", 0, 240),
+    minimumDates: integerSetting("Enter minimum dates as a whole number from 2 to 14.", 2, 14),
+    expectedVersion: z
+      .number({ error: versionMessage })
+      .int(versionMessage)
+      .min(0, versionMessage)
+      .max(1_000_000, versionMessage),
+  })
+  .refine((values) => values.minimumDates <= values.windowDays, {
+    message: "Minimum dates cannot exceed the booking window.",
+    path: ["minimumDates"],
+  })
+  .refine(({ minimumDates, windowDays }) => {
+    const maximumWeekdays = Math.floor(windowDays / 7) * 5 + Math.min(windowDays % 7, 5);
+    return minimumDates <= maximumWeekdays;
+  }, {
+    message: "Minimum dates cannot exceed the weekdays in the booking window.",
+    path: ["minimumDates"],
+  });
+
+export type SchedulingLimitsInput = z.output<typeof schedulingLimitsSchema>;
+export type SchedulingLimitsFormInput = z.input<typeof schedulingLimitsSchema>;

@@ -771,6 +771,7 @@ export interface FulfilmentArrangements {
   google_sync_error: string | null;
   google_sync_state: Generated<GoogleSyncState>;
   id: Generated<string>;
+  installation_crew_id: string | null;
   installation_details: Json | null;
   installation_details_version: Generated<number>;
   installer_token: Generated<string>;
@@ -780,12 +781,65 @@ export interface FulfilmentArrangements {
 }
 
 export interface InstallationBookingSettings {
+  afternoon_max_minutes: Generated<number>;
+  buffer_minutes: Generated<number>;
   created_at: Generated<Timestamp>;
   customer_notice_days: Generated<number>;
+  minimum_dates: Generated<number>;
+  shipping_days: Generated<number>;
   singleton: Generated<boolean>;
   updated_at: Generated<Timestamp>;
   updated_by: string | null;
   version: Generated<number>;
+  window_days: Generated<number>;
+}
+
+export interface InstallationCrews {
+  active: Generated<boolean>;
+  id: Generated<string>;
+  name: string;
+  pin_hashes: Generated<string[]>;
+}
+
+export interface InstallationLinks {
+  created_at: Generated<Timestamp>;
+  created_by: string;
+  crew_id: string;
+  expires_at: Timestamp;
+  failed_attempts: Generated<number>;
+  id: Generated<string>;
+  kind: string;
+  locked_until: Timestamp | null;
+  order_id: string | null;
+  revoked_at: Timestamp | null;
+  token: Generated<string>;
+}
+
+export interface InstallationSessions {
+  expires_at: Timestamp;
+  id: Generated<string>;
+  identity_hash: string;
+  link_id: string;
+  secret_hash: string;
+}
+
+export interface InstallationShifts {
+  available: boolean;
+  crew_id: string;
+  date: Timestamp;
+  session: string;
+  updated_at: Generated<Timestamp>;
+}
+
+export interface InstallationTasks {
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  kind: string;
+  note: Generated<string>;
+  order_id: string;
+  owner: string;
+  resolved_at: Timestamp | null;
+  resolved_by: string | null;
 }
 
 export interface LeadImportBaselines {
@@ -1863,6 +1917,11 @@ export interface DB {
   fulfilment_arrangement_events: FulfilmentArrangementEvents;
   fulfilment_arrangements: FulfilmentArrangements;
   installation_booking_settings: InstallationBookingSettings;
+  installation_crews: InstallationCrews;
+  installation_links: InstallationLinks;
+  installation_sessions: InstallationSessions;
+  installation_shifts: InstallationShifts;
+  installation_tasks: InstallationTasks;
   lead_import_baselines: LeadImportBaselines;
   lead_interactions: LeadInteractions;
   lead_legacy_import: LeadLegacyImport;

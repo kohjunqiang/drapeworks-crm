@@ -330,7 +330,7 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
   return (
     <div className="border border-slate-200 rounded mb-3 overflow-hidden">
       <div className="flex items-center justify-between gap-3 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-800">
-        <span className="break-words">{label}</span>
+        <span className="min-w-0 break-words">{label}</span>
         {orderControls}
       </div>
       {roomNote ? (

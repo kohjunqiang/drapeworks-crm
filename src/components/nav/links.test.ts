@@ -95,11 +95,15 @@ describe("shared navigation structure", () => {
     for (const navForRole of [desktopNavForRole, mobileNavForRole]) {
       const ops = menuEntry(navForRole("ops"), "installations");
       expect(ops.items.map((item) => item.label)).toEqual([
+        "Schedule & follow-ups",
+        "Crew availability",
         STATUS_LABELS.shipping_sg,
         STATUS_LABELS.delivered_checked,
         STATUS_LABELS.fulfilment,
       ]);
       expect(ops.items.map((item) => item.href)).toEqual([
+        "/installations",
+        "/installations/crew",
         "/orders?tab=orders&status=shipping_sg",
         "/orders?tab=orders&status=delivered_checked",
         "/orders?tab=orders&status=fulfilment",
@@ -146,13 +150,39 @@ describe("shared navigation structure", () => {
     const entries = desktopNavForRole("ops");
     const orders = linkEntry(entries, "Orders");
     const installations = menuEntry(entries, "installations");
+    const shipping = installations.items.find(
+      (item) => item.href === "/orders?tab=orders&status=shipping_sg",
+    );
+    const delivered = installations.items.find(
+      (item) => item.href === "/orders?tab=orders&status=delivered_checked",
+    );
     const searchParams = new URLSearchParams("tab=orders&status=shipping_sg");
+    const pagedOpsParams = new URLSearchParams("status=shipping_sg&page=2");
 
     expect(orders.match("/orders", searchParams)).toBe(true);
-    expect(installations.items[0].match("/orders", searchParams)).toBe(true);
-    expect(installations.items[1].match("/orders", searchParams)).toBe(false);
+    expect(shipping?.match("/orders", searchParams)).toBe(true);
+    expect(delivered?.match("/orders", searchParams)).toBe(false);
+    expect(shipping?.match("/orders", pagedOpsParams)).toBe(true);
+    expect(shipping?.match("/orders", new URLSearchParams("tab=quotes&status=shipping_sg"))).toBe(false);
     expect(navMenuIsActive(installations, "/orders", searchParams)).toBe(true);
+    expect(navMenuIsActive(installations, "/orders", pagedOpsParams)).toBe(true);
     expect(navMenuIsActive(installations, "/orders", new URLSearchParams())).toBe(false);
+  });
+
+  it("marks the shared installation schedule and crew availability entries active", () => {
+    for (const navForRole of [desktopNavForRole, mobileNavForRole]) {
+      const installations = menuEntry(navForRole("ops"), "installations");
+      const schedule = installations.items.find((item) => item.href === "/installations");
+      const crew = installations.items.find((item) => item.href === "/installations/crew");
+
+      expect(schedule?.match("/installations")).toBe(true);
+      expect(schedule?.match("/installations/crew")).toBe(false);
+      expect(crew?.match("/installations/crew")).toBe(true);
+      expect(crew?.match("/installations/crew/availability")).toBe(true);
+      expect(navMenuIsActive(installations, "/installations")).toBe(true);
+      expect(navMenuIsActive(installations, "/installations/crew")).toBe(true);
+      expect(navMenuIsActive(installations, "/customers")).toBe(false);
+    }
   });
 
   it("marks the current settings section and child active", () => {

@@ -630,24 +630,48 @@ export default async function OrderDetailPage({
             />
           )}
           {canScheduleInstallation(order.current_status) && (
-            <FulfilmentArrangementCard
-              orderId={order.id}
-              arrangement={arrangement ?? null}
-              summaryText={installationSummary?.text ?? null}
-              installerUrl={installationSummary?.installerUrl ?? null}
-              defaultAddress={order.site_address ?? ""}
-              canManage={
-                order.current_status !== "completed" &&
-                (session.profile.role === "ops" || session.profile.role === "admin")
-              }
-              canRetrySync={
-                session.profile.role === "ops" || session.profile.role === "admin"
-              }
-              canResetLink={
-                session.profile.role === "ops" || session.profile.role === "admin"
-              }
-              calendarConfigured={isCalendarConfigured()}
-            />
+            <>
+              {(session.profile.role === "ops" || session.profile.role === "admin") &&
+                order.stage === "order" &&
+                !order.is_draft && (
+                  <section className="rounded-lg border border-teal-200 bg-teal-50 p-4 sm:p-5">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <h2 className="text-base font-semibold text-slate-900">
+                          Customer booking and installation follow-ups
+                        </h2>
+                        <p className="mt-1 text-sm text-slate-600">
+                          Review eligible dates, booking-link status, shortages, and assigned installation tasks.
+                        </p>
+                      </div>
+                      <Link
+                        href={`/installations/${order.id}`}
+                        className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg bg-teal-600 px-4 text-sm font-medium text-white hover:bg-teal-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600"
+                      >
+                        Open installation scheduling
+                      </Link>
+                    </div>
+                  </section>
+                )}
+              <FulfilmentArrangementCard
+                orderId={order.id}
+                arrangement={arrangement ?? null}
+                summaryText={installationSummary?.text ?? null}
+                installerUrl={installationSummary?.installerUrl ?? null}
+                defaultAddress={order.site_address ?? ""}
+                canManage={
+                  order.current_status !== "completed" &&
+                  (session.profile.role === "ops" || session.profile.role === "admin")
+                }
+                canRetrySync={
+                  session.profile.role === "ops" || session.profile.role === "admin"
+                }
+                canResetLink={
+                  session.profile.role === "ops" || session.profile.role === "admin"
+                }
+                calendarConfigured={isCalendarConfigured()}
+              />
+            </>
           )}
           <StatusTimeline
             orderId={order.id}

@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useForm, useWatch } from "react-hook-form";
 
 import { Button } from "@/components/ui/button";
@@ -15,12 +15,18 @@ import {
   type InstallationBookingSettingsFormInput,
   type InstallationBookingSettingsInput,
 } from "@/lib/fulfilment/installation-notice-validation";
-import { todayInSingapore, type SgDate } from "@/lib/leads/sg-date";
+import { todayInSingapore, toSgDate, type SgDate } from "@/lib/leads/sg-date";
 
 const previewDateFormat = new Intl.DateTimeFormat("en-SG", {
   dateStyle: "full",
   timeZone: "Asia/Singapore",
 });
+
+function msUntilNextSingaporeMidnight(): number {
+  const now = new Date();
+  const [year, month, day] = toSgDate(now).split("-").map(Number);
+  return Math.max(1, Date.UTC(year, month - 1, day, 16) - now.getTime());
+}
 
 type Props = {
   initialSettings: InstallationBookingSettingsInput;
@@ -33,6 +39,35 @@ export function InstallationBookingSettingsForm({ initialSettings, singaporeToda
   const [previewToday, setPreviewToday] = useState(singaporeToday);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    function refreshPreviewToday() {
+      setPreviewToday(todayInSingapore());
+    }
+
+    function handleVisibilityChange() {
+      if (document.visibilityState === "visible") refreshPreviewToday();
+    }
+
+    let midnightTimeout: ReturnType<typeof setTimeout>;
+    function scheduleMidnightRefresh() {
+      midnightTimeout = setTimeout(() => {
+        refreshPreviewToday();
+        scheduleMidnightRefresh();
+      }, msUntilNextSingaporeMidnight());
+    }
+
+    window.addEventListener("focus", refreshPreviewToday);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    scheduleMidnightRefresh();
+
+    return () => {
+      window.removeEventListener("focus", refreshPreviewToday);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      clearTimeout(midnightTimeout);
+    };
+  }, []);
+
   const form = useForm<
     InstallationBookingSettingsFormInput,
     unknown,
@@ -59,12 +94,19 @@ export function InstallationBookingSettingsForm({ initialSettings, singaporeToda
     setSaveError(null);
     startTransition(async () => {
       try {
-        const result = await saveInstallationBookingSettings(values);
+        // Accept a limits-only save without losing the notice draft or
+        // overwriting a changed notice before the admin reviews the conflict.
+        const expectedVersion = initialSettings.customerNoticeDays === savedDays
+          ? Math.max(values.expectedVersion, initialSettings.expectedVersion)
+          : values.expectedVersion;
+        const result = await saveInstallationBookingSettings({ ...values, expectedVersion });
         if (!result.ok) {
           if (result.currentVersion !== undefined && result.currentCustomerNoticeDays !== undefined) {
             form.setValue("expectedVersion", result.currentVersion);
             setSavedDays(result.currentCustomerNoticeDays);
-            setSaveError(`The saved notice changed to ${result.currentCustomerNoticeDays} calendar days. Review your entry before saving again.`);
+            setSaveError(result.currentCustomerNoticeDays === savedDays
+              ? "Installation settings changed elsewhere. Review your entry before saving again."
+              : `The saved notice changed to ${result.currentCustomerNoticeDays} calendar days. Review your entry before saving again.`);
           } else {
             setSaveError(result.error);
           }
@@ -120,7 +162,7 @@ export function InstallationBookingSettingsForm({ initialSettings, singaporeToda
               {earliestDate ? <time dateTime={earliestDate}>{dateLabel}</time> : "Enter a valid notice to see a date."}
             </p>
             <p className="text-slate-600">{dirty ? "Unsaved preview" : "Saved setting"} · Singapore time</p>
-            <p className="text-slate-600">Availability and delivery may require a later date.</p>
+            <p className="text-slate-600">Customers can book weekdays with crew availability. Delivery may require a later date.</p>
           </div>
         </div>
         <p className="text-sm text-slate-600">

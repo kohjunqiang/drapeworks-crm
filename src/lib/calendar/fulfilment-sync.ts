@@ -1,5 +1,7 @@
 import "server-only";
 
+import { sql } from "kysely";
+
 import { db } from "@/lib/db/kysely";
 import { loadInstallationSummary } from "@/lib/fulfilment/load-installation-summary";
 
@@ -43,7 +45,7 @@ async function createIdempotentEvent(
 export async function syncFulfilmentArrangement(
   arrangementId: string,
 ): Promise<FulfilmentSyncResult> {
-  let observedUpdatedAt: Date | null = null;
+  let observedUpdatedAt: string | null = null;
   try {
     // A booking may be edited while an earlier Calendar request is in flight.
     // updated_at is an optimistic version: if it changed, reconcile again from
@@ -59,11 +61,11 @@ export async function syncFulfilmentArrangement(
           "address",
           "google_event_id",
           "cancelled_at",
-          "updated_at",
+          sql<string>`updated_at::text`.as("updated_at_text"),
         ])
         .where("id", "=", arrangementId)
         .executeTakeFirstOrThrow();
-      observedUpdatedAt = arrangement.updated_at;
+      observedUpdatedAt = arrangement.updated_at_text;
 
       // Cancellation is database-first. Reconciliation then removes both a
       // stored legacy id and the deterministic id a concurrent create may use.
@@ -86,7 +88,9 @@ export async function syncFulfilmentArrangement(
             google_sync_error: null,
           })
           .where("id", "=", arrangementId)
-          .where("updated_at", "=", arrangement.updated_at)
+          .where(
+            sql<boolean>`updated_at = ${arrangement.updated_at_text}::timestamptz`,
+          )
           .returning("id")
           .executeTakeFirst();
         if (updated) return { ok: true };
@@ -146,7 +150,9 @@ export async function syncFulfilmentArrangement(
           google_sync_error: null,
         })
         .where("id", "=", arrangementId)
-        .where("updated_at", "=", arrangement.updated_at)
+        .where(
+          sql<boolean>`updated_at = ${arrangement.updated_at_text}::timestamptz`,
+        )
         .returning("id")
         .executeTakeFirst();
       if (updated) return { ok: true };
@@ -163,7 +169,7 @@ export async function syncFulfilmentArrangement(
           google_sync_error: message,
         })
         .where("id", "=", arrangementId)
-        .where("updated_at", "=", observedUpdatedAt)
+        .where(sql<boolean>`updated_at = ${observedUpdatedAt}::timestamptz`)
         .execute();
     }
     return { ok: false, error: message };

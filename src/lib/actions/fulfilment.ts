@@ -15,6 +15,9 @@ import {
 } from "@/lib/fulfilment/installation-details";
 import { canScheduleInstallation } from "@/lib/fulfilment/status";
 import { reconcileFulfilmentStatus } from "@/lib/logistics/reconcile";
+import { lockSchedule, ready } from "@/lib/scheduling/capacity";
+import { assertStaffBookingCompatible } from "@/lib/scheduling/staff";
+import { refreshShortages } from "@/lib/scheduling/tasks";
 import {
   fulfilmentArrangementCancellationSchema,
   fulfilmentArrangementRetrySchema,
@@ -36,6 +39,11 @@ export async function saveFulfilmentArrangement(input: unknown): Promise<void> {
   const scheduledAt = sgInstant(parsed.date, parsed.time);
 
   const arrangementId = await db.transaction().execute(async (trx) => {
+    const schedulingReady = await ready(trx);
+    if (schedulingReady) {
+      await lockSchedule(trx);
+    }
+
     const order = await trx
       .selectFrom("orders")
       .select(["current_status", "stage"])
@@ -55,6 +63,15 @@ export async function saveFulfilmentArrangement(input: unknown): Promise<void> {
       .select(["id", "cancelled_at"])
       .where("order_id", "=", parsed.order_id)
       .executeTakeFirst();
+
+    if (schedulingReady) {
+      await assertStaffBookingCompatible(trx, {
+        orderId: parsed.order_id,
+        date: parsed.date,
+        time: parsed.time,
+        durationMinutes: parsed.duration_mins,
+      });
+    }
 
     const arrangement = await trx
       .insertInto("fulfilment_arrangements")
@@ -113,6 +130,9 @@ export async function saveFulfilmentArrangement(input: unknown): Promise<void> {
       createdBy: session.user.id,
       fulfilmentNote: `Installation booked for ${parsed.date} ${parsed.time}`,
     });
+    if (schedulingReady) {
+      await refreshShortages(trx);
+    }
     return arrangement.id;
   });
 
@@ -125,6 +145,11 @@ export async function cancelFulfilmentArrangement(input: unknown): Promise<void>
   const parsed = fulfilmentArrangementCancellationSchema.parse(input);
 
   const arrangementId = await db.transaction().execute(async (trx) => {
+    const schedulingReady = await ready(trx);
+    if (schedulingReady) {
+      await lockSchedule(trx);
+    }
+
     const order = await trx
       .selectFrom("orders")
       .select(["current_status", "stage"])
@@ -166,6 +191,16 @@ export async function cancelFulfilmentArrangement(input: unknown): Promise<void>
       .where("id", "=", arrangement.id)
       .execute();
 
+    if (schedulingReady) {
+      await trx
+        .updateTable("installation_links")
+        .set({ revoked_at: new Date() })
+        .where("order_id", "=", parsed.order_id)
+        .where("kind", "=", "customer")
+        .where("revoked_at", "is", null)
+        .execute();
+    }
+
     await trx
       .insertInto("fulfilment_arrangement_events")
       .values({
@@ -193,6 +228,9 @@ export async function cancelFulfilmentArrangement(input: unknown): Promise<void>
         .execute();
     }
 
+    if (schedulingReady) {
+      await refreshShortages(trx);
+    }
     return arrangement.id;
   });
 

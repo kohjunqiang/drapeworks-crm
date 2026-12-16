@@ -5,6 +5,7 @@ import { useTransition } from "react";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -47,19 +48,18 @@ export function UserMenu({ profile }: Props) {
         </span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuLabel className="flex flex-col gap-1">
-          <span className="text-sm font-medium text-slate-900">{display}</span>
-          <span className="text-xs text-slate-500">{profile.email}</span>
-          <span className="mt-1">
-            <RoleBadge role={profile.role} />
-          </span>
-        </DropdownMenuLabel>
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="flex flex-col gap-1">
+            <span className="text-sm font-medium text-slate-900">{display}</span>
+            <span className="text-xs text-slate-500">{profile.email}</span>
+            <span className="mt-1">
+              <RoleBadge role={profile.role} />
+            </span>
+          </DropdownMenuLabel>
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          onSelect={(e) => {
-            e.preventDefault();
-            handleSignOut();
-          }}
+          onClick={handleSignOut}
           disabled={pending}
           className="text-red-600 focus:text-red-700"
         >

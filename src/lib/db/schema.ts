@@ -779,6 +779,15 @@ export interface FulfilmentArrangements {
   updated_at: Generated<Timestamp>;
 }
 
+export interface InstallationBookingSettings {
+  created_at: Generated<Timestamp>;
+  customer_notice_days: Generated<number>;
+  singleton: Generated<boolean>;
+  updated_at: Generated<Timestamp>;
+  updated_by: string | null;
+  version: Generated<number>;
+}
+
 export interface LeadImportBaselines {
   as_of: Timestamp;
   cycle: number | null;
@@ -1853,6 +1862,7 @@ export interface DB {
   "extensions.pg_stat_statements_info": ExtensionsPgStatStatementsInfo;
   fulfilment_arrangement_events: FulfilmentArrangementEvents;
   fulfilment_arrangements: FulfilmentArrangements;
+  installation_booking_settings: InstallationBookingSettings;
   lead_import_baselines: LeadImportBaselines;
   lead_interactions: LeadInteractions;
   lead_legacy_import: LeadLegacyImport;

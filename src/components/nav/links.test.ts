@@ -92,18 +92,29 @@ describe("shared navigation structure", () => {
   });
 
   it("uses filtered orders pages and existing status labels for installations", () => {
-    for (const role of ["admin", "ops"] as const) {
-      const installations = menuEntry(desktopNavForRole(role), "installations");
-      expect(installations.items.map((item) => item.label)).toEqual([
+    for (const navForRole of [desktopNavForRole, mobileNavForRole]) {
+      const ops = menuEntry(navForRole("ops"), "installations");
+      expect(ops.items.map((item) => item.label)).toEqual([
         STATUS_LABELS.shipping_sg,
         STATUS_LABELS.delivered_checked,
         STATUS_LABELS.fulfilment,
       ]);
-      expect(installations.items.map((item) => item.href)).toEqual([
+      expect(ops.items.map((item) => item.href)).toEqual([
         "/orders?tab=orders&status=shipping_sg",
         "/orders?tab=orders&status=delivered_checked",
         "/orders?tab=orders&status=fulfilment",
       ]);
+      const admin = menuEntry(navForRole("admin"), "installations");
+      const path = "/admin/installations/settings";
+      expect(admin.items).toEqual([
+        ...ops.items,
+        expect.objectContaining({ href: path, label: "Booking settings" }),
+      ]);
+      expect(navMenuIsActive(admin, path)).toBe(true);
+      expect(navMenuIsActive(ops, path)).toBe(false);
+      expect(navForRole("consultant")).not.toContainEqual(
+        expect.objectContaining({ id: "installations" }),
+      );
     }
   });
 

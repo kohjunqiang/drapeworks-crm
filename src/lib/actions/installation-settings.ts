@@ -1,0 +1,107 @@
+"use server";
+
+import "server-only";
+
+import { sql } from "kysely";
+import { revalidatePath } from "next/cache";
+
+import { requireRole } from "@/lib/auth/require-role";
+import { db } from "@/lib/db/kysely";
+import { userMessage } from "@/lib/errors";
+import { installationBookingSettingsSchema } from "@/lib/fulfilment/installation-notice-validation";
+
+const SETTINGS_PATH = "/admin/installations/settings";
+
+export type SaveInstallationBookingSettingsResult =
+  | {
+      ok: true;
+      customerNoticeDays: number;
+      version: number;
+    }
+  | {
+      ok: false;
+      code: "validation" | "forbidden" | "conflict" | "unavailable" | "error";
+      error: string;
+      currentCustomerNoticeDays?: number;
+      currentVersion?: number;
+    };
+
+/**
+ * Save the global customer installation notice. The staff-side manual booking
+ * path deliberately does not read this setting; this is admin configuration
+ * for future customer scheduling only.
+ */
+export async function saveInstallationBookingSettings(
+  input: unknown,
+): Promise<SaveInstallationBookingSettingsResult> {
+  let session;
+  try {
+    session = await requireRole(["admin"]);
+  } catch {
+    return {
+      ok: false,
+      code: "forbidden",
+      error: "Only admins can change installation booking settings.",
+    };
+  }
+
+  const parsed = installationBookingSettingsSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      code: "validation",
+      error:
+        parsed.error.issues[0]?.message ??
+        "Enter a whole number of calendar days from 0 to 365.",
+    };
+  }
+
+  try {
+    const updated = await db
+      .updateTable("installation_booking_settings")
+      .set({
+        customer_notice_days: parsed.data.customerNoticeDays,
+        version: sql`version + 1`,
+        updated_by: session.user.id,
+      })
+      .where("singleton", "=", true)
+      .where("version", "=", parsed.data.expectedVersion)
+      .returning(["customer_notice_days", "version"])
+      .executeTakeFirst();
+
+    if (!updated) {
+      const current = await db
+        .selectFrom("installation_booking_settings")
+        .select(["customer_notice_days", "version"])
+        .where("singleton", "=", true)
+        .executeTakeFirst();
+      if (!current) {
+        return {
+          ok: false,
+          code: "unavailable",
+          error: "Installation booking settings are not initialized.",
+        };
+      }
+      return {
+        ok: false,
+        code: "conflict",
+        error: "These installation booking settings changed elsewhere. Review the latest saved value, then save again if still needed.",
+        currentCustomerNoticeDays: current.customer_notice_days,
+        currentVersion: current.version,
+      };
+    }
+
+    revalidatePath(SETTINGS_PATH);
+    return {
+      ok: true,
+      customerNoticeDays: updated.customer_notice_days,
+      version: updated.version,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      code: "error",
+      error: userMessage(error, "Could not save installation booking settings."),
+    };
+  }
+}

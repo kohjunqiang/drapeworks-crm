@@ -99,6 +99,13 @@ const INSTALLATION_LINKS: NavLink[] = INSTALLATION_STATUSES.map((status) => ({
   match: installationMatch(status),
 }));
 
+const INSTALLATION_BOOKING_SETTINGS_LINK: NavLink = {
+  href: "/admin/installations/settings",
+  label: "Booking settings",
+  roles: ["admin"],
+  match: (p) => p === "/admin/installations/settings",
+};
+
 const PRODUCT_LINK: NavLink = {
   // Curtains, blinds and mesh all live here — one section, three tabs.
   href: "/admin/product",
@@ -163,6 +170,7 @@ export const NAV_LINKS: NavLink[] = [
   REMINDERS_LINK,
   CALCULATOR_LINK,
   ...INSTALLATION_LINKS,
+  INSTALLATION_BOOKING_SETTINGS_LINK,
   ...SETTINGS_LINKS,
 ];
 
@@ -171,7 +179,7 @@ const INSTALLATIONS_MENU: NavMenuEntry = {
   id: "installations",
   label: "Installations",
   roles: ["admin", "ops"],
-  items: INSTALLATION_LINKS,
+  items: [...INSTALLATION_LINKS, INSTALLATION_BOOKING_SETTINGS_LINK],
 };
 
 const SETTINGS_MENU: NavMenuEntry = {

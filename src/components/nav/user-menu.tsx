@@ -40,11 +40,8 @@ export function UserMenu({ profile }: Props) {
     <DropdownMenu>
       <DropdownMenuTrigger
         aria-label="Open user menu"
-        className="flex items-center gap-2 outline-none focus-visible:ring-2 focus-visible:ring-teal-500 rounded-full"
+        className="flex min-h-11 min-w-11 items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-teal-500 rounded-full"
       >
-        <span className="hidden sm:inline text-sm text-slate-500">
-          {display}
-        </span>
         <span className="w-8 h-8 rounded-full bg-teal-100 text-teal-700 flex items-center justify-center text-xs font-semibold">
           {initials(profile.full_name, profile.email)}
         </span>

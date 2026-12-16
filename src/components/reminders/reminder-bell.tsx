@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, RefreshCw } from "lucide-react";
+import { Bell, ChevronDown, RefreshCw } from "lucide-react";
 
 import type {
   LoadedReminder,
@@ -27,6 +28,7 @@ const MAX_ITEMS = 8;
  * state, never a silently-zero badge.
  */
 export function ReminderBell() {
+  const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<BellState>({ kind: "loading" });
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -107,26 +109,54 @@ export function ReminderBell() {
       ? state.data.occurrences.filter((o) => o.isDue)
       : [];
 
+  const remindersActive =
+    pathname === "/reminders" || pathname.startsWith("/admin/reminders");
+
   return (
-    <div className="relative">
+    <div className="relative flex items-center gap-1">
+      <Link
+        href="/reminders"
+        aria-current={remindersActive ? "page" : undefined}
+        className={
+          remindersActive
+            ? "hidden min-h-11 items-center gap-2 rounded bg-slate-100 px-3 text-sm font-medium text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 xl:flex"
+            : "hidden min-h-11 items-center gap-2 rounded px-3 text-sm text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 xl:flex"
+        }
+      >
+        <Bell className="h-5 w-5" />
+        <span>Reminders</span>
+        {unread !== null && unread > 0 && (
+          <span
+            aria-hidden
+            className="flex h-5 min-w-5 items-center justify-center rounded-full bg-teal-600 px-1.5 text-xs font-semibold leading-none text-white"
+          >
+            {unread > 99 ? "99+" : unread}
+          </span>
+        )}
+      </Link>
       <button
         ref={triggerRef}
         type="button"
         aria-label={
           unread !== null && unread > 0
-            ? `Notifications, ${unread} unread`
-            : "Notifications"
+            ? `Open reminders preview, ${unread} unread`
+            : "Open reminders preview"
         }
         aria-expanded={open}
         aria-haspopup="dialog"
+        aria-controls="reminder-preview"
         onClick={() => setOpen((o) => !o)}
         className="relative flex min-h-11 min-w-11 items-center justify-center rounded p-1.5 text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
       >
-        <Bell className="h-5 w-5" />
+        <Bell className="h-5 w-5 xl:hidden" />
+        <ChevronDown
+          aria-hidden
+          className={`hidden h-4 w-4 transition-transform xl:block ${open ? "rotate-180" : ""}`}
+        />
         {unread !== null && unread > 0 && (
           <span
             aria-hidden
-            className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-teal-600 px-1 text-[10px] font-semibold leading-none text-white"
+            className="absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-teal-600 px-1 text-[10px] font-semibold leading-none text-white xl:hidden"
           >
             {unread > 99 ? "99+" : unread}
           </span>
@@ -135,9 +165,10 @@ export function ReminderBell() {
       {open && (
         <div
           ref={panelRef}
+          id="reminder-preview"
           role="dialog"
           aria-label="Notifications"
-          className="absolute right-0 top-full z-50 mt-1 w-80 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg max-sm:fixed max-sm:left-3 max-sm:right-3 max-sm:top-16 max-sm:w-auto"
+          className="absolute right-0 top-full z-50 mt-1 w-80 max-w-[calc(100vw-1rem)] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg max-xl:fixed max-xl:left-3 max-xl:right-3 max-xl:top-16 max-xl:w-auto"
         >
           <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
             <span className="text-sm font-semibold text-slate-900">
@@ -218,9 +249,9 @@ export function ReminderBell() {
             <Link
               href="/reminders"
               onClick={() => setOpen(false)}
-              className="block text-center text-sm font-medium text-teal-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+              className="flex min-h-11 items-center justify-center text-center text-sm font-medium text-teal-700 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
             >
-              View reminders
+              View all reminders
             </Link>
           </div>
         </div>

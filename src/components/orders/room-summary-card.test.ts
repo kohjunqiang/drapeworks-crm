@@ -32,13 +32,17 @@ function curtain(over: Partial<WindowSummary> = {}): WindowSummary {
   };
 }
 
-function render(windows: WindowSummary[]): string {
+function render(
+  windows: WindowSummary[],
+  stackTablesOnMobile = false,
+): string {
   return renderToStaticMarkup(
     createElement(RoomSummaryCard, {
       label: "Bedroom 1",
       type: "Bedroom",
       windows,
       photos: [],
+      stackTablesOnMobile,
     }),
   );
 }
@@ -60,6 +64,13 @@ function rowWith(table: string, needle: string): string {
   const row = table.split("<tr").find((r) => r.includes(needle));
   if (row === undefined) throw new Error(`no row containing "${needle}"`);
   return row;
+}
+
+function expectMobileLabel(html: string, label: string): void {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  expect(html).toMatch(
+    new RegExp(`<span class="[^"]*md:hidden[^"]*">${escaped}</span>`),
+  );
 }
 
 describe("RoomSummaryCard — blind add-ons", () => {
@@ -109,5 +120,70 @@ describe("RoomSummaryCard — blind add-ons", () => {
       render([blind({ addon_labels: ["Blackout"], combo_label: "Bundle" })]),
     );
     expect(table).not.toContain("Bundle");
+  });
+});
+
+describe("RoomSummaryCard — installer mobile stacking", () => {
+  it("uses one responsive table whose rows become labelled fields below md", () => {
+    const html = render(
+      [
+        curtain({
+          position: 1,
+          installation_width_cm: 198,
+          installation_height_cm: 258,
+          installation_overridden: true,
+          addon_labels: ["S-Fold"],
+          notes: "Use the ceiling battens",
+        }),
+        blind({ position: 2, blind_label: "Roller Blind", draw: "Single Right" }),
+        {
+          position: 3,
+          width_cm: 90,
+          height_cm: 210,
+          notes: "Drill into concrete",
+          draw: null,
+          track_only: true,
+          track_kind: "double",
+          addon_labels: ["Ceiling bracket"],
+        },
+      ],
+      true,
+    );
+
+    expect(html).toContain(
+      'class="block w-full text-sm md:table md:min-w-[640px] md:text-xs"',
+    );
+    expect(html).toContain("md:table-cell");
+    expect(html).toContain("hidden md:table-header-group");
+    for (const label of [
+      "Window",
+      "Day Curtain",
+      "Night Curtain",
+      "Measured W × H",
+      "Installation W × H",
+      "Draw",
+      "Add-ons",
+      "Installation note",
+      "Blind",
+      "Control side",
+      "Track",
+    ]) {
+      expectMobileLabel(html, label);
+    }
+
+    // The same cell content is reused rather than rendered again in a second
+    // mobile card: each distinct measurement appears exactly once.
+    expect(html.match(/200 × 260/g)).toHaveLength(1);
+    expect(html.match(/198 × 258/g)).toHaveLength(1);
+    expect(html).toContain("Installation correction — original measurement unchanged");
+    expect(html).toContain("Use the ceiling battens");
+    expect(html).toContain("Drill into concrete");
+  });
+
+  it("keeps the internal order-page table untouched unless opted in", () => {
+    const html = render([curtain()], false);
+    expect(html).toContain('class="w-full text-xs min-w-[640px]"');
+    expect(html).not.toContain("md:table-cell");
+    expect(html).not.toContain("hidden md:table-header-group");
   });
 });

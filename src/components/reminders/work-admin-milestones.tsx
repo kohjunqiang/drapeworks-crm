@@ -65,18 +65,13 @@ export function ReminderWorkMilestoneSettings({
                 {persisted ? (
                   <span><span className="font-semibold text-slate-900">{count}</span> open in saved configuration</span>
                 ) : checked ? (
-                  "Save while pilot is off to preview"
+                  "Save while paused to preview"
                 ) : (
                   "Not enabled"
                 )}
               </p>
             </div>
             <p className="mt-2 text-sm leading-6 text-slate-600">{milestone.description}</p>
-            {milestone.legacyRuleKey && (
-              <p className="mt-1 text-xs text-slate-500">
-                Older reminders for the same record are hidden while this milestone is active.
-              </p>
-            )}
           </div>
         );
       })}

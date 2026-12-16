@@ -131,6 +131,7 @@ export type ReminderWorkDepositInput = {
   episodeKey: string;
   /** Explicit operator-captured receipt date. Null is a data-quality gap. */
   actualReceivedOn: SgDate | null;
+  episodeStartedAt?: Date | string | null;
 };
 
 export type ReminderWorkOrderEvidenceInput = {
@@ -160,8 +161,12 @@ export type ReminderWorkOrderInput = {
   stage: "quote" | "order" | "declined";
   isDraft: boolean;
   currentStatus: string;
+  currentStatusEnteredAt?: Date | string | null;
+  /** Latest genuine shipping_sg entry in the active deposit episode, including when the order has since advanced. */
+  shippingSgEnteredAt?: Date | string | null;
   deposit: ReminderWorkDepositInput | null;
   currentPoFilesComplete: boolean;
+  prelaunchPoFilesComplete?: boolean;
   evidence: ReminderWorkOrderEvidenceInput;
   shipments: ReminderWorkShipmentInput[];
   activeInstallationBookingAt?: Date | string | null;
@@ -204,6 +209,33 @@ export type ReminderWorkHandoverDestination = {
   responsibility: ReminderWorkResponsibility;
   /** Receiving stream token, zero until that stream row is materialised. */
   streamOwnershipVersion: number;
+};
+
+export type ReminderWorkActivationBasis =
+  | "recorded_activation"
+  | "preview_hypothetical"
+  | "unaudited_enabled_fallback";
+
+export type ReminderWorkActivationAnchor = {
+  firstActivationAt: string;
+  firstActivationOn: SgDate;
+  historicalConsultationCutoffOn: SgDate;
+  basis: ReminderWorkActivationBasis;
+};
+
+export type ReminderWorkCurrentStageTimingBasis =
+  | "first_activation"
+  | "genuine_status_entry"
+  | "evidence_progression"
+  | "actual_event";
+
+export type ReminderWorkCurrentStageTiming = {
+  operationalStatus: string;
+  statusEnteredAt: string | null;
+  statusEnteredOn: SgDate | null;
+  inheritedAtLaunch: boolean;
+  basis: ReminderWorkCurrentStageTimingBasis;
+  basisOn: SgDate;
 };
 
 export type ReminderWorkBlocker = {
@@ -266,6 +298,7 @@ export type ReminderWorkTask = ReminderWorkTaskKey & {
   completionReadiness: ReminderWorkCompletionReadiness;
   /** Receiving stream token for cross-responsibility handovers, even before the next task exists. */
   handoverDestination?: ReminderWorkHandoverDestination | null;
+  currentStageTiming?: ReminderWorkCurrentStageTiming;
   assignment: ReminderWorkAssignment;
   blockedBy: ReminderWorkBlocker[];
 };
@@ -283,6 +316,7 @@ export type ReminderWorkGenerationInput = {
   today: SgDate;
   /** Master pilot switch. False returns no replacement work and leaves legacy alone. */
   pilotEnabled: boolean;
+  launch?: ReminderWorkActivationAnchor;
   enabledMilestones: readonly ReminderWorkMilestone[];
   coverage: readonly ReminderWorkCoverageInput[];
   streamStates?: readonly ReminderWorkStreamStateInput[];
@@ -366,6 +400,7 @@ export type ReminderWorkDepositDateTarget = {
   /** Existing row's optimistic correction token; null when the row does not exist. */
   updatedAt: string | null;
   actualReceivedOn: SgDate | null;
+  historicalAtLaunch?: boolean;
 };
 
 export type ReminderWorkShipmentDepartureDateTarget = {
@@ -380,6 +415,9 @@ export type ReminderWorkShipmentDepartureDateTarget = {
   /** Existing row's optimistic correction token; null when the row does not exist. */
   updatedAt: string | null;
   actualDepartedOn: SgDate | null;
+  historicalAtLaunch?: boolean;
+  orderStatus?: string;
+  hasActiveInstallationBooking?: boolean;
 };
 
 export type ReminderWorkDateTarget =
@@ -396,6 +434,7 @@ export type ReminderWorkReadModel = {
   pilotEnabled: boolean;
   /** True when an admin is previewing proposed work while the pilot remains off. */
   previewing: boolean;
+  launch?: ReminderWorkActivationAnchor;
   settings: ReminderWorkSettingsView;
   milestones: ReminderWorkMilestoneDefinition[];
   directory: ReminderWorkDirectoryEntry[];

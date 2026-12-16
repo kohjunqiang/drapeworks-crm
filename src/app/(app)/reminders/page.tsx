@@ -1,18 +1,16 @@
 import Link from "next/link";
 
-import { LegacyReminders } from "@/components/reminders/legacy-reminders";
 import { RemindersQueueRefresh } from "@/components/reminders/queue-refresh";
 import { ReminderWorkQueue } from "@/components/reminders/work-queue";
 import { requireSession } from "@/lib/auth/require-role";
 import { db } from "@/lib/db/kysely";
 import { loadRemindersForSession } from "@/lib/reminders/load";
 import type { RemindersPayload } from "@/lib/reminders/engine";
-import type { ReminderFunction } from "@/lib/reminders/rules";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Reminders — Drapeworks CRM" };
 
-function LoadError({ retryHref }: { retryHref: string }) {
+function LoadError() {
   return (
     <div className="rounded-xl border border-slate-200 bg-white px-4 py-8 text-center">
       <p className="font-medium text-slate-900">Reminders could not be loaded</p>
@@ -20,7 +18,7 @@ function LoadError({ retryHref }: { retryHref: string }) {
         This may be a temporary problem — nothing was changed.
       </p>
       <Link
-        href={retryHref}
+        href="/reminders"
         className="mt-4 inline-flex min-h-11 items-center rounded-lg bg-teal-600 px-4 text-sm font-medium text-white hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
       >
         Retry
@@ -29,13 +27,31 @@ function LoadError({ retryHref }: { retryHref: string }) {
   );
 }
 
-export default async function RemindersPage({
-  searchParams,
-}: {
-  searchParams: Promise<Record<string, string | undefined>>;
-}) {
+function PausedReminders({ isAdmin }: { isAdmin: boolean }) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white px-4 py-8 sm:px-6">
+      <h1 className="text-xl font-bold text-slate-900 sm:text-2xl">
+        Reminders are paused
+      </h1>
+      <p className="mt-2 max-w-2xl text-sm text-slate-600">
+        No reminder alerts are active. Reminders are paused right now. When
+        they are turned on, follow-up, production, delivery and installation
+        reminders will appear here.
+      </p>
+      {isAdmin && (
+        <Link
+          href="/admin/reminders"
+          className="mt-4 inline-flex min-h-11 items-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+        >
+          Open reminder settings
+        </Link>
+      )}
+    </div>
+  );
+}
+
+export default async function RemindersPage() {
   const session = await requireSession();
-  const p = await searchParams;
 
   let data: RemindersPayload | null = null;
   try {
@@ -47,21 +63,17 @@ export default async function RemindersPage({
     data = null;
   }
 
-  const canSeePreSales = session.profile.role !== "ops";
-  const requestedFn = p.fn === "postsales" ? "postsales" : "presales";
-  const fn: ReminderFunction = canSeePreSales ? requestedFn : "postsales";
   const isAdmin = session.profile.role === "admin";
-  const legacyMode = p.legacy === "1";
-  const liveWork = data?.work?.pilotEnabled === true;
+  const workActive = data?.work?.pilotEnabled === true;
 
   return (
     <main className="mx-auto max-w-[1536px] px-4 py-0 sm:px-6 md:py-8">
       <RemindersQueueRefresh />
       {data === null ? (
         <div className="py-6 md:py-0">
-          <LoadError retryHref={legacyMode ? `/reminders?legacy=1&fn=${fn}` : "/reminders"} />
+          <LoadError />
         </div>
-      ) : liveWork && !legacyMode ? (
+      ) : workActive ? (
         <ReminderWorkQueue
           payload={data}
           viewerProfileId={session.profile.id}
@@ -70,13 +82,7 @@ export default async function RemindersPage({
         />
       ) : (
         <div className="py-6 md:py-0">
-          <LegacyReminders
-            data={data}
-            fn={fn}
-            canSeePreSales={canSeePreSales}
-            isAdmin={isAdmin}
-            legacyMode={legacyMode}
-          />
+          <PausedReminders isAdmin={isAdmin} />
         </div>
       )}
     </main>

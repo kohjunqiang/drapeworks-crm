@@ -64,6 +64,21 @@ export function ReminderWorkAdminSettings({
   const [escalationDraft, setEscalationDraft] = useState(
     work?.settings.escalationRecipientProfileId ?? "",
   );
+  const previewKey = work
+    ? `${work.generatedAt}|${work.settings.version}|${work.launch?.firstActivationAt ?? "no-launch"}`
+    : "unavailable";
+  const [reviewState, setReviewState] = useState({ key: previewKey, reviewed: false });
+  if (reviewState.key !== previewKey) {
+    setReviewState({ key: previewKey, reviewed: false });
+  }
+  const previewReviewed = reviewState.reviewed;
+  function setPreviewReviewed(reviewed: boolean) {
+    setReviewState((current) =>
+      current.key === previewKey
+        ? { ...current, reviewed }
+        : { key: previewKey, reviewed },
+    );
+  }
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
@@ -85,7 +100,7 @@ export function ReminderWorkAdminSettings({
           Reminder work queue
         </h2>
         <p className="mt-2 text-sm text-slate-600">
-          The reminder work queue is not available in this environment, so only the previous reminder controls below can be used.
+          The reminder work queue is not available in this environment, so its settings cannot be changed here.
         </p>
       </section>
     );
@@ -99,12 +114,17 @@ export function ReminderWorkAdminSettings({
   const enabledDirty = !sameMembers(enabledDraft, currentMilestones);
   const escalationDirty = escalationDraft !== (work.settings.escalationRecipientProfileId ?? "");
   const pilotDirty = pilotDraft !== work.settings.pilotEnabled;
-  const dirty = coverageDirty || enabledDirty || escalationDirty || pilotDirty;
+  const settingsDirty = coverageDirty || enabledDirty || escalationDirty;
+  const dirty = settingsDirty || pilotDirty;
   const saveLabel = pilotDirty
     ? pilotDraft
-      ? "Save settings and activate pilot"
-      : "Save settings and turn pilot off"
+      ? "Activate work queue"
+      : "Pause work queue"
     : "Save settings";
+  const visibleDateTargets = currentWork.dateTargets.filter(
+    (target) => target.kind !== "deposit" || target.historicalAtLaunch !== true,
+  );
+  const omittedHistoricalReceipts = currentWork.dateTargets.length - visibleDateTargets.length;
 
   function toggleMilestone(milestone: ReminderWorkMilestone, enabled: boolean) {
     setEnabledDraft((current) =>
@@ -112,6 +132,7 @@ export function ReminderWorkAdminSettings({
         ? [...new Set([...current, milestone])]
         : current.filter((value) => value !== milestone),
     );
+    setPreviewReviewed(false);
     setMessage(null);
   }
 
@@ -126,7 +147,31 @@ export function ReminderWorkAdminSettings({
         ? [...new Set([...current, key])]
         : current.filter((value) => value !== key),
     );
+    setPreviewReviewed(false);
     setMessage(null);
+  }
+
+  function preparePilotChange(nextPilotEnabled: boolean) {
+    if (pending) return;
+    if (settingsDirty) {
+      setConflict(false);
+      setMessage("Save or cancel the unsaved milestone, coverage and escalation changes before changing activation.");
+      return;
+    }
+    if (nextPilotEnabled && !previewReviewed) {
+      setConflict(false);
+      setMessage("Review the saved-configuration preview and confirm it before preparing activation.");
+      return;
+    }
+    setPilotDraft(nextPilotEnabled);
+    setMessage(null);
+    setConflict(false);
+  }
+
+  function cancelPilotChange() {
+    setPilotDraft(currentWork.settings.pilotEnabled);
+    setMessage(null);
+    setConflict(false);
   }
 
   function revertDraft() {
@@ -134,6 +179,7 @@ export function ReminderWorkAdminSettings({
     setEnabledDraft(savedMilestones(currentWork));
     setCoverageDraft(savedCoverage(currentWork));
     setEscalationDraft(currentWork.settings.escalationRecipientProfileId ?? "");
+    setPreviewReviewed(false);
     setMessage(null);
     setConflict(false);
   }
@@ -164,7 +210,8 @@ export function ReminderWorkAdminSettings({
       });
       if (result.ok) {
         setSettingsVersion(result.version);
-        setMessage("Saved. The preview and live queue will refresh from the saved configuration.");
+        setPreviewReviewed(false);
+        setMessage("Saved. The saved-configuration preview will refresh before any activation.");
         toast.success("Reminder work settings saved");
         window.dispatchEvent(new CustomEvent(REMINDERS_CHANGED_EVENT));
         router.refresh();
@@ -183,29 +230,34 @@ export function ReminderWorkAdminSettings({
 
   return (
     <div className="mb-10 space-y-6">
-      <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6" aria-labelledby="pilot-settings-title">
+      <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6" aria-labelledby="work-queue-status-title">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="max-w-3xl">
-            <h2 id="pilot-settings-title" className="text-lg font-semibold text-slate-900">
-              Reminder work queue pilot
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 id="work-queue-status-title" className="text-lg font-semibold text-slate-900">
+                Reminder work queue
+              </h2>
+              <span className={`inline-flex rounded-full px-2 py-1 text-xs font-semibold ${work.settings.pilotEnabled ? "bg-teal-50 text-teal-700" : "bg-slate-100 text-slate-700"}`}>
+                {work.settings.pilotEnabled ? "Active" : "Paused"}
+              </span>
+            </div>
             <p className="mt-1 text-sm text-slate-600">
               {work.settings.pilotEnabled
-                ? "The pilot is live for enabled milestones. To turn it off, prepare rollback, review the change, then save."
-                : "The pilot is off. Save milestone and coverage changes while off, review the saved-configuration preview, then prepare activation and save again."}
+                ? "Active: saved milestones are creating reminder work. Pausing requires an explicit save."
+                : "Paused: no reminder work is live. Save milestone and coverage changes first, review the saved-configuration preview, then activate."}
             </p>
           </div>
           <div className="shrink-0">
             {pilotDirty ? (
-              <button type="button" onClick={() => setPilotDraft(work.settings.pilotEnabled)} className={secondaryButtonClass}>
-                Cancel pilot change
+              <button type="button" onClick={cancelPilotChange} className={secondaryButtonClass}>
+                {pilotDraft ? "Cancel activation" : "Cancel pause"}
               </button>
             ) : work.settings.pilotEnabled ? (
-              <button type="button" onClick={() => setPilotDraft(false)} className={secondaryButtonClass}>
-                Prepare to turn pilot off
+              <button type="button" onClick={() => preparePilotChange(false)} className={secondaryButtonClass}>
+                Prepare pause
               </button>
             ) : (
-              <button type="button" onClick={() => setPilotDraft(true)} className={secondaryButtonClass}>
+              <button type="button" onClick={() => preparePilotChange(true)} className={secondaryButtonClass}>
                 Prepare activation
               </button>
             )}
@@ -214,10 +266,10 @@ export function ReminderWorkAdminSettings({
         {pilotDirty && (
           <div role="status" className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
             <p className="font-medium text-slate-900">
-              {pilotDraft ? "Activation prepared — not live yet." : "Pilot-off change prepared — pilot remains live until saved."}
+              {pilotDraft ? "Activation prepared — not active yet." : "Pause prepared — the queue remains active until saved."}
             </p>
             <p className="mt-1">
-              Review the preview and press “{saveLabel}” to apply exactly these changes. Cancelling is safe and changes nothing.
+              Press “{saveLabel}” to apply only this prepared change. Cancelling is safe and changes nothing.
             </p>
           </div>
         )}
@@ -238,20 +290,54 @@ export function ReminderWorkAdminSettings({
         )}
       </section>
 
-      <ReminderWorkAdminPreview work={work} />
+      <div className="sticky top-2 z-20 rounded-lg border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="min-w-0 text-xs text-slate-600 sm:text-sm">
+            {dirty
+              ? pilotDirty && !settingsDirty
+                ? "Prepared change ready to save."
+                : "Unsaved settings changes."
+              : "No unsaved changes."} Nothing applies automatically.
+          </p>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <button type="button" disabled={pending || !dirty} onClick={revertDraft} className={`${secondaryButtonClass} w-full sm:w-auto`}>
+              Cancel unsaved changes
+            </button>
+            <button type="button" disabled={pending || !dirty} onClick={() => void saveSettings()} className={`${primaryButtonClass} w-full sm:w-auto`}>
+              {pending ? "Saving…" : saveLabel}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <ReminderWorkAdminPreview
+        work={work}
+        reviewRequired={!work.settings.pilotEnabled}
+        reviewConfirmed={previewReviewed}
+        reviewDisabled={pending || pilotDirty || settingsDirty}
+        onReviewConfirmedChange={(confirmed) => {
+          setPreviewReviewed(confirmed);
+          setMessage(null);
+        }}
+      />
 
       <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6" aria-labelledby="milestone-settings-title">
         <h2 id="milestone-settings-title" className="text-lg font-semibold text-slate-900">
           Work queue milestones
         </h2>
         <p className="mt-1 text-sm text-slate-600">
-          Toggles are drafts until Save settings. Counts are from the saved configuration, not this unsaved draft. To preview a newly enabled milestone, keep the pilot off, save, review the preview, then prepare activation.
+          Toggles are drafts until Save settings. Counts are from the saved configuration, not this unsaved draft. To preview a newly enabled milestone, save while the queue is paused, review the saved preview, then prepare activation.
         </p>
+        {pilotDirty && (
+          <p className="mt-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+            Save or cancel the prepared activation change before editing milestones.
+          </p>
+        )}
         <ReminderWorkMilestoneSettings
           milestones={work.milestones}
           enabled={enabledDraft}
           counts={milestoneCounts}
-          disabled={pending}
+          disabled={pending || pilotDirty}
           onToggle={toggleMilestone}
         />
       </section>
@@ -261,16 +347,17 @@ export function ReminderWorkAdminSettings({
           Responsibility coverage and escalation
         </h2>
         <p className="mt-1 text-sm text-slate-600">
-          Coverage is per active team member and responsibility, not by department. One person can hold several responsibilities, and each responsibility can have many people.
+          Coverage is per active team member and responsibility. One person can hold several responsibilities, and each responsibility can have many people.
         </p>
         <label htmlFor="escalation-recipient" className="mt-4 block max-w-md">
           <span className="mb-1 block text-sm font-medium text-slate-900">Escalation recipient</span>
           <select
             id="escalation-recipient"
             value={escalationDraft}
-            disabled={pending}
+            disabled={pending || pilotDirty}
             onChange={(event) => {
               setEscalationDraft(event.target.value);
+              setPreviewReviewed(false);
               setMessage(null);
             }}
             className={inputClass}
@@ -289,25 +376,32 @@ export function ReminderWorkAdminSettings({
         <ReminderWorkCoverageMatrix
           directory={work.directory}
           coverage={coverageDraft}
-          disabled={pending}
+          disabled={pending || pilotDirty}
           onToggle={toggleCoverage}
         />
       </section>
 
-      <section id="actual-dates" className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6" aria-labelledby="actual-dates-title">
+      <section id="actual-dates" className="scroll-mt-20 rounded-lg border border-slate-200 bg-white p-4 sm:p-6" aria-labelledby="actual-dates-title">
         <h2 id="actual-dates-title" className="text-lg font-semibold text-slate-900">
           Actual receipt and shipment departure dates
         </h2>
         <p className="mt-1 text-sm text-slate-600">
-          These controls are available even when a missing date means no reminder exists yet. Deposit receipt dates drive the deposit deadlines; shipment departures drive arrival work and the installation deadline four days after the last required departure.
+          Deposit receipts drive the five deposit deadlines only for deposit episodes that start after activation. Shipment corrections never recreate completed or skipped steps; installation remains four Singapore calendar days after the latest required departure.
         </p>
-        {work.dateTargets.length === 0 ? (
+        {visibleDateTargets.length === 0 ? (
           <p className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-            No order dates are available for correction. Enable and save at least one post-sales milestone while the pilot is off, then review this section again before activation.
+            {omittedHistoricalReceipts > 0
+              ? `No current-stage date corrections are available. ${omittedHistoricalReceipts} existing-order receipt ${omittedHistoricalReceipts === 1 ? "form is" : "forms are"} hidden because those orders are managed from their current stage.`
+              : "No order dates are available for correction. Enable and save at least one post-sales milestone while the queue is paused, then review this section again before activation."}
           </p>
         ) : (
           <div className="mt-4 space-y-4">
-            {[...work.dateTargets]
+            {omittedHistoricalReceipts > 0 && (
+              <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+                {omittedHistoricalReceipts} existing-order receipt {omittedHistoricalReceipts === 1 ? "form is" : "forms are"} not shown. Those orders are managed from their current stage, so editing a receipt cannot recreate or move the five deposit steps.
+              </p>
+            )}
+            {[...visibleDateTargets]
               .sort((a, b) =>
                 a.reference.localeCompare(b.reference) ||
                 a.kind.localeCompare(b.kind) ||
@@ -328,20 +422,6 @@ export function ReminderWorkAdminSettings({
           </div>
         )}
       </section>
-
-      <div className="sticky bottom-0 -mx-4 border-t border-slate-200 bg-white px-4 py-3 sm:-mx-6 sm:px-6">
-        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end">
-          <button type="button" disabled={pending || !dirty} onClick={revertDraft} className={secondaryButtonClass}>
-            Cancel unsaved changes
-          </button>
-          <button type="button" disabled={pending || !dirty} onClick={() => void saveSettings()} className={primaryButtonClass}>
-            {pending ? "Saving…" : saveLabel}
-          </button>
-        </div>
-        <p className="mt-2 text-center text-xs text-slate-500 sm:text-right">
-          Nothing applies automatically. Turning the pilot on or off both require this explicit save.
-        </p>
-      </div>
     </div>
   );
 }

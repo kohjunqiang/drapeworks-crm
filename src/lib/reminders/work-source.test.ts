@@ -20,6 +20,7 @@ import {
   currentPoFilesComplete,
   deriveLegacyReminderReplacements,
   explicitFollowupCompletionsForLatestVisit,
+  latestGenuineStatusEntryAt,
   latestPoReadyTransitionAt,
   poHandoverEvidenceBoundary,
   shipmentHasRequiredDetails,
@@ -32,6 +33,12 @@ import type {
 } from "./work-types";
 
 const TODAY = "2026-11-30";
+const LAUNCH = {
+  firstActivationAt: "2026-11-30T02:00:00.000Z",
+  firstActivationOn: "2026-11-30",
+  historicalConsultationCutoffOn: "2026-10-31",
+  basis: "recorded_activation" as const,
+};
 
 function event(
   id: string,
@@ -113,6 +120,72 @@ describe("activeDepositEpisodeAnchor", () => {
       event("m-quote", "quotation_sent", at),
     ]);
     expect(anchor?.eventId).toBe("z-deposit");
+  });
+});
+
+describe("latestGenuineStatusEntryAt", () => {
+  it("does not move current-stage timing for same-status notes or refreshes", () => {
+    const events = [
+      event("evt-1-deposit", "deposit_received", "2026-11-01T02:00:00Z"),
+      event("evt-2-po", "po_ready", "2026-11-02T02:00:00Z"),
+      event("evt-3-sent", "sent_to_vendor", "2026-11-03T02:00:00Z"),
+      event("evt-4-note", "sent_to_vendor", "2026-11-04T02:00:00Z"),
+      event("evt-5-refresh", "sent_to_vendor", "2026-11-05T02:00:00Z"),
+    ];
+    expect(
+      latestGenuineStatusEntryAt(events, "sent_to_vendor")?.toISOString(),
+    ).toBe("2026-11-03T02:00:00.000Z");
+  });
+
+  it("uses a genuine re-entry after the order leaves and returns to the status", () => {
+    const events = [
+      event("evt-1-deposit", "deposit_received", "2026-11-01T02:00:00Z"),
+      event("evt-2-sent", "sent_to_vendor", "2026-11-03T02:00:00Z"),
+      event("evt-3-po-revert", "po_ready", "2026-11-04T02:00:00Z"),
+      event("evt-4-sent-again", "sent_to_vendor", "2026-11-05T02:00:00Z"),
+      event("evt-5-note", "sent_to_vendor", "2026-11-06T02:00:00Z"),
+    ];
+    expect(
+      latestGenuineStatusEntryAt(events, "sent_to_vendor")?.toISOString(),
+    ).toBe("2026-11-05T02:00:00.000Z");
+  });
+
+  it("keeps a pre-activation shipping entry when later same-status notes exist", () => {
+    const events = [
+      event("evt-1-deposit", "deposit_received", "2026-11-01T02:00:00Z"),
+      event("evt-2-shipping", "shipping_sg", "2026-11-24T02:00:00Z"),
+      event("evt-3-note", "shipping_sg", "2026-12-01T02:00:00Z"),
+      event("evt-4-refresh", "shipping_sg", "2026-12-02T02:00:00Z"),
+    ];
+    expect(
+      latestGenuineStatusEntryAt(events, "shipping_sg")?.toISOString(),
+    ).toBe("2026-11-24T02:00:00.000Z");
+  });
+
+  it("preserves the installation completion date through same-status notes", () => {
+    const events = [
+      event("evt-1-deposit", "deposit_received", "2026-11-01T02:00:00Z"),
+      event("evt-2-installed", "installation_completed", "2026-11-20T04:00:00Z"),
+      event("evt-3-note", "installation_completed", "2026-11-21T04:00:00Z"),
+      event("evt-4-refresh", "installation_completed", "2026-11-22T04:00:00Z"),
+    ];
+    expect(
+      latestGenuineStatusEntryAt(events, "installation_completed")?.toISOString(),
+    ).toBe("2026-11-20T04:00:00.000Z");
+  });
+
+  it("resets installation completion only after a real revert and re-entry", () => {
+    const events = [
+      event("evt-1-deposit", "deposit_received", "2026-11-01T02:00:00Z"),
+      event("evt-2-installed", "installation_completed", "2026-11-20T04:00:00Z"),
+      event("evt-3-note", "installation_completed", "2026-11-21T04:00:00Z"),
+      event("evt-4-revert", "fulfilment", "2026-11-22T04:00:00Z"),
+      event("evt-5-installed-again", "installation_completed", "2026-11-23T04:00:00Z"),
+      event("evt-6-note-after-reentry", "installation_completed", "2026-11-24T04:00:00Z"),
+    ];
+    expect(
+      latestGenuineStatusEntryAt(events, "installation_completed")?.toISOString(),
+    ).toBe("2026-11-23T04:00:00.000Z");
   });
 });
 
@@ -417,6 +490,7 @@ describe("loadReminderWorkReadModel correction visibility", () => {
     return {
       active: true,
       previewing: false,
+      launch: LAUNCH,
       settings: {
         pilotEnabled: true,
         escalationRecipientProfileId: null,
@@ -459,10 +533,12 @@ describe("loadReminderWorkReadModel correction visibility", () => {
       });
 
     const consultant = await loadAs("consultant");
+    expect(consultant?.work.launch).toEqual(LAUNCH);
     expect(consultant?.work.dataQuality).toEqual([]);
     expect(consultant?.work.dateTargets).toEqual([]);
 
     const admin = await loadAs("admin");
+    expect(admin?.work.launch).toEqual(LAUNCH);
     expect(admin?.work.dataQuality).toHaveLength(1);
     expect(admin?.work.dateTargets).toHaveLength(1);
   });

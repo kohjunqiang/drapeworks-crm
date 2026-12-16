@@ -9,6 +9,7 @@ import {
   reminderWorkStateKeyOf,
 } from "./work-engine";
 import type {
+  ReminderWorkActivationAnchor,
   ReminderWorkGenerationInput,
   ReminderWorkLeadInput,
   ReminderWorkMilestone,
@@ -96,6 +97,30 @@ function shipmentFixture(
     arrivedCheckedAt: null,
     ...overrides,
   };
+}
+
+const LAUNCH: ReminderWorkActivationAnchor = {
+  firstActivationAt: "2026-11-30T02:00:00.000Z",
+  firstActivationOn: "2026-11-30",
+  historicalConsultationCutoffOn: "2026-10-31",
+  basis: "recorded_activation",
+};
+
+function historicalOrderFixture({
+  deposit,
+  ...overrides
+}: Partial<ReminderWorkOrderInput> = {}): ReminderWorkOrderInput {
+  return orderFixture({
+    currentStatus: "deposit_received",
+    currentStatusEnteredAt: "2026-11-20T02:00:00.000Z",
+    ...overrides,
+    deposit: {
+      episodeKey: "deposit-episode-1",
+      actualReceivedOn: "2026-11-01",
+      episodeStartedAt: "2026-11-01T02:00:00.000Z",
+      ...deposit,
+    },
+  });
 }
 
 function byMilestone(tasks: ReminderWorkTask[]) {
@@ -564,6 +589,133 @@ describe("post-consultation follow-up checkpoints", () => {
   });
 });
 
+describe("activation-bounded lead work", () => {
+  const attendedOn = (date: string, id = "appt-activation") => ({
+    id,
+    cycle: 1,
+    status: "completed" as const,
+    scheduledAt: `${date}T02:00:00Z`,
+    completedAt: `${date}T04:00:00Z`,
+  });
+
+  it("includes the inclusive day-30 consultation and never rolls the fixed cutoff", () => {
+    const lead = leadFixture({
+      funnelStage: "Send Quotation",
+      lastOutcome: "Awaiting Customer",
+      nextActionDate: null,
+      appointments: [attendedOn("2026-10-31")],
+    });
+    const atLaunch = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        enabledMilestones: ["appointment_followup"],
+        leads: [lead],
+      }),
+    ).tasks;
+    expect(atLaunch).toHaveLength(1);
+    expect(atLaunch[0].anchorDate).toBe("2026-10-31");
+    expect(atLaunch[0].elapsedDays).toBe(30);
+    expect(atLaunch[0].dueOn).toBe("2026-11-01");
+    expect(atLaunch[0].completion.status).toBe("open");
+
+    const later = generateReminderWork(
+      input({
+        today: "2026-12-20",
+        launch: LAUNCH,
+        enabledMilestones: ["appointment_followup"],
+        leads: [lead],
+      }),
+    ).tasks;
+    expect(later).toHaveLength(1);
+    expect(later[0].elapsedDays).toBe(50);
+    expect(later[0].completion.status).toBe("open");
+  });
+
+  it("excludes day 31 without resurrecting a stale checkpoint as lead work", () => {
+    const staleLead = leadFixture({
+      funnelStage: "Send Quotation",
+      lastOutcome: "Awaiting Customer",
+      nextActionDate: "2026-10-31",
+      appointments: [attendedOn("2026-10-30")],
+    });
+    const stale = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        enabledMilestones: ["lead_scheduled_action", "appointment_followup"],
+        leads: [staleLead],
+      }),
+    ).tasks;
+    expect(stale).toEqual([]);
+
+    const independent = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        enabledMilestones: ["lead_scheduled_action", "appointment_followup"],
+        leads: [{ ...staleLead, nextActionDate: "2026-11-02" }],
+      }),
+    ).tasks;
+    expect(independent).toHaveLength(1);
+    expect(independent[0].milestone).toBe("lead_scheduled_action");
+    expect(independent[0].dueOn).toBe("2026-11-02");
+  });
+
+  it("keeps booking intake until an actual booking and classifies post-visit sales work", () => {
+    const unbooked = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        enabledMilestones: ["lead_scheduled_action"],
+        leads: [
+          leadFixture({
+            funnelStage: "Book Appointment",
+            lastOutcome: "No Response",
+          }),
+        ],
+      }),
+    ).tasks[0];
+    expect(unbooked.responsibility).toBe("lead_intake");
+    expect(unbooked.stage).toBe("pre_appointment");
+
+    const scheduled = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        enabledMilestones: ["lead_scheduled_action"],
+        leads: [
+          leadFixture({
+            funnelStage: "Book Appointment",
+            lastOutcome: "No Response",
+            appointments: [
+              {
+                id: "actual-booking",
+                cycle: 1,
+                status: "scheduled",
+                scheduledAt: "2026-12-01T02:00:00Z",
+              },
+            ],
+          }),
+        ],
+      }),
+    ).tasks[0];
+    expect(scheduled.responsibility).toBe("consultation_sales");
+    expect(scheduled.stage).toBe("pre_appointment");
+
+    const sales = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        enabledMilestones: ["lead_scheduled_action"],
+        leads: [
+          leadFixture({
+            funnelStage: "Send Quotation",
+            lastOutcome: "Awaiting Customer",
+            appointments: [attendedOn("2026-11-20", "visit-done")],
+          }),
+        ],
+      }),
+    ).tasks.find((task) => task.milestone === "lead_scheduled_action")!;
+    expect(sales.responsibility).toBe("consultation_sales");
+    expect(sales.stage).toBe("post_appointment");
+  });
+});
+
 describe("deposit-anchored post-sales milestones", () => {
   const chainMilestones: readonly ReminderWorkMilestone[] = [
     "deposit_po_handover",
@@ -770,6 +922,573 @@ describe("deposit-anchored post-sales milestones", () => {
   });
 });
 
+describe("launch-inherited historical order work", () => {
+  it("starts a pre-launch deposit episode at PO handover on the fixed launch day", () => {
+    const order = historicalOrderFixture({
+      deposit: {
+        episodeKey: "deposit-episode-1",
+        actualReceivedOn: null,
+        episodeStartedAt: "2026-11-01T02:00:00.000Z",
+      },
+    });
+    const result = generateReminderWork(
+      input({ launch: LAUNCH, orders: [order] }),
+    );
+    expect(result.tasks.map((task) => task.milestone)).toEqual([
+      "deposit_po_handover",
+    ]);
+    const task = result.tasks[0];
+    expect(task.dueOn).toBe("2026-11-30");
+    expect(task.initialDueOn).toBe("2026-11-30");
+    expect(task.anchorDate).toBe("2026-11-30");
+    expect(task.elapsedDays).toBe(0);
+    expect(task.blockedBy).toEqual([]);
+    expect(task.currentStageTiming).toMatchObject({
+      operationalStatus: "deposit_received",
+      inheritedAtLaunch: true,
+      basis: "first_activation",
+      basisOn: "2026-11-30",
+    });
+    expect(result.dataQuality).toEqual([]);
+
+    const older = generateReminderWork(
+      input({ today: "2026-12-10", launch: LAUNCH, orders: [order] }),
+    ).tasks[0];
+    expect(older.dueOn).toBe("2026-11-30");
+    expect(older.elapsedDays).toBe(10);
+  });
+
+  it("does not reopen deposit-offset history when a historical receipt date is present or corrected", () => {
+    for (const actualReceivedOn of ["2026-10-15", "2026-12-20"] as const) {
+      const result = generateReminderWork(
+        input({
+          launch: LAUNCH,
+          orders: [
+            historicalOrderFixture({
+              deposit: {
+                episodeKey: "deposit-episode-1",
+                actualReceivedOn,
+                episodeStartedAt: "2026-11-01T02:00:00.000Z",
+              },
+            }),
+          ],
+        }),
+      );
+      expect(result.tasks.map((task) => task.milestone)).toEqual([
+        "deposit_po_handover",
+      ]);
+      expect(result.tasks[0].dueOn).toBe("2026-11-30");
+    }
+  });
+
+  it("uses the genuine post-launch stage entry when a historical order has advanced", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            currentStatus: "sent_to_vendor",
+            currentStatusEnteredAt: "2026-12-05T02:00:00.000Z",
+          }),
+        ],
+      }),
+    );
+    expect(result.tasks.map((task) => task.milestone)).toEqual(["vendor_check"]);
+    expect(result.tasks[0].dueOn).toBe("2026-12-05");
+    expect(result.tasks[0].blockedBy).toEqual([]);
+    expect(result.tasks[0].currentStageTiming).toMatchObject({
+      inheritedAtLaunch: false,
+      basis: "genuine_status_entry",
+      basisOn: "2026-12-05",
+    });
+  });
+
+  it("grandfathers only a pre-launch PO Ready with a complete pre-launch PO pack", () => {
+    const base = {
+      currentStatus: "po_ready",
+      currentStatusEnteredAt: "2026-11-20T02:00:00.000Z",
+    } as const;
+    const grandfathered = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            ...base,
+            prelaunchPoFilesComplete: true,
+          }),
+        ],
+      }),
+    ).tasks;
+    expect(grandfathered.map((task) => task.milestone)).toEqual(["vendor_send"]);
+    expect(grandfathered[0].dueOn).toBe("2026-11-30");
+
+    for (const overrides of [
+      { ...base, prelaunchPoFilesComplete: false },
+      {
+        ...base,
+        currentStatusEnteredAt: "2026-12-01T02:00:00.000Z",
+        prelaunchPoFilesComplete: true,
+      },
+    ] as const) {
+      const tasks = generateReminderWork(
+        input({ launch: LAUNCH, orders: [historicalOrderFixture(overrides)] }),
+      ).tasks;
+      expect(tasks.map((task) => task.milestone)).toEqual(["deposit_po_handover"]);
+    }
+  });
+
+  it("advances from PO handover to vendor send only after genuine post-launch evidence", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            currentStatus: "po_ready",
+            prelaunchPoFilesComplete: false,
+            evidence: { poHandoverAt: "2026-12-02T03:00:00Z" },
+          }),
+        ],
+      }),
+    );
+    const tasks = byMilestone(result.tasks);
+    expect(tasks.get("deposit_po_handover")!.completion.status).toBe("completed");
+    expect(tasks.get("vendor_send")!.completion.status).toBe("open");
+    expect(tasks.get("vendor_send")!.dueOn).toBe("2026-12-02");
+    expect(tasks.get("vendor_send")!.currentStageTiming).toMatchObject({
+      basis: "evidence_progression",
+      basisOn: "2026-12-02",
+    });
+    expect(result.tasks.every((task) => task.blockedBy.length === 0)).toBe(true);
+  });
+
+  it("starts sent-logistic work at shipping arrangement before handover", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            currentStatus: "sent_logistic",
+            currentStatusEnteredAt: "2026-11-24T02:00:00.000Z",
+          }),
+        ],
+      }),
+    );
+    expect(result.tasks.map((task) => task.milestone)).toEqual([
+      "shipping_arrangement",
+    ]);
+    expect(result.tasks[0].dueOn).toBe("2026-11-30");
+  });
+
+  it("advances sent-logistic work from arrangement to shipping handover", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            currentStatus: "sent_logistic",
+            currentStatusEnteredAt: "2026-11-24T02:00:00.000Z",
+            evidence: { shippingArrangementAt: "2026-12-03T03:00:00Z" },
+            shipments: [shipmentFixture()],
+          }),
+        ],
+      }),
+    );
+    const tasks = byMilestone(result.tasks);
+    expect(tasks.get("shipping_arrangement")!.completion.status).toBe("completed");
+    expect(tasks.get("shipping_handover")!.completion.status).toBe("open");
+    expect(tasks.get("shipping_handover")!.dueOn).toBe("2026-12-03");
+    expect(tasks.get("shipping_arrangement")).toBeDefined();
+  });
+
+  it("carries shipping handover through auto shipping without blocking arrival or installation", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            currentStatus: "shipping_sg",
+            currentStatusEnteredAt: "2026-12-06T02:00:00.000Z",
+            shippingSgEnteredAt: "2026-12-06T02:00:00.000Z",
+            evidence: { shippingArrangementAt: "2026-12-03T03:00:00Z" },
+            shipments: [shipmentFixture({ actualDepartedOn: "2026-12-04" })],
+          }),
+        ],
+      }),
+    );
+    const tasks = byMilestone(result.tasks);
+    const handover = tasks.get("shipping_handover")!;
+    expect(handover.completion.status).toBe("open");
+    expect(handover.dueOn).toBe("2026-12-03");
+    expect(handover.currentStageTiming).toMatchObject({
+      basis: "evidence_progression",
+      basisOn: "2026-12-03",
+    });
+    expect(handover.completionReadiness).toMatchObject({
+      action: "record_shipping_handover",
+      ready: true,
+    });
+    expect(handover.blockedBy).toEqual([]);
+    expect(tasks.get("arrival_inspection")!.dueOn).toBe("2026-12-06");
+    expect(tasks.get("installation_booking")!.dueOn).toBe("2026-12-08");
+    expect(tasks.get("installation_booking")!.blockedBy).toEqual([]);
+  });
+
+  it("uses the exact genuine shipping entry when arrangement evidence is not post-launch", () => {
+    const orderAtActivation = historicalOrderFixture({
+      currentStatus: "shipping_sg",
+      currentStatusEnteredAt: "2026-11-30T02:00:00.000Z",
+      shippingSgEnteredAt: "2026-11-30T02:00:00.000Z",
+      evidence: { shippingArrangementAt: "2026-11-30T01:59:59.999Z" },
+      shipments: [shipmentFixture({ actualDepartedOn: null })],
+    });
+    const result = generateReminderWork(
+      input({ launch: LAUNCH, orders: [orderAtActivation] }),
+    );
+    const handover = byMilestone(result.tasks).get("shipping_handover")!;
+    expect(handover.completion.status).toBe("open");
+    expect(handover.dueOn).toBe("2026-11-30");
+    expect(handover.currentStageTiming).toMatchObject({
+      basis: "genuine_status_entry",
+      basisOn: "2026-11-30",
+    });
+
+    const laterShipping = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          {
+            ...orderAtActivation,
+            currentStatusEnteredAt: "2026-12-02T02:00:00.000Z",
+            shippingSgEnteredAt: "2026-12-02T02:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    expect(
+      byMilestone(laterShipping.tasks).get("shipping_handover")!.dueOn,
+    ).toBe("2026-12-02");
+
+    const prelaunchShipping = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          {
+            ...orderAtActivation,
+            currentStatusEnteredAt: "2026-11-30T01:59:59.999Z",
+            shippingSgEnteredAt: "2026-11-30T01:59:59.999Z",
+          },
+        ],
+      }),
+    );
+    expect(
+      byMilestone(prelaunchShipping.tasks).get("shipping_handover"),
+    ).toBeUndefined();
+  });
+
+  it("clears the carried shipping handover only through explicit completion", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            currentStatus: "shipping_sg",
+            currentStatusEnteredAt: "2026-12-06T02:00:00.000Z",
+            shippingSgEnteredAt: "2026-12-06T02:00:00.000Z",
+            evidence: {
+              shippingArrangementAt: "2026-12-03T03:00:00Z",
+              shippingHandoverAt: "2026-12-06T03:00:00Z",
+            },
+            shipments: [shipmentFixture({ actualDepartedOn: "2026-12-04" })],
+          }),
+        ],
+      }),
+    );
+    const handover = byMilestone(result.tasks).get("shipping_handover")!;
+    expect(handover.completion).toMatchObject({
+      status: "completed",
+      source: "source_evidence",
+      at: "2026-12-06T03:00:00Z",
+    });
+  });
+
+  it("carries an uncompleted handover through delivered and fulfilment without blocking T+4", () => {
+    for (const currentStatus of ["delivered_checked", "fulfilment"] as const) {
+      const result = generateReminderWork(
+        input({
+          launch: LAUNCH,
+          orders: [
+            historicalOrderFixture({
+              currentStatus,
+              currentStatusEnteredAt: "2026-12-07T02:00:00.000Z",
+              shippingSgEnteredAt: "2026-12-06T02:00:00.000Z",
+              evidence: { shippingArrangementAt: "2026-12-03T03:00:00Z" },
+              shipments: [shipmentFixture({ actualDepartedOn: "2026-12-04" })],
+            }),
+          ],
+        }),
+      );
+      const tasks = byMilestone(result.tasks);
+      expect(result.tasks.map((task) => task.milestone)).toEqual([
+        "shipping_handover",
+        "installation_booking",
+      ]);
+      expect(tasks.get("shipping_handover")!.completion.status).toBe("open");
+      expect(tasks.get("shipping_handover")!.dueOn).toBe("2026-12-03");
+      expect(tasks.get("installation_booking")!.completion.status).toBe("open");
+      expect(tasks.get("installation_booking")!.dueOn).toBe("2026-12-08");
+      expect(tasks.get("installation_booking")!.blockedBy).toEqual([]);
+    }
+  });
+
+  it("drops the carried handover once installation is completed", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            currentStatus: "installation_completed",
+            currentStatusEnteredAt: "2026-12-10T02:00:00.000Z",
+            shippingSgEnteredAt: "2026-12-06T02:00:00.000Z",
+            installationCompletedAt: "2026-12-10T04:00:00Z",
+            outstandingCents: 0,
+            evidence: { shippingArrangementAt: "2026-12-03T03:00:00Z" },
+            shipments: [shipmentFixture({ actualDepartedOn: "2026-12-04" })],
+          }),
+        ],
+      }),
+    );
+    expect(
+      result.tasks.some((task) => task.milestone === "shipping_handover"),
+    ).toBe(false);
+    expect(
+      result.tasks.some((task) => task.milestone === "installation_booking"),
+    ).toBe(false);
+  });
+
+  it("keeps shipping-to-Singapore arrival open and flags a missing departure date", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            currentStatus: "shipping_sg",
+            currentStatusEnteredAt: "2026-11-24T02:00:00.000Z",
+            shippingSgEnteredAt: "2026-11-24T02:00:00.000Z",
+            shipments: [shipmentFixture({ actualDepartedOn: null })],
+          }),
+        ],
+      }),
+    );
+    expect(result.tasks.map((task) => task.milestone)).toEqual(["arrival_inspection"]);
+    expect(result.tasks[0].dueOn).toBe("2026-11-30");
+    expect(result.tasks[0].completion.status).toBe("open");
+    expect(result.dataQuality).toEqual([
+      expect.objectContaining({
+        kind: "missing_actual_departure_date",
+        shipmentCategory: "curtains",
+      }),
+    ]);
+  });
+
+  it("schedules historical installation T+4 and keeps only post-launch booking history", () => {
+    const unbookedOrder = historicalOrderFixture({
+      currentStatus: "delivered_checked",
+      currentStatusEnteredAt: "2026-11-24T02:00:00.000Z",
+      shipments: [
+        shipmentFixture({ category: "curtains", actualDepartedOn: "2026-11-01" }),
+        shipmentFixture({ category: "blinds", actualDepartedOn: "2026-11-03" }),
+      ],
+    });
+    const unbooked = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [unbookedOrder],
+      }),
+    );
+    expect(unbooked.tasks.map((task) => task.milestone)).toEqual(["installation_booking"]);
+    expect(unbooked.tasks[0].dueOn).toBe("2026-11-07");
+    expect(unbooked.tasks[0].completion.status).toBe("open");
+    expect(unbooked.tasks[0].currentStageTiming).toMatchObject({
+      basis: "actual_event",
+      basisOn: "2026-11-03",
+    });
+
+    const booked = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          {
+            ...unbookedOrder,
+            activeInstallationBookingAt: "2026-12-01T02:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    expect(booked.tasks.map((task) => task.milestone)).toEqual(["installation_booking"]);
+    expect(booked.tasks[0].completion).toMatchObject({
+      status: "completed",
+      source: "source_evidence",
+      at: "2026-12-01T02:00:00.000Z",
+    });
+    expect(booked.tasks[0].completion.status).not.toBe("open");
+
+    const prelaunchBooked = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          {
+            ...unbookedOrder,
+            activeInstallationBookingAt: "2026-11-29T02:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    expect(prelaunchBooked.tasks).toEqual([]);
+  });
+
+  it("suppresses earlier alerts in delivered and fulfilment statuses", () => {
+    for (const currentStatus of ["delivered_checked", "fulfilment"] as const) {
+      const result = generateReminderWork(
+        input({
+          launch: LAUNCH,
+          orders: [
+            historicalOrderFixture({
+              currentStatus,
+              currentStatusEnteredAt: "2026-11-24T02:00:00.000Z",
+            }),
+          ],
+        }),
+      );
+      expect(result.tasks).toEqual([]);
+    }
+  });
+
+  it("keeps only outstanding balance collection after historical installation completion", () => {
+    const installedOrder = (outstandingCents: number | null) =>
+      historicalOrderFixture({
+        currentStatus: "installation_completed",
+        currentStatusEnteredAt: "2026-11-20T02:00:00.000Z",
+        installationCompletedAt: "2026-11-20T04:00:00Z",
+        outstandingCents,
+        shipments: [shipmentFixture({ actualDepartedOn: "2026-11-01" })],
+      });
+
+    const outstanding = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [installedOrder(5000)],
+      }),
+    );
+    expect(outstanding.tasks.map((task) => task.milestone)).toEqual(["final_collection"]);
+    expect(outstanding.tasks[0].dueOn).toBe("2026-11-20");
+    expect(outstanding.tasks[0].completion.status).toBe("open");
+
+    const unknown = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [installedOrder(null)],
+      }),
+    );
+    expect(unknown.tasks.map((task) => task.milestone)).toEqual(["final_collection"]);
+
+    const settled = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [installedOrder(0)],
+      }),
+    );
+    expect(settled.tasks).toEqual([]);
+  });
+
+  it("uses the exact activation instant rather than the Singapore activation date", () => {
+    const before = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            deposit: {
+              episodeKey: "deposit-episode-before",
+              actualReceivedOn: "2026-11-30",
+              episodeStartedAt: "2026-11-30T01:59:59.999Z",
+            },
+          }),
+        ],
+      }),
+    ).tasks;
+    expect(before.map((task) => task.milestone)).toEqual(["deposit_po_handover"]);
+
+    const atActivation = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            deposit: {
+              episodeKey: "deposit-episode-at",
+              actualReceivedOn: "2026-11-30",
+              episodeStartedAt: "2026-11-30T02:00:00.000Z",
+            },
+          }),
+        ],
+      }),
+    ).tasks;
+    expect(atActivation.map((task) => task.milestone)).toEqual([
+      "deposit_po_handover",
+      "vendor_send",
+      "vendor_check",
+      "shipping_arrangement",
+      "shipping_handover",
+    ]);
+  });
+
+  it("retains full deposit deadlines for a post-launch or re-deposited episode", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            deposit: {
+              episodeKey: "deposit-episode-2",
+              actualReceivedOn: "2026-12-01",
+              episodeStartedAt: "2026-12-01T02:00:00.000Z",
+            },
+          }),
+        ],
+      }),
+    );
+    expect(result.tasks.map((task) => task.milestone)).toEqual([
+      "deposit_po_handover",
+      "vendor_send",
+      "vendor_check",
+      "shipping_arrangement",
+      "shipping_handover",
+    ]);
+    expect(byMilestone(result.tasks).get("vendor_send")!.dueOn).toBe("2026-12-02");
+    expect(byMilestone(result.tasks).get("shipping_handover")!.dueOn).toBe("2026-12-11");
+  });
+
+  it("excludes completed orders entirely, including their date-quality gaps", () => {
+    const result = generateReminderWork(
+      input({
+        launch: LAUNCH,
+        orders: [
+          historicalOrderFixture({
+            currentStatus: "completed",
+            installationCompletedAt: "2026-11-20T04:00:00Z",
+            deposit: {
+              episodeKey: "deposit-episode-1",
+              actualReceivedOn: null,
+              episodeStartedAt: "2026-11-01T02:00:00.000Z",
+            },
+            shipments: [shipmentFixture({ actualDepartedOn: null })],
+          }),
+        ],
+      }),
+    );
+    expect(result.tasks).toEqual([]);
+    expect(result.dataQuality).toEqual([]);
+  });
+});
+
 describe("shipment, installation and balance milestones", () => {
   it("starts arrival at the first actual departure and installation four days after the last", () => {
     const result = generateReminderWork(
@@ -777,6 +1496,7 @@ describe("shipment, installation and balance milestones", () => {
         enabledMilestones: ["arrival_inspection", "installation_booking"],
         orders: [
           orderFixture({
+            currentStatus: "fulfilment",
             shipments: [
               shipmentFixture({ category: "curtains", actualDepartedOn: "2026-11-01" }),
               shipmentFixture({ category: "blinds", actualDepartedOn: "2026-11-03" }),
@@ -799,6 +1519,7 @@ describe("shipment, installation and balance milestones", () => {
         enabledMilestones: ["arrival_inspection", "installation_booking"],
         orders: [
           orderFixture({
+            currentStatus: "fulfilment",
             activeInstallationBookingAt: "2026-11-06T02:00:00Z",
             shipments: [
               shipmentFixture({
@@ -822,10 +1543,15 @@ describe("shipment, installation and balance milestones", () => {
       source: "source_evidence",
       at: "2026-11-10T02:00:00Z",
     });
-    expect(tasks.get("installation_booking")!.completion.status).toBe("completed");
+    expect(tasks.get("installation_booking")!.completion).toMatchObject({
+      status: "completed",
+      source: "source_evidence",
+      at: "2026-11-06T02:00:00Z",
+    });
+    expect(tasks.get("installation_booking")!.completion.status).not.toBe("open");
   });
 
-  it("keeps installation planning and final balance independent of earlier logistics blockers", () => {
+  it("keeps final balance independent of earlier logistics blockers without reopening installation", () => {
     const result = generateReminderWork(
       input({
         enabledMilestones: [
@@ -854,14 +1580,45 @@ describe("shipment, installation and balance milestones", () => {
     expect(tasks.get("shipping_handover")!.completion.status).toBe("open");
     expect(tasks.get("arrival_inspection")!.completion.status).toBe("open");
 
-    const installation = tasks.get("installation_booking")!;
-    expect(installation.dueOn).toBe("2026-11-07");
-    expect(installation.completion.status).toBe("open");
-    expect(installation.blockedBy).toEqual([]);
+    expect(tasks.get("installation_booking")).toBeUndefined();
 
     const finalCollection = tasks.get("final_collection")!;
     expect(finalCollection.completion.status).toBe("open");
     expect(finalCollection.blockedBy).toEqual([]);
+  });
+
+  it("does not reopen installation after genuine fresh completion and keeps every deposit deadline", () => {
+    const result = generateReminderWork(
+      input({
+        orders: [
+          orderFixture({
+            currentStatus: "installation_completed",
+            installationCompletedAt: "2026-11-20T02:00:00Z",
+            outstandingCents: 5000,
+            shipments: [
+              shipmentFixture({ category: "curtains", actualDepartedOn: "2026-11-03" }),
+            ],
+          }),
+        ],
+      }),
+    );
+    const tasks = byMilestone(result.tasks);
+
+    expect([
+      tasks.get("deposit_po_handover")?.dueOn,
+      tasks.get("vendor_send")?.dueOn,
+      tasks.get("vendor_check")?.dueOn,
+      tasks.get("shipping_arrangement")?.dueOn,
+      tasks.get("shipping_handover")?.dueOn,
+    ]).toEqual([
+      "2026-11-01",
+      "2026-11-02",
+      "2026-11-08",
+      "2026-11-09",
+      "2026-11-11",
+    ]);
+    expect(tasks.get("installation_booking")).toBeUndefined();
+    expect(tasks.get("final_collection")?.dueOn).toBe("2026-11-20");
   });
 
   it("waits for every required actual departure and flags the missing statutory date", () => {
@@ -915,6 +1672,7 @@ describe("shipment, installation and balance milestones", () => {
         enabledMilestones: ["shipping_handover", "installation_booking"],
         orders: [
           orderFixture({
+            currentStatus: "fulfilment",
             evidence: { shippingHandoverAt: "2026-11-11T03:00:00Z" },
             shipments: [
               shipmentFixture({ category: "curtains", actualDepartedOn: "2026-11-01" }),

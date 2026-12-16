@@ -5,11 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, SlidersHorizontal } from "lucide-react";
 
-import { ReminderReadToggle } from "@/components/reminders/read-toggle";
-import type {
-  LoadedReminder,
-  RemindersPayload,
-} from "@/lib/reminders/engine";
+import type { RemindersPayload } from "@/lib/reminders/engine";
 import type { UserRole } from "@/lib/db/schema";
 import type {
   ReminderWorkLoadedTask,
@@ -156,77 +152,6 @@ function DesktopTaskRow({
         </span>
       </span>
     </button>
-  );
-}
-
-function LegacyRows({
-  rows,
-  canSeePreSales,
-}: {
-  rows: LoadedReminder[];
-  canSeePreSales: boolean;
-}) {
-  if (rows.length === 0) return null;
-
-  return (
-    <details className="group mt-6 rounded-lg border border-slate-200 bg-white">
-      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between px-4 text-sm font-semibold text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal-500 [&::-webkit-details-marker]:hidden">
-        Other reminders ({rows.length})
-        <ChevronRight className="h-4 w-4 text-slate-400 transition group-open:rotate-90" aria-hidden />
-      </summary>
-      <div className="border-t border-slate-100">
-        <div className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-          <p className="text-xs text-slate-500">
-            Older reminders that are not part of the main queue.
-          </p>
-          <nav aria-label="Previous reminder lists" className="flex flex-wrap gap-3 text-sm">
-            {canSeePreSales && (
-              <Link
-                href="/reminders?legacy=1&fn=presales"
-                className="inline-flex min-h-11 items-center font-medium text-teal-700 underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:min-h-0"
-              >
-                Pre-sales list
-              </Link>
-            )}
-            <Link
-              href="/reminders?legacy=1&fn=postsales"
-              className="inline-flex min-h-11 items-center font-medium text-teal-700 underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:min-h-0"
-            >
-              Post-sales list
-            </Link>
-          </nav>
-        </div>
-        <ul className="divide-y divide-slate-100 border-t border-slate-100">
-          {rows.map((row) => (
-            <li key={row.key} className="px-4 py-3">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium text-slate-900">
-                    {row.action}
-                  </p>
-                  <p className="mt-0.5 truncate text-xs text-slate-500">
-                    {row.customerName} · {row.reference} · {row.ruleLabel} · due {row.initialDue}
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  {row.isDue ? (
-                    <ReminderReadToggle compact reminderKey={row.key} read={row.read} />
-                  ) : (
-                    <span className="text-xs text-slate-400">Not due yet</span>
-                  )}
-                  <Link
-                    href={row.href}
-                    className="inline-flex min-h-11 items-center text-sm font-medium text-teal-700 underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
-                  >
-                    Open
-                  </Link>
-                </div>
-              </div>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </details>
   );
 }
 
@@ -794,8 +719,6 @@ export function ReminderWorkQueue({
           )}
         </div>
       )}
-
-      <LegacyRows rows={payload.occurrences} canSeePreSales={payload.canSeePreSales} />
     </>
   );
 }

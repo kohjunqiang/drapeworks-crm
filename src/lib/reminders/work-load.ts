@@ -36,6 +36,7 @@ export async function loadReminderWorkReadModel(
   args: {
     session: ReminderWorkSession;
     today?: SgDate;
+    now?: Date;
     /** Honoured for admins only; generates proposed enabled milestones while off. */
     preview?: boolean;
     /** Default false: completed history stays derivable internally but out of the queue. */
@@ -46,6 +47,8 @@ export async function loadReminderWorkReadModel(
   const source = await loadReminderWorkSource(executor, {
     session: args.session,
     preview: args.preview,
+    today,
+    now: args.now,
   });
   if (!source?.active) return null;
 
@@ -56,6 +59,7 @@ export async function loadReminderWorkReadModel(
     today,
     // `source.active` already accounts for the real pilot flag or admin preview.
     pilotEnabled: true,
+    launch: source.launch,
     enabledMilestones,
     coverage: source.coverage,
     streamStates: source.streamStates,
@@ -90,6 +94,7 @@ export async function loadReminderWorkReadModel(
       generatedAt,
       pilotEnabled: source.settings.pilotEnabled,
       previewing: source.previewing,
+      launch: source.launch,
       settings: source.settings,
       milestones: source.milestones,
       directory: source.directory,

@@ -20,6 +20,7 @@ vi.mock("@/lib/auth/require-role", () => ({
 
 import { db } from "@/lib/db/kysely";
 import { addDays, todayInSingapore } from "@/lib/leads/sg-date";
+import { loadReminderWorkReadModel } from "@/lib/reminders/work-load";
 
 import { claimReminderWorkTask } from "./reminder-work";
 
@@ -35,6 +36,7 @@ const customerId = id(20);
 const orderId = id(30);
 const depositEventId = id(41);
 const paymentId = id(51);
+const activationAuditIds = [id(60), id(61), id(62)];
 const profileIds = [jayId, jasonId];
 
 function assertGuardedLocalDatabase(raw: string): void {
@@ -82,6 +84,7 @@ async function cleanupFixture(): Promise<void> {
     await sql`delete from public.reminder_work_streams where entity_id = ${orderId}::uuid`.execute(trx);
     await sql`delete from public.reminder_work_evidence where entity_id = ${orderId}::uuid`.execute(trx);
     await sql`delete from public.reminder_work_audit_events where entity_id = ${orderId}::uuid`.execute(trx);
+    await sql`delete from public.reminder_work_audit_events where id = any(${activationAuditIds}::uuid[])`.execute(trx);
     await sql`delete from public.reminder_work_order_deposit_dates where order_id = ${orderId}::uuid`.execute(trx);
     await sql`delete from public.reminder_work_shipment_departures where order_id = ${orderId}::uuid`.execute(trx);
     await sql`delete from public.reminder_work_profile_responsibilities where profile_id = any(${profileIds}::uuid[])`.execute(trx);
@@ -213,6 +216,24 @@ async function seedFixture(): Promise<void> {
   `.execute(db);
 
   await sql`
+    insert into public.reminder_work_audit_events (
+      id, event_kind, subject_key, actor_id, occurred_at, "after", dedupe_key
+    ) values
+      (
+        ${activationAuditIds[0]}::uuid, 'settings_changed', 'reminder_work_settings', ${jayId}::uuid,
+        now() - interval '300 hours', jsonb_build_object('pilotEnabled', true), 'rw-claim-first-activation'
+      ),
+      (
+        ${activationAuditIds[1]}::uuid, 'settings_changed', 'reminder_work_settings', ${jayId}::uuid,
+        now() - interval '100 hours', jsonb_build_object('pilotEnabled', false), 'rw-claim-pause'
+      ),
+      (
+        ${activationAuditIds[2]}::uuid, 'settings_changed', 'reminder_work_settings', ${jayId}::uuid,
+        now() - interval '90 hours', jsonb_build_object('pilotEnabled', true), 'rw-claim-resume'
+      )
+  `.execute(db);
+
+  await sql`
     update public.reminder_work_milestone_defs
        set replacement_enabled = (milestone in ('shipping_arrangement', 'shipping_handover')),
            updated_by = ${jayId}::uuid
@@ -281,6 +302,23 @@ describe.skipIf(!url)("reminder-work competing claims against real Postgres", ()
       }
     }
   }, 60_000);
+
+  it("persists the first activation anchor through a pause and reactivation", async () => {
+    const [loaded, audit] = await Promise.all([
+      loadReminderWorkReadModel(db, {
+        session: sessionFor(jayId, "Jay"),
+      }),
+      sql<{ occurred_at: Date }>`
+        select occurred_at
+          from public.reminder_work_audit_events
+         where id = ${activationAuditIds[0]}::uuid
+      `.execute(db),
+    ]);
+    expect(loaded?.work.launch).toMatchObject({
+      firstActivationAt: new Date(audit.rows[0].occurred_at).toISOString(),
+      basis: "recorded_activation",
+    });
+  });
 
   it("commits exactly one of two concurrent claims for sibling shared stream tasks", async () => {
     await db

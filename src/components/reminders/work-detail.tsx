@@ -18,6 +18,7 @@ import {
 } from "@/lib/actions/reminder-work";
 import type { UserRole } from "@/lib/db/schema";
 import { REMINDERS_CHANGED_EVENT } from "@/lib/reminders/rules";
+import { STATUS_LABELS } from "@/lib/status-flow";
 import type {
   ReminderWorkLoadedTask,
   ReminderWorkMilestone,
@@ -86,10 +87,42 @@ function sourceInstruction(milestone: ReminderWorkMilestone): string {
   }
 }
 
+function operationalStatusLabel(status: string): string {
+  return (
+    STATUS_LABELS[status as keyof typeof STATUS_LABELS] ??
+    status.replaceAll("_", " ")
+  );
+}
+
+function currentStageScheduleBasis(task: ReminderWorkLoadedTask): string | null {
+  const timing = task.currentStageTiming;
+  if (!timing) return null;
+  const status = operationalStatusLabel(timing.operationalStatus);
+
+  if (timing.basis === "first_activation") {
+    return `This order was already at “${status}” when reminder work activated. The ${timing.basisOn} deadline is based on the first activation date, not on an actual deposit receipt or shipment departure.`;
+  }
+  if (timing.basis === "genuine_status_entry") {
+    return `This order entered “${status}” after activation. The deadline is based on that recorded status entry on ${timing.basisOn}, not on an actual deposit receipt or shipment departure.`;
+  }
+  if (timing.basis === "evidence_progression") {
+    return `The previous required step was recorded after activation. This current-stage deadline uses that recorded progress on ${timing.basisOn}, not an actual deposit receipt or shipment departure.`;
+  }
+  if (task.milestone === "installation_booking") {
+    return `Installation booking is due four calendar days after the last actual required shipment departure (${task.anchorDate}).`;
+  }
+  if (task.milestone === "final_collection") {
+    return `Outstanding balance review starts on the actual installation completion date (${task.anchorDate}).`;
+  }
+  return `Deadline based on the actual event date ${timing.basisOn}.`;
+}
+
 function scheduleBasis(
   task: ReminderWorkLoadedTask,
   offsetDays: number | null,
 ): string {
+  const currentStageBasis = currentStageScheduleBasis(task);
+  if (currentStageBasis) return currentStageBasis;
   if (
     task.milestone === "deposit_po_handover" ||
     task.milestone === "vendor_send" ||
@@ -98,10 +131,10 @@ function scheduleBasis(
     task.milestone === "shipping_handover"
   ) {
     const days = offsetDays ?? 0;
-    return `Deposit timing: due ${days} ${days === 1 ? "day" : "days"} after the deposit receipt date (${task.anchorDate}).`;
+    return `Deposit timing: due ${days} ${days === 1 ? "day" : "days"} after the actual deposit receipt date (${task.anchorDate}).`;
   }
   if (task.milestone === "installation_booking") {
-    return `Installation booking is due four calendar days after the last required shipment departure (${task.anchorDate}).`;
+    return `Installation booking is due four calendar days after the last actual required shipment departure (${task.anchorDate}).`;
   }
   if (task.milestone === "arrival_inspection") {
     return `This check starts on the first actual shipment departure date (${task.anchorDate}).`;
@@ -111,6 +144,9 @@ function scheduleBasis(
   }
   if (task.milestone === "appointment_prepare") {
     return `Based on the consultation date ${task.anchorDate}.`;
+  }
+  if (task.milestone === "final_collection") {
+    return `Outstanding balance review starts on the actual installation completion date (${task.anchorDate}).`;
   }
   return `Deadline based on ${task.anchorDate}.`;
 }

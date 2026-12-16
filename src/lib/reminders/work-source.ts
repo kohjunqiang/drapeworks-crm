@@ -12,7 +12,7 @@ import type {
 } from "@/lib/db/schema";
 import { deriveActionRequired } from "@/lib/leads/funnel-engine";
 import { liveLeadSql } from "@/lib/leads/live-lead";
-import { addDays, toSgDate } from "@/lib/leads/sg-date";
+import { addDays, toSgDate, todayInSingapore, type SgDate } from "@/lib/leads/sg-date";
 import { usableFreightNumber } from "@/lib/logistics/freight";
 import {
   requiresLocalDelivery,
@@ -29,7 +29,12 @@ import type { StatusEventRow } from "./engine";
 import type { ReminderRuleKey } from "./rules";
 import { reminderWorkStateKeyOf } from "./work-engine";
 import {
+  hypotheticalActivationInstant,
+  reminderWorkActivationAnchor,
+} from "./work-launch";
+import {
   REMINDER_WORK_RESPONSIBILITIES,
+  type ReminderWorkActivationAnchor,
   type ReminderWorkAppointmentInput,
   type ReminderWorkCoverageInput,
   type ReminderWorkDateTarget,
@@ -97,6 +102,7 @@ export type ReminderWorkSourceData = {
   /** False when the pilot is off and this is not an authorised admin preview. */
   active: boolean;
   previewing: boolean;
+  launch?: ReminderWorkActivationAnchor;
   settings: ReminderWorkSettingsView;
   milestones: ReminderWorkMilestoneDefinition[];
   directory: ReminderWorkDirectoryEntry[];
@@ -227,6 +233,27 @@ export function activeDepositEpisodeAnchor(
     }
   }
   return active && !broken ? active : null;
+}
+
+export function latestGenuineStatusEntryAt(
+  events: readonly StatusEventRow[],
+  currentStatus: FulfilmentStatus,
+  since?: Date | null,
+): Date | null {
+  const sinceTime = since ? timeOf(since) : null;
+  let previousStatus: StatusEventRow["status"] | null = null;
+  let latest: Date | null = null;
+  for (const event of orderedStatusEvents(events)) {
+    if (
+      event.status !== previousStatus &&
+      event.status === currentStatus &&
+      (sinceTime === null || timeOf(event.created_at) >= sinceTime)
+    ) {
+      latest = new Date(event.created_at);
+    }
+    previousStatus = event.status;
+  }
+  return latest;
 }
 
 /**
@@ -386,11 +413,13 @@ export async function loadReminderWorkSource(
   args: {
     session: ReminderWorkSession;
     preview?: boolean;
+    today?: SgDate;
+    now?: Date;
   },
 ): Promise<ReminderWorkSourceData | null> {
   if (!(await reminderWorkSchemaPresent(executor))) return null;
 
-  const [settingsRow, milestoneRows] = await Promise.all([
+  const [settingsRow, milestoneRows, firstActivationResult] = await Promise.all([
     executor
       .selectFrom("reminder_work_settings")
       .select([
@@ -415,6 +444,15 @@ export async function loadReminderWorkSource(
       ])
       .orderBy("sort_position", "asc")
       .execute(),
+    sql<{ occurred_at: Date }>`
+      select occurred_at
+        from public.reminder_work_audit_events
+       where event_kind = 'settings_changed'::public.reminder_work_audit_event_kind
+         and subject_key = 'reminder_work_settings'
+         and "after" ->> 'pilotEnabled' = 'true'
+       order by occurred_at asc, id asc
+       limit 1
+    `.execute(executor),
   ]);
 
   if (!settingsRow) return null;
@@ -456,6 +494,20 @@ export async function loadReminderWorkSource(
       dateTargets: [],
     };
   }
+
+  const firstAuditActivationAt = firstActivationResult.rows[0]?.occurred_at ?? null;
+  const logicalToday = args.today ?? todayInSingapore();
+  const launch = reminderWorkActivationAnchor({
+    firstActivationAt:
+      firstAuditActivationAt ??
+      hypotheticalActivationInstant({ today: logicalToday, now: args.now }),
+    basis: firstAuditActivationAt
+      ? "recorded_activation"
+      : previewing
+        ? "preview_hypothetical"
+        : "unaudited_enabled_fallback",
+  });
+  const firstActivationTime = timeOf(launch.firstActivationAt);
 
   const [profileRows, responsibilityRows] = await Promise.all([
     executor
@@ -554,6 +606,7 @@ export async function loadReminderWorkSource(
               select 1 from public.orders o
               where o.lead_id = leads.id
                 and o.is_draft = false
+                and (o.lead_cycle = leads.cycle or o.lead_cycle is null)
                 and o.current_status in (${sql.join(
                   HANDOVER_STATUSES.map((status) => sql`${status}`),
                 )})
@@ -579,6 +632,7 @@ export async function loadReminderWorkSource(
           .where("orders.is_draft", "=", false)
           .where("orders.stage", "=", "order")
           .where("orders.current_status", "in", POST_DEPOSIT_STATUSES)
+          .where("orders.current_status", "!=", "completed")
           .execute()
       : Promise.resolve([]),
   ]);
@@ -874,29 +928,48 @@ export async function loadReminderWorkSource(
     }));
     const anchor = activeDepositEpisodeAnchor(events);
     const episodeKey = anchor?.eventId ?? `order:${row.id}:post_sales`;
+    const historicalAtLaunch =
+      !anchor?.at || timeOf(anchor.at) < firstActivationTime;
+    const currentStatusEnteredAt = latestGenuineStatusEntryAt(
+      events,
+      row.current_status,
+      anchor?.at ?? null,
+    );
+    const shippingSgEnteredAt = latestGenuineStatusEntryAt(
+      events,
+      "shipping_sg",
+      anchor?.at ?? null,
+    );
     const depositDate = depositDateByOrderEpisode.get(`${row.id}|${episodeKey}`);
     const money = moneyByOrder.get(row.id);
     const liveDeposit = liveDepositRow(money?.payments ?? []);
     const reference = primaryOrderIdentifier(row.order_reference, row.display_id);
+    const includeDateTargets = row.current_status !== "completed";
 
-    dateTargets.push({
-      kind: "deposit",
-      targetKey: `deposit|${row.id}|${episodeKey}`,
-      orderId: row.id,
-      reference,
-      episodeKey,
-      orderPaymentId: liveDeposit?.id ?? depositDate?.order_payment_id ?? null,
-      recordId: depositDate?.id ?? null,
-      updatedAt: depositDate?.updated_at.toISOString() ?? null,
-      actualReceivedOn: depositDate?.actual_received_on ?? null,
-    });
+    if (includeDateTargets) {
+      dateTargets.push({
+        kind: "deposit",
+        targetKey: `deposit|${row.id}|${episodeKey}`,
+        orderId: row.id,
+        reference,
+        episodeKey,
+        orderPaymentId: liveDeposit?.id ?? depositDate?.order_payment_id ?? null,
+        recordId: depositDate?.id ?? null,
+        updatedAt: depositDate?.updated_at.toISOString() ?? null,
+        actualReceivedOn: depositDate?.actual_received_on ?? null,
+        historicalAtLaunch,
+      });
+    }
 
+    const activeBookings = (bookingsByOrder.get(row.id) ?? [])
+      .map((booking) => booking.created_at)
+      .sort((a, b) => timeOf(a) - timeOf(b));
     const shipments: ReminderWorkShipmentInput[] = (shipmentsByOrder.get(row.id) ?? []).map(
       (shipment) => {
         const departure = departureByOrderCategory.get(
           `${row.id}|${shipment.category}`,
         );
-        if (!shipment.not_needed) {
+        if (!shipment.not_needed && includeDateTargets) {
           dateTargets.push({
             kind: "shipment_departure",
             targetKey: `shipment_departure|${row.id}|${shipment.category}`,
@@ -906,6 +979,9 @@ export async function loadReminderWorkSource(
             recordId: departure?.id ?? null,
             updatedAt: departure?.updated_at.toISOString() ?? null,
             actualDepartedOn: departure?.actual_departed_on ?? null,
+            historicalAtLaunch,
+            orderStatus: row.current_status,
+            hasActiveInstallationBooking: activeBookings.length > 0,
           });
         }
         return {
@@ -924,18 +1000,33 @@ export async function loadReminderWorkSource(
       },
     );
 
-    const activeBookings = (bookingsByOrder.get(row.id) ?? [])
-      .map((booking) => booking.created_at)
-      .sort((a, b) => timeOf(a) - timeOf(b));
-    const installationEvents = events
-      .filter((event) => event.status === "installation_completed")
-      .map((event) => event.created_at);
     const installationCompletedAt =
       statusIndex(row.current_status) >= statusIndex("installation_completed")
-        ? latestMoment(installationEvents)
+        ? latestGenuineStatusEntryAt(
+            events,
+            "installation_completed",
+            anchor?.at ?? null,
+          )
         : null;
 
     const currentPos = posByOrder.get(row.id) ?? [];
+    const completePoFiles = currentPoFilesComplete({
+      productLine: row.product_line,
+      meshPoEnabled: row.mesh_po_enabled,
+      currentPos,
+    });
+    const poFilesProvedPrelaunch =
+      currentPos.length > 0 &&
+      currentPos.every(
+        (po) =>
+          po.generated_at !== null &&
+          po.generated_at !== undefined &&
+          timeOf(po.generated_at) < firstActivationTime,
+      );
+    const prelaunchPoFilesComplete =
+      completePoFiles &&
+      ((row.product_line === "mesh" && !row.mesh_po_enabled) ||
+        poFilesProvedPrelaunch);
     const handoverBoundary = poHandoverEvidenceBoundary({
       events,
       currentPos,
@@ -980,15 +1071,15 @@ export async function loadReminderWorkSource(
       stage: row.stage,
       isDraft: row.is_draft,
       currentStatus: row.current_status,
+      currentStatusEnteredAt,
+      shippingSgEnteredAt,
       deposit: {
         episodeKey,
         actualReceivedOn: depositDate?.actual_received_on ?? null,
+        episodeStartedAt: anchor?.at ?? null,
       },
-      currentPoFilesComplete: currentPoFilesComplete({
-        productLine: row.product_line,
-        meshPoEnabled: row.mesh_po_enabled,
-        currentPos,
-      }),
+      currentPoFilesComplete: completePoFiles,
+      prelaunchPoFilesComplete,
       evidence: {
         poHandoverAt: episodeEvidence(
           "po_handed_over",
@@ -1064,6 +1155,7 @@ export async function loadReminderWorkSource(
   return {
     active: true,
     previewing,
+    launch,
     settings,
     milestones,
     directory,

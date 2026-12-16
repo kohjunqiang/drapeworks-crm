@@ -63,6 +63,7 @@ export function WorkActualDateForm({
   const router = useRouter();
   const id = useId();
   const existingDate = targetActualDate(target);
+  const historicalAtLaunch = target.historicalAtLaunch === true;
   const relatedTargets = target.kind === "shipment_departure"
     ? dateTargets.filter(
         (row) => row.kind === "shipment_departure" && row.orderId === target.orderId,
@@ -190,8 +191,12 @@ export function WorkActualDateForm({
           <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
           <p className="mt-1 text-xs text-slate-500">
             {target.kind === "deposit"
-              ? "Deposit deadlines use Singapore calendar days after receipt: +0, +1, +7, +8 and +10."
-              : "Arrival uses the earliest departure. Installation waits for every required shipment, then uses the latest departure plus 4 Singapore calendar days."}
+              ? historicalAtLaunch
+                ? "This order was already in progress when reminders activated. Saving corrects the receipt record only; it does not recreate or move the five deposit steps."
+                : "Deposit deadlines use Singapore calendar days after receipt: +0, +1, +7, +8 and +10."
+              : historicalAtLaunch
+                ? "This order was already in progress when reminders activated. Saving a departure does not recreate completed or skipped steps. Current-stage arrival work stays unchanged; installation still uses the latest required departure plus 4 Singapore calendar days when applicable."
+                : "Arrival uses the earliest departure. Installation waits for every required shipment, then uses the latest departure plus 4 Singapore calendar days."}
           </p>
         </div>
         <p className="text-sm text-slate-600">
@@ -254,9 +259,18 @@ export function WorkActualDateForm({
               {newDeadlines > 0 ? ` · ${newDeadlines} new` : ""}
             </p>
           </div>
+          {historicalAtLaunch && (
+            <p className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
+              Existing order: completed and bypassed steps stay retired. Only current-stage work and still-applicable installation timing are shown.
+            </p>
+          )}
           {previewRows.length === 0 ? (
             <p className="mt-3 rounded-lg border border-slate-200 bg-white p-3 text-sm text-slate-700">
-              No currently enabled milestones use this date. The date itself can still be saved for future use.
+              {historicalAtLaunch
+                ? target.kind === "deposit"
+                  ? "This receipt correction is stored for the order record. It does not create or move deposit-step reminders for this existing order."
+                  : "This departure correction does not affect any currently enabled current-stage reminder."
+                : "No currently enabled milestones use this date. The date itself can still be saved for future use."}
             </p>
           ) : (
             <ul className="mt-3 space-y-2">

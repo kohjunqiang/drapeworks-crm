@@ -99,16 +99,36 @@ export function previewWorkDateCorrection({
   );
 
   if (target.kind === "deposit") {
+    if (target.historicalAtLaunch) {
+      return DEPOSIT_STEPS.filter((step) => enabled.has(step.milestone)).flatMap((step) => {
+        const task = taskFor(tasks, target.orderId, step.milestone);
+        if (!task) return [];
+        return [
+          finishRow({
+            milestone: step.milestone,
+            label: task.action,
+            currentDueOn: task.dueOn,
+            nextDueOn: task.dueOn,
+            state: rowState(task),
+            missingCurrent: [],
+            missingNext: [],
+          }),
+        ];
+      });
+    }
+
     return DEPOSIT_STEPS.filter((step) => enabled.has(step.milestone)).map((step) => {
       const task = taskFor(tasks, target.orderId, step.milestone);
       const generatedCurrent = target.actualReceivedOn
         ? addDays(target.actualReceivedOn, step.offsetDays)
         : null;
+      const generatedNext = addDays(nextDate, step.offsetDays);
       return finishRow({
         milestone: step.milestone,
         label: task?.action ?? step.label,
         currentDueOn: task?.dueOn ?? generatedCurrent,
-        nextDueOn: addDays(nextDate, step.offsetDays),
+        nextDueOn:
+          task?.completion.status === "completed" ? task.dueOn : generatedNext,
         state: rowState(task),
         missingCurrent: target.actualReceivedOn ? [] : ["deposit receipt date"],
         missingNext: [],
@@ -146,9 +166,17 @@ export function previewWorkDateCorrection({
     ? latest(nextDepartureValues)
     : null;
 
-  return SHIPMENT_STEPS.filter((step) => enabled.has(step.milestone)).map((step) => {
+  const historicalAtLaunch = target.historicalAtLaunch === true;
+  const installationAlreadyHandled = shipmentTargets.some(
+    (shipment) =>
+      shipment.hasActiveInstallationBooking === true ||
+      shipment.orderStatus === "installation_completed" ||
+      shipment.orderStatus === "completed",
+  );
+  return SHIPMENT_STEPS.filter((step) => enabled.has(step.milestone)).flatMap((step) => {
     const task = taskFor(tasks, target.orderId, step.milestone);
     const installation = step.milestone === "installation_booking";
+    if (installation && installationAlreadyHandled) return [];
     const generatedCurrent = installation
       ? currentLatest
         ? addDays(currentLatest, 4)
@@ -159,22 +187,50 @@ export function previewWorkDateCorrection({
         ? addDays(nextLatest, 4)
         : null
       : nextEarliest;
-    return finishRow({
-      milestone: step.milestone,
-      label: task?.action ?? step.label,
-      currentDueOn: task?.dueOn ?? generatedCurrent,
-      nextDueOn: generatedNext,
-      state: rowState(task),
-      missingCurrent: installation
+
+    if (historicalAtLaunch && !installation && !task) return [];
+    if (
+      historicalAtLaunch &&
+      installation &&
+      !task &&
+      taskFor(tasks, target.orderId, "final_collection")
+    ) {
+      return [];
+    }
+
+    const completed = task?.completion.status === "completed";
+    const currentStageOnly = historicalAtLaunch && !installation;
+    const currentDueOn = task?.dueOn ?? (currentStageOnly ? null : generatedCurrent);
+    const nextDueOn = task?.completion.status === "completed"
+      ? task.dueOn
+      : currentStageOnly
+        ? (task?.dueOn ?? null)
+        : generatedNext;
+    const missingCurrent = currentStageOnly
+      ? []
+      : installation
         ? missingDepartureCurrent
         : currentEarliest
           ? []
-          : missingDepartureCurrent,
-      missingNext: installation
+          : missingDepartureCurrent;
+    const missingNext = completed || currentStageOnly
+      ? []
+      : installation
         ? missingDepartureNext
         : nextEarliest
           ? []
-          : missingDepartureNext,
-    });
+          : missingDepartureNext;
+
+    return [
+      finishRow({
+        milestone: step.milestone,
+        label: task?.action ?? step.label,
+        currentDueOn,
+        nextDueOn,
+        state: rowState(task),
+        missingCurrent,
+        missingNext,
+      }),
+    ];
   });
 }

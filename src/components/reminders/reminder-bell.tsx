@@ -5,14 +5,10 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, ChevronDown, RefreshCw } from "lucide-react";
 
-import type {
-  LoadedReminder,
-  RemindersPayload,
-} from "@/lib/reminders/engine";
+import type { RemindersPayload } from "@/lib/reminders/engine";
 import { REMINDERS_CHANGED_EVENT } from "@/lib/reminders/rules";
 import type { ReminderWorkLoadedTask } from "@/lib/reminders/work-types";
 
-import { ReminderReadToggle } from "./read-toggle";
 import { WorkTaskReadToggle } from "./work-read-toggle";
 
 type BellState =
@@ -117,23 +113,21 @@ export function ReminderBell() {
     };
   }, [open]);
 
-  const unread =
-    state.kind === "ok" ? state.data.unreadDueCount : null;
-
-  const dueLegacy: LoadedReminder[] =
-    state.kind === "ok"
-      ? state.data.occurrences.filter((o) => o.isDue)
-      : [];
   const work = state.kind === "ok" ? state.data.work : undefined;
+  const workActive = work?.pilotEnabled === true;
+  const unread =
+    state.kind === "ok" && workActive ? state.data.unreadDueCount : null;
   const dueWork =
-    work?.tasks.filter(
-      (task) =>
-        task.completion.status === "open" &&
-        task.isDue &&
-        (task.alert.ownershipRelevantToViewer || task.alert.escalationRelevantToViewer),
-    ) ?? [];
-  const itemCount = dueLegacy.length + dueWork.length;
-  const viewAllHref = work ? "/reminders?view=team&stage=all" : "/reminders";
+    workActive && work
+      ? work.tasks.filter(
+          (task) =>
+            task.completion.status === "open" &&
+            task.isDue &&
+            (task.alert.ownershipRelevantToViewer || task.alert.escalationRelevantToViewer),
+        )
+      : [];
+  const itemCount = dueWork.length;
+  const viewAllHref = workActive ? "/reminders?view=team&stage=all" : "/reminders";
 
   const remindersActive =
     pathname === "/reminders" || pathname.startsWith("/admin/reminders");
@@ -229,7 +223,17 @@ export function ReminderBell() {
                 </button>
               </div>
             )}
-            {state.kind === "ok" && itemCount === 0 && (
+            {state.kind === "ok" && !workActive && (
+              <div className="px-4 py-6 text-center">
+                <p className="text-sm font-medium text-slate-900">
+                  Reminders are paused
+                </p>
+                <p className="mt-1 text-sm text-slate-500">
+                  No reminder alerts are active right now.
+                </p>
+              </div>
+            )}
+            {state.kind === "ok" && workActive && itemCount === 0 && (
               <p className="px-4 py-6 text-center text-sm text-slate-500">
                 Nothing due right now
               </p>
@@ -284,48 +288,6 @@ export function ReminderBell() {
                     </div>
                   );
                 })}
-              </>
-            )}
-            {state.kind === "ok" && dueLegacy.length > 0 && (
-              <>
-                <p className="border-b border-slate-100 bg-slate-50 px-4 py-1.5 text-xs font-medium text-slate-500">
-                  Other reminders
-                </p>
-                {dueLegacy.map((r) => (
-                  <div
-                    key={r.key}
-                    className={`flex items-start gap-2 border-b border-slate-100 px-4 py-3 last:border-0 ${
-                      r.read ? "" : "bg-teal-50/40"
-                    }`}
-                  >
-                    {!r.read && (
-                      <span
-                        aria-hidden
-                        className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-teal-500"
-                      />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <span className="mb-0.5 inline-block rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
-                        {r.fn === "presales" ? "Pre-sales" : "Post-sales"}
-                      </span>
-                      <Link
-                        href={r.href}
-                        onClick={() => setOpen(false)}
-                        className="block truncate text-sm font-medium text-slate-900 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
-                      >
-                        {r.action}
-                      </Link>
-                      <p className="truncate text-xs text-slate-500">
-                        {r.customerName} · {r.reference} · due {r.initialDue}
-                      </p>
-                    </div>
-                    <ReminderReadToggle
-                      compact
-                      reminderKey={r.key}
-                      read={r.read}
-                    />
-                  </div>
-                ))}
               </>
             )}
           </div>

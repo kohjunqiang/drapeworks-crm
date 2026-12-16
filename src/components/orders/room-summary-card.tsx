@@ -4,6 +4,12 @@ import type { RoomType } from "@/lib/db/schema";
 import { windowLabel } from "@/lib/orders/window-label";
 
 import { PhotoStrip, type PhotoTile } from "./photo-strip";
+import {
+  SummaryTableCell,
+  summaryTableBodyClass,
+  summaryTableHeadClass,
+  summaryTableRowClass,
+} from "./responsive-summary-table";
 
 type WindowSummary = {
   position: number;
@@ -58,6 +64,8 @@ type Props = {
    * photos render read-only exactly as before.
    */
   photoManager?: ReactNode;
+  /** Public installer jobs stack each opening below md; internal pages keep the table. */
+  stackTablesOnMobile?: boolean;
 };
 
 function dim(a: number | null, b: number | null): string {
@@ -90,16 +98,28 @@ function WindowCell({ w }: { w: WindowSummary }) {
   );
 }
 
+function responsiveTableClass(stackedOnMobile: boolean): string {
+  return stackedOnMobile
+    ? "block w-full text-sm md:table md:min-w-[640px] md:text-xs"
+    : "w-full text-xs min-w-[640px]";
+}
+
 // Track-only windows read as a rail job, not a covering — separate table,
 // the same way blinds already split out.
-function TrackTable({ windows }: { windows: WindowSummary[] }) {
+function TrackTable({
+  windows,
+  stackTablesOnMobile,
+}: {
+  windows: WindowSummary[];
+  stackTablesOnMobile: boolean;
+}) {
   const hasInstallation = windows.some(
     (w) =>
       w.installation_width_cm != null || w.installation_height_cm != null,
   );
   return (
-    <table className="w-full text-xs min-w-[640px]">
-      <thead className="text-slate-500">
+    <table className={responsiveTableClass(stackTablesOnMobile)}>
+      <thead className={summaryTableHeadClass(stackTablesOnMobile, "text-slate-500")}>
         <tr>
           <th className="text-left px-4 py-2 font-medium">Window</th>
           <th className="text-left px-4 py-2 font-medium">Track</th>
@@ -115,20 +135,27 @@ function TrackTable({ windows }: { windows: WindowSummary[] }) {
           </th>
         </tr>
       </thead>
-      <tbody className="text-slate-700">
+      <tbody className={summaryTableBodyClass(stackTablesOnMobile, "text-slate-700")}>
         {windows.map((w) => (
-          <tr key={w.position} className="border-t border-slate-100">
-            <td className="px-4 py-2">
+          <tr
+            key={w.position}
+            className={summaryTableRowClass(stackTablesOnMobile, "border-t border-slate-100")}
+          >
+            <SummaryTableCell label="Window" stackedOnMobile={stackTablesOnMobile}>
               <WindowCell w={w} />
-            </td>
-            <td className="px-4 py-2">
+            </SummaryTableCell>
+            <SummaryTableCell label="Track" stackedOnMobile={stackTablesOnMobile}>
               Track only —{" "}
               {w.track_kind === "double" ? "double" : "single"} track
-            </td>
-            <td className="px-4 py-2">{dim(w.width_cm, w.height_cm)}</td>
+            </SummaryTableCell>
+            <SummaryTableCell label="Measured W × H" stackedOnMobile={stackTablesOnMobile}>
+              {dim(w.width_cm, w.height_cm)}
+            </SummaryTableCell>
             {hasInstallation && (
-              <td
-                className="px-4 py-2 font-medium text-slate-900"
+              <SummaryTableCell
+                label="Installation W × H"
+                stackedOnMobile={stackTablesOnMobile}
+                className="font-medium text-slate-900"
                 title={
                   w.installation_overridden
                     ? "Installation correction — original measurement unchanged"
@@ -138,12 +165,20 @@ function TrackTable({ windows }: { windows: WindowSummary[] }) {
                 <span className={w.installation_overridden ? "text-teal-700" : undefined}>
                   {dim(w.installation_width_cm ?? null, w.installation_height_cm ?? null)}
                 </span>
-              </td>
+              </SummaryTableCell>
             )}
-            <td className="px-4 py-2 text-slate-600">
+            <SummaryTableCell
+              label="Add-ons"
+              stackedOnMobile={stackTablesOnMobile}
+              className="text-slate-600"
+            >
               {w.addon_labels?.join(", ") || "—"}
-            </td>
-            <td className="px-4 py-2 text-slate-500 whitespace-pre-wrap">
+            </SummaryTableCell>
+            <SummaryTableCell
+              label="Installation note"
+              stackedOnMobile={stackTablesOnMobile}
+              className="text-slate-500 whitespace-pre-wrap"
+            >
               {[
                 w.side_installation ? "Side installation" : null,
                 w.overlap_tracks_attachment
@@ -153,7 +188,7 @@ function TrackTable({ windows }: { windows: WindowSummary[] }) {
               ]
                 .filter(Boolean)
                 .join(" · ") || "—"}
-            </td>
+            </SummaryTableCell>
           </tr>
         ))}
       </tbody>
@@ -171,7 +206,7 @@ function CurtainCell({
 }) {
   if (!label) return <span>—</span>;
   return (
-    <span className="inline-flex items-center gap-2">
+    <span className="inline-flex min-w-0 max-w-full items-center gap-2 md:min-w-auto md:max-w-none">
       {photoUrl ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img
@@ -180,21 +215,27 @@ function CurtainCell({
           className="w-8 h-8 rounded object-cover border border-slate-200 flex-shrink-0"
         />
       ) : null}
-      <span>{label}</span>
+      <span className="min-w-0 break-words md:min-w-auto md:break-normal">{label}</span>
     </span>
   );
 }
 
 // Blinds table. Separate from the curtain tables because the columns genuinely
 // differ — one covering and a control side.
-function BlindTable({ windows }: { windows: WindowSummary[] }) {
+function BlindTable({
+  windows,
+  stackTablesOnMobile,
+}: {
+  windows: WindowSummary[];
+  stackTablesOnMobile: boolean;
+}) {
   const hasInstallation = windows.some(
     (w) =>
       w.installation_width_cm != null || w.installation_height_cm != null,
   );
   return (
-    <table className="w-full text-xs min-w-[640px]">
-      <thead className="text-slate-500">
+    <table className={responsiveTableClass(stackTablesOnMobile)}>
+      <thead className={summaryTableHeadClass(stackTablesOnMobile, "text-slate-500")}>
         <tr>
           <th className="text-left px-4 py-2 font-medium">Window</th>
           <th className="text-left px-4 py-2 font-medium">Blind</th>
@@ -211,19 +252,26 @@ function BlindTable({ windows }: { windows: WindowSummary[] }) {
           </th>
         </tr>
       </thead>
-      <tbody className="text-slate-700">
+      <tbody className={summaryTableBodyClass(stackTablesOnMobile, "text-slate-700")}>
         {windows.map((w) => (
-          <tr key={w.position} className="border-t border-slate-100">
-            <td className="px-4 py-2">
+          <tr
+            key={w.position}
+            className={summaryTableRowClass(stackTablesOnMobile, "border-t border-slate-100")}
+          >
+            <SummaryTableCell label="Window" stackedOnMobile={stackTablesOnMobile}>
               <WindowCell w={w} />
-            </td>
-            <td className="px-4 py-2">
+            </SummaryTableCell>
+            <SummaryTableCell label="Blind" stackedOnMobile={stackTablesOnMobile}>
               <CurtainCell label={w.blind_label} photoUrl={w.blind_photo_url} />
-            </td>
-            <td className="px-4 py-2">{dim(w.width_cm, w.height_cm)}</td>
+            </SummaryTableCell>
+            <SummaryTableCell label="Measured W × H" stackedOnMobile={stackTablesOnMobile}>
+              {dim(w.width_cm, w.height_cm)}
+            </SummaryTableCell>
             {hasInstallation && (
-              <td
-                className="px-4 py-2 font-medium text-slate-900"
+              <SummaryTableCell
+                label="Installation W × H"
+                stackedOnMobile={stackTablesOnMobile}
+                className="font-medium text-slate-900"
                 title={
                   w.installation_overridden
                     ? "Installation correction — original measurement unchanged"
@@ -233,19 +281,27 @@ function BlindTable({ windows }: { windows: WindowSummary[] }) {
                 <span className={w.installation_overridden ? "text-teal-700" : undefined}>
                   {dim(w.installation_width_cm ?? null, w.installation_height_cm ?? null)}
                 </span>
-              </td>
+              </SummaryTableCell>
             )}
-            <td className="px-4 py-2">
+            <SummaryTableCell label="Control side" stackedOnMobile={stackTablesOnMobile}>
               {w.draw === "Single Left"
                 ? "Left"
                 : w.draw === "Single Right"
                   ? "Right"
                   : "—"}
-            </td>
-            <td className="px-4 py-2 text-slate-600">
+            </SummaryTableCell>
+            <SummaryTableCell
+              label="Add-ons"
+              stackedOnMobile={stackTablesOnMobile}
+              className="text-slate-600"
+            >
               {w.addon_labels?.join(", ") || "—"}
-            </td>
-            <td className="px-4 py-2 text-slate-500 whitespace-pre-wrap">
+            </SummaryTableCell>
+            <SummaryTableCell
+              label="Installation note"
+              stackedOnMobile={stackTablesOnMobile}
+              className="text-slate-500 whitespace-pre-wrap"
+            >
               {[
                 w.side_installation ? "Side installation" : null,
                 w.no_installation ? "No installation" : null,
@@ -253,7 +309,7 @@ function BlindTable({ windows }: { windows: WindowSummary[] }) {
               ]
                 .filter(Boolean)
                 .join(" · ") || "—"}
-            </td>
+            </SummaryTableCell>
           </tr>
         ))}
       </tbody>
@@ -261,7 +317,7 @@ function BlindTable({ windows }: { windows: WindowSummary[] }) {
   );
 }
 
-export function RoomSummaryCard({ label, windows, photos, roomNote, orderControls, photoManager }: Props) {
+export function RoomSummaryCard({ label, windows, photos, roomNote, orderControls, photoManager, stackTablesOnMobile = false }: Props) {
   // A room can mix all three — curtains on one window, a blind on the next, a
   // bare rail on the third — so the split is per window, not per room.
   const blindWindows = windows.filter((w) => w.is_blind && !w.track_only);
@@ -278,15 +334,15 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
         {orderControls}
       </div>
       {roomNote ? (
-        <p className="border-b border-slate-100 bg-slate-50 px-4 pb-2 text-xs text-slate-600">
+        <p className="border-b border-slate-100 bg-slate-50 px-4 pb-2 text-xs text-slate-600 break-words">
           <span className="font-medium text-slate-700">Room note:</span>{" "}
           {roomNote}
         </p>
       ) : null}
       <div className="overflow-x-auto">
         {curtainWindows.length > 0 && (
-          <table className="w-full text-xs min-w-[640px]">
-            <thead className="text-slate-500">
+          <table className={responsiveTableClass(stackTablesOnMobile)}>
+            <thead className={summaryTableHeadClass(stackTablesOnMobile, "text-slate-500")}>
               <tr>
                 <th className="text-left px-4 py-2 font-medium">Window</th>
                 <th className="text-left px-4 py-2 font-medium">Day Curtain</th>
@@ -308,13 +364,16 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
                 </th>
               </tr>
             </thead>
-            <tbody className="text-slate-700">
+            <tbody className={summaryTableBodyClass(stackTablesOnMobile, "text-slate-700")}>
               {curtainWindows.map((w) => (
-                <tr key={w.position} className="border-t border-slate-100">
-                  <td className="px-4 py-2">
+                <tr
+                  key={w.position}
+                  className={summaryTableRowClass(stackTablesOnMobile, "border-t border-slate-100")}
+                >
+                  <SummaryTableCell label="Window" stackedOnMobile={stackTablesOnMobile}>
                     <WindowCell w={w} />
-                  </td>
-                  <td className="px-4 py-2">
+                  </SummaryTableCell>
+                  <SummaryTableCell label="Day Curtain" stackedOnMobile={stackTablesOnMobile}>
                     <CurtainCell
                       label={w.day_curtain_label}
                       photoUrl={w.day_curtain_photo_url}
@@ -324,8 +383,8 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
                         {w.day_track_required === false ? "No new track needed" : "New track required"}
                       </span>
                     )}
-                  </td>
-                  <td className="px-4 py-2">
+                  </SummaryTableCell>
+                  <SummaryTableCell label="Night Curtain" stackedOnMobile={stackTablesOnMobile}>
                     <CurtainCell
                       label={w.night_curtain_label}
                       photoUrl={w.night_curtain_photo_url}
@@ -335,11 +394,15 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
                         {w.night_track_required === false ? "No new track needed" : "New track required"}
                       </span>
                     )}
-                  </td>
-                  <td className="px-4 py-2">{dim(w.width_cm, w.height_cm)}</td>
+                  </SummaryTableCell>
+                  <SummaryTableCell label="Measured W × H" stackedOnMobile={stackTablesOnMobile}>
+                    {dim(w.width_cm, w.height_cm)}
+                  </SummaryTableCell>
                   {hasCurtainInstallation && (
-                    <td
-                      className="px-4 py-2 font-medium text-slate-900"
+                    <SummaryTableCell
+                      label="Installation W × H"
+                      stackedOnMobile={stackTablesOnMobile}
+                      className="font-medium text-slate-900"
                       title={
                         w.installation_overridden
                           ? "Installation correction — original measurement unchanged"
@@ -352,9 +415,9 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
                           w.installation_height_cm ?? null,
                         )}
                       </span>
-                    </td>
+                    </SummaryTableCell>
                   )}
-                  <td className="px-4 py-2">
+                  <SummaryTableCell label="Draw" stackedOnMobile={stackTablesOnMobile}>
                     {w.draw ?? "—"}
                     {w.draw === "Double" &&
                       w.split_left_cm != null &&
@@ -363,8 +426,12 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
                           L {w.split_left_cm} cm · R {w.split_right_cm} cm
                         </span>
                       )}
-                  </td>
-                  <td className="px-4 py-2 text-slate-600">
+                  </SummaryTableCell>
+                  <SummaryTableCell
+                    label="Add-ons"
+                    stackedOnMobile={stackTablesOnMobile}
+                    className="text-slate-600"
+                  >
                     <div className="flex flex-col gap-1">
                       <span>{w.addon_labels?.join(", ") || "—"}</span>
                       {w.combo_label && (
@@ -373,8 +440,12 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
                         </span>
                       )}
                     </div>
-                  </td>
-                  <td className="px-4 py-2 text-slate-500 whitespace-pre-wrap">
+                  </SummaryTableCell>
+                  <SummaryTableCell
+                    label="Installation note"
+                    stackedOnMobile={stackTablesOnMobile}
+                    className="text-slate-500 whitespace-pre-wrap"
+                  >
                     {[
                       w.side_installation ? "Side installation" : null,
                       w.no_installation ? "No installation" : null,
@@ -385,14 +456,18 @@ export function RoomSummaryCard({ label, windows, photos, roomNote, orderControl
                     ]
                       .filter(Boolean)
                       .join(" · ") || "—"}
-                  </td>
+                  </SummaryTableCell>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
-        {blindWindows.length > 0 && <BlindTable windows={blindWindows} />}
-        {trackWindows.length > 0 && <TrackTable windows={trackWindows} />}
+        {blindWindows.length > 0 && (
+          <BlindTable windows={blindWindows} stackTablesOnMobile={stackTablesOnMobile} />
+        )}
+        {trackWindows.length > 0 && (
+          <TrackTable windows={trackWindows} stackTablesOnMobile={stackTablesOnMobile} />
+        )}
       </div>
       {photoManager ?? <PhotoStrip photos={photos} />}
     </div>

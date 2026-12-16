@@ -92,6 +92,7 @@ describe("MeshRoomSummaryCard window names", () => {
 function renderSummary(
   panels: MeshPanelSummary[],
   showRuleNotices?: boolean,
+  stackTablesOnMobile = false,
 ): string {
   return renderToStaticMarkup(
     <MeshRoomSummaryCard
@@ -100,6 +101,7 @@ function renderSummary(
       panels={panels}
       photos={[]}
       showRuleNotices={showRuleNotices}
+      stackTablesOnMobile={stackTablesOnMobile}
     />,
   );
 }
@@ -107,6 +109,13 @@ function renderSummary(
 const textOf = (html: string) =>
   html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 const missingPoInput = "Not set — needed before manufacture";
+
+function expectMobileLabel(html: string, label: string): void {
+  const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  expect(html).toMatch(
+    new RegExp(`<span class="[^"]*md:hidden[^"]*">${escaped}</span>`),
+  );
+}
 
 describe("MeshRoomSummaryCard Phase 19 PO inputs", () => {
   it("keeps a legacy mesh card byte-identical even when stale input values are present", () => {
@@ -360,6 +369,64 @@ describe("MeshRoomSummaryCard Phase 19 PO inputs", () => {
     expect(html).not.toContain("Blackout");
     expect(html).not.toContain(missingPoInput);
     expect(html).not.toContain("not supported for a mesh PO");
+  });
+});
+
+describe("MeshRoomSummaryCard — installer mobile stacking", () => {
+  it("uses one responsive table whose panels become labelled fields below md", () => {
+    const html = renderSummary(
+      [
+        panel({
+          label: "Kitchen window",
+          installation_width_cm: 118,
+          installation_height_cm: 148,
+          installation_overridden: true,
+          system: "System 80",
+          trackCm: "114",
+          dropCm: "145",
+          notes: "A very long installation note that must wrap instead of scrolling",
+          mesh_po_enabled: true,
+          category_drill_holes: true,
+          top_track_install: null,
+        }),
+      ],
+      false,
+      true,
+    );
+
+    expect(html).toContain('class="block w-full text-sm md:table md:min-w-[44rem]"');
+    expect(html).toContain("md:table-cell");
+    expect(html).toContain("hidden md:table-header-group");
+    for (const label of [
+      "Panel",
+      "Category",
+      "Colour",
+      "Measured W × H (cm)",
+      "Installation W × H (cm)",
+      "Area (m²)",
+      "Fixing to",
+      "Draw",
+      "System",
+      "Track × drop (cm)",
+      "Split (cm)",
+      "Notes",
+    ]) {
+      expectMobileLabel(html, label);
+    }
+
+    expect(html.match(/120 × 150/g)).toHaveLength(1);
+    expect(html.match(/118 × 148/g)).toHaveLength(1);
+    expect(html).toContain("Installation correction — original measurement unchanged");
+    expect(html).toContain("A very long installation note that must wrap instead of scrolling");
+    expect(html).not.toContain("PO installation inputs");
+    expect(html).not.toContain(missingPoInput);
+  });
+
+  it("keeps the internal order-page table untouched unless opted in", () => {
+    const html = renderSummary([panel()]);
+    expect(html).toContain('class="w-full text-sm min-w-[44rem]"');
+    expect(html).not.toContain("md:table-cell");
+    expect(html).not.toContain("hidden md:table-header-group");
   });
 });
 

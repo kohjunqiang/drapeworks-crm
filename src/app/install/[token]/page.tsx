@@ -172,30 +172,30 @@ export default async function InstallerPage({
         <dl className="mt-4 space-y-2 text-sm">
           <div>
             <dt className="text-xs text-slate-500">Address</dt>
-            <dd className="text-slate-800">
+            <dd className="text-slate-800 break-words">
               <a
                 href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(arrangement.address)}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-teal-600 underline underline-offset-2 hover:text-teal-700"
+                className="inline-flex min-h-11 max-w-full items-center py-1 text-teal-600 underline underline-offset-2 hover:text-teal-700"
               >
-                {arrangement.address}
+                <span className="min-w-0 break-words">{arrangement.address}</span>
               </a>
             </dd>
           </div>
           <div>
             <dt className="text-xs text-slate-500">Customer</dt>
-            <dd className="text-slate-800">{arrangement.customer_name}</dd>
+            <dd className="text-slate-800 break-words">{arrangement.customer_name}</dd>
           </div>
           {arrangement.customer_mobile ? (
             <div>
               <dt className="text-xs text-slate-500">Mobile</dt>
-              <dd className="text-slate-800">
+              <dd className="text-slate-800 break-words">
                 <a
                   href={`tel:${arrangement.customer_mobile}`}
-                  className="text-teal-600 underline underline-offset-2 hover:text-teal-700"
+                  className="inline-flex min-h-11 max-w-full items-center py-1 text-teal-600 underline underline-offset-2 hover:text-teal-700"
                 >
-                  {arrangement.customer_mobile}
+                  <span className="min-w-0 break-words">{arrangement.customer_mobile}</span>
                 </a>
               </dd>
             </div>
@@ -204,7 +204,7 @@ export default async function InstallerPage({
       </section>
 
       <section className="rounded-lg border border-slate-200 bg-white p-4 sm:p-6">
-        <div className="mb-4 flex items-start justify-between gap-3">
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
           <h2 className="text-base font-semibold text-slate-900">
             Rooms &amp; measurements{" "}
             <span className="text-xs font-normal text-slate-500">(cm)</span>
@@ -222,7 +222,7 @@ export default async function InstallerPage({
           ) : null}
         </div>
         {installationDetails.general_instructions ? (
-          <p className="mb-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800">
+          <p className="mb-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-800 break-words">
             <span className="font-medium">Instructions:</span>{" "}
             {installationDetails.general_instructions}
           </p>
@@ -253,6 +253,7 @@ export default async function InstallerPage({
               photos={photosByRoom.get(r.id) ?? []}
               roomNote={roomNotes.get(r.id) ?? null}
               showRuleNotices={false}
+              stackTablesOnMobile
             />
           ) : (
             <RoomSummaryCard
@@ -262,6 +263,7 @@ export default async function InstallerPage({
               windows={windowsByRoom.get(r.id) ?? []}
               photos={photosByRoom.get(r.id) ?? []}
               roomNote={roomNotes.get(r.id) ?? null}
+              stackTablesOnMobile
             />
           ),
         )}

@@ -8,6 +8,12 @@ import { meshMountSurface } from "@/lib/orders/mesh-panel-values";
 import type { RoomType } from "@/lib/db/schema";
 
 import { PhotoStrip, type PhotoTile } from "./photo-strip";
+import {
+  SummaryTableCell,
+  summaryTableBodyClass,
+  summaryTableHeadClass,
+  summaryTableRowClass,
+} from "./responsive-summary-table";
 
 // The mesh equivalent of RoomSummaryCard. A panel and a curtain window share no
 // columns, so this is a parallel component rather than a branch inside that one.
@@ -83,6 +89,8 @@ type Props = {
    * the photos render read-only exactly as before.
    */
   photoManager?: ReactNode;
+  /** Public installer jobs stack each panel below md; internal pages keep the table. */
+  stackTablesOnMobile?: boolean;
 };
 
 const cm = (v: number | null): string => (v == null ? "—" : `${v}`);
@@ -100,6 +108,12 @@ function installationDims(p: MeshPanelSummary): string {
     return "—";
   }
   return `${cm(p.installation_width_cm ?? null)} × ${cm(p.installation_height_cm ?? null)}`;
+}
+
+function responsiveTableClass(stackedOnMobile: boolean): string {
+  return stackedOnMobile
+    ? "block w-full text-sm md:table md:min-w-[44rem]"
+    : "w-full text-sm min-w-[44rem]";
 }
 
 /** Area in m², shown alongside the raw measurements. Null until both are set. */
@@ -264,7 +278,7 @@ function MissingPoInputWarning({ block = false }: { block?: boolean }) {
   );
 }
 
-export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, orderControls, showRuleNotices = true, photoManager }: Props) {
+export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, orderControls, showRuleNotices = true, photoManager, stackTablesOnMobile = false }: Props) {
   const hasInstallation = panels.some(
     (panel) =>
       panel.installation_width_cm != null ||
@@ -273,7 +287,7 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
   return (
     <div className="border border-slate-200 rounded-lg overflow-hidden mb-4">
       <div className="bg-slate-50 px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-2">
-        <span className="font-medium text-slate-900 text-sm">{label}</span>
+        <span className="min-w-0 break-words font-medium text-slate-900 text-sm">{label}</span>
         <div className="flex items-center gap-2">
           <span className="text-xs text-slate-500">{type}</span>
           {orderControls}
@@ -281,15 +295,15 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
       </div>
 
       {roomNote ? (
-        <p className="border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs text-slate-600">
+        <p className="border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs text-slate-600 break-words">
           <span className="font-medium text-slate-700">Room note:</span>{" "}
           {roomNote}
         </p>
       ) : null}
 
       <div className="overflow-x-auto">
-        <table className="w-full text-sm min-w-[44rem]">
-          <thead className="bg-white border-b border-slate-100 text-slate-500">
+        <table className={responsiveTableClass(stackTablesOnMobile)}>
+          <thead className={summaryTableHeadClass(stackTablesOnMobile, "bg-white border-b border-slate-100 text-slate-500")}>
             <tr>
               <th className="text-left px-4 py-2 font-medium w-16">#</th>
               <th className="text-left px-4 py-2 font-medium">Category</th>
@@ -313,7 +327,7 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
               <th className="text-left px-4 py-2 font-medium">Notes</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody className={summaryTableBodyClass(stackTablesOnMobile, "divide-y divide-slate-100")}>
             {panels.map((p, i) => {
               const showPoDetails =
                 showRuleNotices && p.mesh_po_enabled === true;
@@ -322,16 +336,24 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                 p.draw === "Single Top" || p.draw === "Single Bottom";
               return (
               <Fragment key={p.id}>
-              <tr>
-                <td className="px-4 py-2 text-slate-500">
+              <tr className={summaryTableRowClass(stackTablesOnMobile, undefined, "border-t border-slate-100 md:border-t-0")}>
+                <SummaryTableCell
+                  label="Panel"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="text-slate-500"
+                >
                   {i + 1}
                   {p.label?.trim() && (
                     <span className="mt-0.5 block min-w-[7rem] font-medium text-slate-800">
                       {p.label.trim()}
                     </span>
                   )}
-                </td>
-                <td className="px-4 py-2 text-slate-900">
+                </SummaryTableCell>
+                <SummaryTableCell
+                  label="Category"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="text-slate-900"
+                >
                   <span className="block">{p.category_name ?? "—"}</span>
                   {(p.opening_type === "sliding_door" || p.is_l_shape) && (
                     <span className="mt-1 flex flex-wrap gap-1">
@@ -350,14 +372,22 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                   {showPoDetails && p.category_name == null && (
                     <MissingPoInputWarning block />
                   )}
-                </td>
-                <td className="px-4 py-2 text-slate-600">
+                </SummaryTableCell>
+                <SummaryTableCell
+                  label="Colour"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="text-slate-600"
+                >
                   {p.colour_name ?? "—"}
                   {showPoDetails && p.colour_name == null && (
                     <MissingPoInputWarning block />
                   )}
-                </td>
-                <td className="px-4 py-2 text-slate-600">
+                </SummaryTableCell>
+                <SummaryTableCell
+                  label="Measured W × H (cm)"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="text-slate-600"
+                >
                   <span className="inline-flex items-center gap-1.5">
                     {dims(p)}
                     {/* Rides with the size rather than getting its own column,
@@ -369,10 +399,12 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                       </span>
                     )}
                   </span>
-                </td>
+                </SummaryTableCell>
                 {hasInstallation && (
-                  <td
-                    className="px-4 py-2 font-medium text-slate-900 tabular-nums"
+                  <SummaryTableCell
+                    label="Installation W × H (cm)"
+                    stackedOnMobile={stackTablesOnMobile}
+                    className="font-medium text-slate-900 tabular-nums"
                     title={
                       p.installation_overridden
                         ? "Installation correction — original measurement unchanged"
@@ -382,12 +414,20 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                     <span className={p.installation_overridden ? "text-teal-700" : undefined}>
                       {installationDims(p)}
                     </span>
-                  </td>
+                  </SummaryTableCell>
                 )}
-                <td className="px-4 py-2 text-slate-600 tabular-nums">
+                <SummaryTableCell
+                  label="Area (m²)"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="text-slate-600 tabular-nums"
+                >
                   {areaSqm(p) ?? "—"}
-                </td>
-                <td className="px-4 py-2 text-slate-600">
+                </SummaryTableCell>
+                <SummaryTableCell
+                  label="Fixing to"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="text-slate-600"
+                >
                   {p.has_window ? (
                     meshMountSurface(true)
                   ) : (
@@ -397,8 +437,12 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                       {meshMountSurface(false)}
                     </span>
                   )}
-                </td>
-                <td className="px-4 py-2 text-slate-600">
+                </SummaryTableCell>
+                <SummaryTableCell
+                  label="Draw"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="text-slate-600"
+                >
                   {p.draw ?? "—"}
                   {showPoDetails && p.draw == null && (
                     <MissingPoInputWarning block />
@@ -408,8 +452,12 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                       {p.draw} is not supported for a mesh PO
                     </span>
                   )}
-                </td>
-                <td className="px-4 py-2 font-medium text-slate-900">
+                </SummaryTableCell>
+                <SummaryTableCell
+                  label="System"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="font-medium text-slate-900"
+                >
                   {p.system_vendor_decides ? (
                     <span className="inline-block rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
                       Track system: decided by vendor
@@ -417,21 +465,44 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                   ) : (
                     p.system ?? "—"
                   )}
-                </td>
+                </SummaryTableCell>
                 {/* The mesh's cut size. The two belong together — they are
                     what the factory works to — so they share a column rather
                     than widening the table further. */}
-                <td className="px-4 py-2 font-medium text-slate-900 tabular-nums">
+                <SummaryTableCell
+                  label="Track × drop (cm)"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="font-medium text-slate-900 tabular-nums"
+                >
                   {p.trackCm == null && p.dropCm == null
                     ? "—"
                     : `${p.trackCm ?? "—"} × ${p.dropCm ?? "—"}`}
-                </td>
-                <td className="px-4 py-2 text-slate-600">{split(p)}</td>
-                <td className="px-4 py-2 text-slate-500">{p.notes ?? "—"}</td>
+                </SummaryTableCell>
+                <SummaryTableCell
+                  label="Split (cm)"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className="text-slate-600"
+                >
+                  {split(p)}
+                </SummaryTableCell>
+                <SummaryTableCell
+                  label="Notes"
+                  stackedOnMobile={stackTablesOnMobile}
+                  className={
+                    stackTablesOnMobile
+                      ? "text-slate-500 whitespace-pre-wrap"
+                      : "text-slate-500"
+                  }
+                >
+                  {p.notes ?? "—"}
+                </SummaryTableCell>
               </tr>
               {showPoDetails && poInputItems.length > 0 && (
-                <tr className="bg-slate-50/80">
-                  <td colSpan={hasInstallation ? 12 : 11} className="px-4 py-2">
+                <tr className={summaryTableRowClass(stackTablesOnMobile, "bg-slate-50/80")}>
+                  <SummaryTableCell
+                    stackedOnMobile={stackTablesOnMobile}
+                    colSpan={hasInstallation ? 12 : 11}
+                  >
                     <div className="mb-1 text-xs font-medium text-slate-600">
                       PO installation inputs
                     </div>
@@ -454,18 +525,21 @@ export function MeshRoomSummaryCard({ label, type, panels, photos, roomNote, ord
                         </span>
                       ))}
                     </div>
-                  </td>
+                  </SummaryTableCell>
                 </tr>
               )}
               {showRuleNotices && (p.rule_notices?.length ?? 0) > 0 && (
-                <tr className="bg-amber-50/70">
-                  <td colSpan={hasInstallation ? 12 : 11} className="px-4 py-2">
+                <tr className={summaryTableRowClass(stackTablesOnMobile, "bg-amber-50/70")}>
+                  <SummaryTableCell
+                    stackedOnMobile={stackTablesOnMobile}
+                    colSpan={hasInstallation ? 12 : 11}
+                  >
                     <ul className="space-y-0.5 text-xs text-amber-900">
                       {p.rule_notices!.map((notice) => (
                         <li key={notice}>{notice}</li>
                       ))}
                     </ul>
-                  </td>
+                  </SummaryTableCell>
                 </tr>
               )}
               </Fragment>

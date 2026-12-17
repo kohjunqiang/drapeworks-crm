@@ -163,12 +163,15 @@ export async function bookCustomer(input: unknown): Promise<ActionResult<string>
 
       const time = SESSION_TIME[parsed.data.session];
       const scheduledAt = sgInstant(parsed.data.date, time);
+      const durationMinutes = offer.work.minutes;
+      const capacityMinutes = offer.booking?.capacityMinutes ?? durationMinutes;
       const arrangement = await trx
         .insertInto("fulfilment_arrangements")
         .values({
           order_id: order.id,
           scheduled_at: scheduledAt,
-          duration_mins: offer.work.minutes,
+          duration_mins: durationMinutes,
+          capacity_duration_mins: capacityMinutes,
           address,
           google_sync_state: "pending",
           google_sync_error: null,
@@ -178,7 +181,8 @@ export async function bookCustomer(input: unknown): Promise<ActionResult<string>
         .onConflict((conflict) =>
           conflict.column("order_id").doUpdateSet({
             scheduled_at: scheduledAt,
-            duration_mins: offer.work.minutes,
+            duration_mins: durationMinutes,
+            capacity_duration_mins: capacityMinutes,
             address,
             google_sync_state: "pending",
             google_sync_error: null,
@@ -206,7 +210,7 @@ export async function bookCustomer(input: unknown): Promise<ActionResult<string>
           arrangement_id: arrangement.id,
           event_type: eventType,
           scheduled_at: scheduledAt,
-          duration_mins: offer.work.minutes,
+          duration_mins: durationMinutes,
           address,
           cancellation_reason: null,
           created_by: link.createdBy,

@@ -122,7 +122,7 @@ export default async function InstallationOrderPage({
                 <p className="mt-1 break-words text-sm font-medium text-slate-900">{offer.work.summary}</p>
               </div>
               <div className="rounded-lg bg-slate-50 p-3">
-                <p className="text-xs text-slate-500">Estimate</p>
+                <p className="text-xs text-slate-500">{offer.booking ? "Booked duration" : "Estimate"}</p>
                 <p className="mt-1 text-sm font-medium text-slate-900">{offer.work.minutes} minutes</p>
               </div>
               <div className="rounded-lg bg-slate-50 p-3">

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Kysely } from "kysely";
 
 import type { DB } from "@/lib/db/schema";
@@ -15,6 +16,13 @@ import type { Job, Session } from "./rules";
 const PM_START_MINUTES = 14 * 60;
 const LATEST_AM_START_MINUTES = 11 * 60 + 30;
 const AM_TO_PM_MINUTES = PM_START_MINUTES - LATEST_AM_START_MINUTES;
+
+export type StaffDurationWarning = {
+  estimatedMinutes: number;
+  enteredMinutes: number;
+  limitMinutes: number;
+  confirmation: string;
+};
 
 function clockMinutes(time: string): number {
   const [hour, minute] = time.split(":").map(Number);
@@ -90,53 +98,77 @@ export function staffBookingConflict(input: {
  * but still respect crew occupancy and the lunch and travel buffer. Existing
  * work without a crew assignment uses the same default as the crew calendar.
  */
-export async function assertStaffBookingCompatible(
+export async function assessStaffBooking(
   trx: Kysely<DB>,
   input: {
     orderId: string;
     date: string;
     time: string;
     durationMinutes: number;
+    actorId: string;
+    arrangementVersion: string | null;
+    confirmation?: string;
   },
-): Promise<void> {
-  const work = await workFor(trx, input.orderId);
-  if (work.route === "jason") return;
-
-  const arrangement = await trx
-    .selectFrom("fulfilment_arrangements")
-    .select("installation_crew_id")
-    .where("order_id", "=", input.orderId)
-    .executeTakeFirst();
-  const crewId = arrangement?.installation_crew_id ?? DEFAULT_CREW;
+): Promise<{ capacityMinutes: number; warning?: StaffDurationWarning }> {
   const rules = await readRules(trx);
-  const jobs = await jobsFor(
-    trx,
-    crewId,
-    input.date,
-    input.date,
-    input.orderId,
-  );
+  const work = await workFor(trx, input.orderId, rules);
   const session = staffSessionForTime(input.time);
-  const minutes = staffConflictMinutes({
-    workMinutes: work.minutes,
-    durationMinutes: input.durationMinutes,
-    session,
-    time: input.time,
-  });
-  const conflict = staffBookingConflict({
-    date: input.date,
-    session,
-    minutes,
-    jobs,
-    bufferMinutes: rules.bufferMinutes,
-  });
+  const capacityMinutes = Math.max(work.minutes, input.durationMinutes);
 
-  if (conflict === "duplicate") {
-    throw new Error("The installation crew already has a booking in this session");
+  if (work.route !== "jason") {
+    const arrangement = await trx
+      .selectFrom("fulfilment_arrangements")
+      .select("installation_crew_id")
+      .where("order_id", "=", input.orderId)
+      .executeTakeFirst();
+    const crewId = arrangement?.installation_crew_id ?? DEFAULT_CREW;
+    const jobs = await jobsFor(trx, crewId, input.date, input.date, input.orderId);
+    const conflict = staffBookingConflict({
+      date: input.date,
+      session,
+      minutes: staffConflictMinutes({
+        workMinutes: work.minutes,
+        durationMinutes: input.durationMinutes,
+        session,
+        time: input.time,
+      }),
+      jobs,
+      bufferMinutes: rules.bufferMinutes,
+    });
+
+    if (conflict === "duplicate") {
+      throw new Error("The installation crew already has a booking in this session");
+    }
+    if (conflict === "incompatible") {
+      throw new Error(
+        "This installation does not leave enough lunch and travel time between the morning and afternoon bookings",
+      );
+    }
   }
-  if (conflict === "incompatible") {
-    throw new Error(
-      "This installation does not leave enough lunch and travel time between the morning and afternoon bookings",
-    );
+
+  if (session === "am" || capacityMinutes <= rules.afternoonMaxMinutes) return { capacityMinutes };
+
+  const secret = process.env.DATABASE_URL;
+  if (!secret) throw new Error("Installation duration confirmation is unavailable");
+  const confirmation = createHmac("sha256", secret)
+    .update(JSON.stringify([
+      "drapeworks-staff-duration-confirmation-v1",
+      input.actorId, input.orderId, input.arrangementVersion, input.date, input.time,
+      work.minutes, input.durationMinutes, rules.afternoonMaxMinutes,
+    ]))
+    .digest("hex");
+
+  if (input.confirmation && timingSafeEqual(Buffer.from(input.confirmation, "hex"), Buffer.from(confirmation, "hex"))) {
+    return { capacityMinutes };
   }
+
+  return {
+    capacityMinutes,
+    warning: {
+      estimatedMinutes: work.minutes,
+      enteredMinutes: input.durationMinutes,
+      limitMinutes: rules.afternoonMaxMinutes,
+      confirmation,
+    },
+  };
 }

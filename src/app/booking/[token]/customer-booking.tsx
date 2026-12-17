@@ -311,7 +311,8 @@ export function CustomerBooking({ token, view }: { token: string; view: View }) 
           <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Your installation</h1>
           <p className="text-sm text-teal-100">
             {view.summary}
-            {work.minutes > 0 && <span> · About {work.minutes} min</span>}
+            {booking ? <span> · Booked for {booking.durationMinutes} min</span>
+              : work.minutes > 0 && <span> · About {work.minutes} min</span>}
           </p>
         </div>
       </header>

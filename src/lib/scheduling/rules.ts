@@ -13,7 +13,15 @@ export type Work = {
   route: "crew" | "jason" | "none";
 };
 
-export type Rules = {
+export type DurationRates = {
+  blindMinutes: number;
+  singleMinutes: number;
+  doubleMinutes: number;
+  meshMinutes: number;
+  trackOnlyMinutes: number;
+};
+
+export type Rules = DurationRates & {
   shippingDays: number;
   windowDays: number;
   afternoonMaxMinutes: number;
@@ -27,6 +35,11 @@ export const defaults: Rules = {
   afternoonMaxMinutes: 120,
   bufferMinutes: 60,
   minimumDates: 2,
+  blindMinutes: 30,
+  singleMinutes: 45,
+  doubleMinutes: 45,
+  meshMinutes: 60,
+  trackOnlyMinutes: 45,
 };
 
 type InstallationWindow = Pick<
@@ -46,7 +59,11 @@ function countLabel(count: number, singular: string, plural: string): string | n
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-export function estimate(windows: InstallationWindow[], meshCount: number): Work {
+export function estimate(
+  windows: InstallationWindow[],
+  meshCount: number,
+  rates: DurationRates = defaults,
+): Work {
   let blinds = 0;
   const curtains = { single: 0, double: 0 };
   const tracks = { single: 0, double: 0, other: 0 };
@@ -70,8 +87,11 @@ export function estimate(windows: InstallationWindow[], meshCount: number): Work
   }
 
   const trackOpenings = tracks.single + tracks.double + tracks.other;
-  const curtainOpenings = curtains.single + curtains.double;
-  const minutes = 30 * blinds + 45 * (curtainOpenings + trackOpenings) + 60 * meshCount;
+  const minutes = blinds * rates.blindMinutes +
+    curtains.single * rates.singleMinutes +
+    curtains.double * rates.doubleMinutes +
+    meshCount * rates.meshMinutes +
+    trackOpenings * rates.trackOnlyMinutes;
   if (minutes === 0) {
     return { minutes, summary: "No installation required", route: "none" };
   }

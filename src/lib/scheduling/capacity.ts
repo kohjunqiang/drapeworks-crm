@@ -14,10 +14,12 @@ import { canonicalizePhone } from "@/lib/phone";
 import { fulfilmentArrangementSchema } from "@/lib/validation/fulfilment";
 
 import {
+  defaults,
   estimate,
   offer as buildOffer,
   shippingMinimum,
   type Job,
+  type DurationRates,
   type Rules,
   type Session,
   type Slot,
@@ -91,6 +93,7 @@ export async function ready(trx: Kysely<DB>): Promise<boolean> {
         ('customers', 'mobile'),
         ('fulfilment_arrangements', 'address'),
         ('fulfilment_arrangements', 'cancelled_at'),
+        ('fulfilment_arrangements', 'capacity_duration_mins'),
         ('fulfilment_arrangements', 'duration_mins'),
         ('fulfilment_arrangements', 'id'),
         ('fulfilment_arrangements', 'installation_crew_id'),
@@ -99,11 +102,16 @@ export async function ready(trx: Kysely<DB>): Promise<boolean> {
         ('fulfilment_arrangements', 'scheduled_at'),
         ('fulfilment_arrangements', 'updated_at'),
         ('installation_booking_settings', 'afternoon_max_minutes'),
+        ('installation_booking_settings', 'blind_minutes'),
         ('installation_booking_settings', 'buffer_minutes'),
         ('installation_booking_settings', 'customer_notice_days'),
+        ('installation_booking_settings', 'double_minutes'),
+        ('installation_booking_settings', 'mesh_minutes'),
         ('installation_booking_settings', 'minimum_dates'),
         ('installation_booking_settings', 'shipping_days'),
+        ('installation_booking_settings', 'single_minutes'),
         ('installation_booking_settings', 'singleton'),
+        ('installation_booking_settings', 'track_only_minutes'),
         ('installation_booking_settings', 'window_days'),
         ('installation_crews', 'active'),
         ('installation_crews', 'id'),
@@ -217,6 +225,11 @@ export async function readRules(trx: Kysely<DB>): Promise<Rules> {
       "afternoon_max_minutes",
       "buffer_minutes",
       "minimum_dates",
+      "blind_minutes",
+      "single_minutes",
+      "double_minutes",
+      "mesh_minutes",
+      "track_only_minutes",
     ])
     .where("singleton", "=", true)
     .executeTakeFirst();
@@ -227,6 +240,11 @@ export async function readRules(trx: Kysely<DB>): Promise<Rules> {
     afternoonMaxMinutes: row.afternoon_max_minutes,
     bufferMinutes: row.buffer_minutes,
     minimumDates: row.minimum_dates,
+    blindMinutes: row.blind_minutes,
+    singleMinutes: row.single_minutes,
+    doubleMinutes: row.double_minutes,
+    meshMinutes: row.mesh_minutes,
+    trackOnlyMinutes: row.track_only_minutes,
   };
 }
 
@@ -310,10 +328,12 @@ async function loadInstallationInputs(
 function estimateOrder(
   orderId: string,
   inputs: InstallationInputs,
+  rates: DurationRates,
 ): Work {
   return estimate(
     inputs.windowsByOrder.get(orderId) ?? [],
     inputs.meshCountByOrder.get(orderId) ?? 0,
+    rates,
   );
 }
 
@@ -322,13 +342,16 @@ export async function workForOrders(
   trx: Kysely<DB>,
   orderIds: string[],
 ): Promise<Map<string, Work>> {
+  if (orderIds.length === 0) return new Map();
   const inputs = await loadInstallationInputs(trx, orderIds);
-  return new Map(orderIds.map((orderId) => [orderId, estimateOrder(orderId, inputs)]));
+  const rates = await readRules(trx);
+  return new Map(orderIds.map((orderId) => [orderId, estimateOrder(orderId, inputs, rates)]));
 }
 
 export async function workFor(
   trx: Kysely<DB>,
   orderId: string,
+  rates?: DurationRates,
 ): Promise<Work> {
   assertUuid(orderId, "Order id");
   const order = await trx
@@ -339,7 +362,7 @@ export async function workFor(
     .executeTakeFirst();
   if (!order) throw new SchedulingOrderUnavailable("Order not found");
   const inputs = await loadInstallationInputs(trx, [orderId]);
-  return estimateOrder(orderId, inputs);
+  return estimateOrder(orderId, inputs, rates ?? await readRules(trx));
 }
 
 function sessionForMinute(minuteOfDay: number): Session {
@@ -377,6 +400,7 @@ export async function jobsFor(
     .select([
       "fa.order_id as orderId",
       "fa.duration_mins as durationMins",
+      "fa.capacity_duration_mins as capacityDurationMins",
       "fa.address",
       "fa.installer_token as installerToken",
       "fa.installation_crew_id as installationCrewId",
@@ -403,7 +427,7 @@ export async function jobsFor(
   const inputs = await loadInstallationInputs(trx, orderIds);
   const jobs: CapacityJob[] = [];
   for (const row of rows) {
-    const work = estimateOrder(row.orderId, inputs);
+    const work = estimateOrder(row.orderId, inputs, defaults);
     const effectiveCrewId = row.installationCrewId ??
       (work.route === "jason" ? null : DEFAULT_CREW);
     if (effectiveCrewId !== crewId) continue;
@@ -412,7 +436,8 @@ export async function jobsFor(
     const lateMorningMinutes = session === "am"
       ? Math.max(0, row.minuteOfDay - LATEST_AM_START_MINUTE)
       : 0;
-    const minutes = Math.max(row.durationMins, work.minutes) + lateMorningMinutes;
+    const reservedMinutes = row.capacityDurationMins ?? Math.max(row.durationMins, work.minutes);
+    const minutes = reservedMinutes + lateMorningMinutes;
 
     jobs.push({
       date: row.date,
@@ -444,16 +469,21 @@ type CurrentArrangement = {
   session: Session;
   time?: string;
   version: string;
+  durationMinutes: number;
+  capacityMinutes: number;
 };
 
 async function loadCurrentArrangement(
   trx: Kysely<DB>,
   orderId: string,
+  inputs: InstallationInputs,
 ): Promise<CurrentArrangement | null> {
   const row = await trx
     .selectFrom("fulfilment_arrangements")
     .select([
       "updated_at as updatedAt",
+      "duration_mins as durationMinutes",
+      "capacity_duration_mins as capacityMinutes",
       sql<string>`to_char((scheduled_at at time zone 'Asia/Singapore'), 'YYYY-MM-DD')`.as("date"),
       sql<number>`(extract(hour from (scheduled_at at time zone 'Asia/Singapore'))::int * 60 + extract(minute from (scheduled_at at time zone 'Asia/Singapore'))::int)`.as("minuteOfDay"),
     ])
@@ -466,6 +496,8 @@ async function loadCurrentArrangement(
     session: sessionForMinute(row.minuteOfDay),
     ...nonstandardTime(row.minuteOfDay),
     version: row.updatedAt.toISOString(),
+    durationMinutes: row.durationMinutes,
+    capacityMinutes: row.capacityMinutes ?? Math.max(row.durationMinutes, estimateOrder(orderId, inputs, defaults).minutes),
   };
 }
 
@@ -503,9 +535,10 @@ export async function getOffer(
   assertUuid(crewId, "Crew id");
   const order = await loadOrderCore(trx, orderId);
   const inputs = await loadInstallationInputs(trx, [orderId]);
-  const work = estimateOrder(orderId, inputs);
   const rules = await readRules(trx);
-  const booking = await loadCurrentArrangement(trx, orderId);
+  const booking = await loadCurrentArrangement(trx, orderId, inputs);
+  const estimate = estimateOrder(orderId, inputs, rules);
+  const work = booking ? { ...estimate, minutes: booking.durationMinutes } : estimate;
 
   let reason: string | null = null;
   if (!canScheduleInstallation(order.currentStatus)) reason = "order_not_ready";
@@ -584,7 +617,7 @@ export async function getOffer(
   );
 
   const jobs = await jobsFor(trx, crewId, start, through, orderId);
-  const candidates = buildOffer(start, work.minutes, available, jobs, rules);
+  const candidates = buildOffer(start, booking?.capacityMinutes ?? work.minutes, available, jobs, rules);
   const candidateDates = [...new Set(candidates.map((slot) => slot.date))];
   const notice = await filterCustomerInstallationCandidateDates(
     {

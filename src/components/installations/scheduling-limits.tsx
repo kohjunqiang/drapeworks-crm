@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useState, useTransition } from "react";
+import { useState, useSyncExternalStore, useTransition } from "react";
 import { useForm, useWatch } from "react-hook-form";
 
 import { saveSchedulingLimits, type SchedulingLimits } from "@/lib/actions/scheduling-limits";
@@ -14,15 +14,40 @@ import {
   type SchedulingLimitsInput,
 } from "@/lib/fulfilment/installation-notice-validation";
 
-type EditableField = "shippingDays" | "windowDays" | "afternoonMaxMinutes" | "bufferMinutes" | "minimumDates";
+type EditableField =
+  | "shippingDays"
+  | "windowDays"
+  | "afternoonMaxMinutes"
+  | "bufferMinutes"
+  | "minimumDates"
+  | "blindMinutes"
+  | "singleMinutes"
+  | "doubleMinutes"
+  | "meshMinutes"
+  | "trackOnlyMinutes";
 
-const editableFields: EditableField[] = [
+type DurationField = Extract<
+  EditableField,
+  "blindMinutes" | "singleMinutes" | "doubleMinutes" | "meshMinutes" | "trackOnlyMinutes"
+>;
+
+const limitFields: EditableField[] = [
   "shippingDays",
   "windowDays",
   "afternoonMaxMinutes",
   "bufferMinutes",
   "minimumDates",
 ];
+
+const durationFields: DurationField[] = [
+  "blindMinutes",
+  "singleMinutes",
+  "doubleMinutes",
+  "meshMinutes",
+  "trackOnlyMinutes",
+];
+
+const editableFields: EditableField[] = [...limitFields, ...durationFields];
 
 const fieldCopy: Record<EditableField, { label: string; description: string }> = {
   shippingDays: {
@@ -35,7 +60,7 @@ const fieldCopy: Record<EditableField, { label: string; description: string }> =
   },
   afternoonMaxMinutes: {
     label: "Afternoon maximum (minutes)",
-    description: "Longest job allowed in a PM slot, from 1 to 480.",
+    description: "Longest job allowed in a customer PM slot, from 1 to 480. Staff see a warning before overriding it.",
   },
   bufferMinutes: {
     label: "Travel and lunch buffer (minutes)",
@@ -45,11 +70,33 @@ const fieldCopy: Record<EditableField, { label: string; description: string }> =
     label: "Minimum bookable dates",
     description: "Require 2 to 14 distinct available weekdays before sharing a new customer link.",
   },
+  blindMinutes: {
+    label: "Blind rate (minutes per opening)",
+    description: "Installation time for one blind opening. Use a multiple of 15 from 15 to 480.",
+  },
+  singleMinutes: {
+    label: "Single-curtain rate (minutes per opening)",
+    description: "Installation time for one single-curtain opening. Use a multiple of 15 from 15 to 480.",
+  },
+  doubleMinutes: {
+    label: "Double-curtain rate (minutes per opening)",
+    description: "Installation time for one double-curtain opening. Use a multiple of 15 from 15 to 480.",
+  },
+  meshMinutes: {
+    label: "Mesh rate (minutes per panel)",
+    description: "Installation time for one mesh panel. Use a multiple of 15 from 15 to 480.",
+  },
+  trackOnlyMinutes: {
+    label: "Track-only rate (minutes per opening)",
+    description: "Installation time for one track-only opening. Use a multiple of 15 from 15 to 480.",
+  },
 };
 
 type Props = {
   initialSettings: SchedulingLimits;
 };
+
+const subscribeToHydration = () => () => {};
 
 function formValues(settings: SchedulingLimits): SchedulingLimitsFormInput {
   return {
@@ -58,11 +105,21 @@ function formValues(settings: SchedulingLimits): SchedulingLimitsFormInput {
     afternoonMaxMinutes: String(settings.afternoonMaxMinutes),
     bufferMinutes: String(settings.bufferMinutes),
     minimumDates: String(settings.minimumDates),
+    blindMinutes: String(settings.blindMinutes),
+    singleMinutes: String(settings.singleMinutes),
+    doubleMinutes: String(settings.doubleMinutes),
+    meshMinutes: String(settings.meshMinutes),
+    trackOnlyMinutes: String(settings.trackOnlyMinutes),
     expectedVersion: settings.version,
   };
 }
 
+function describeSavedLimits(limits: SchedulingLimits): string {
+  return `shipping ${limits.shippingDays} days, window ${limits.windowDays} days, afternoon maximum ${limits.afternoonMaxMinutes} minutes, buffer ${limits.bufferMinutes} minutes, ${limits.minimumDates} minimum dates, blind ${limits.blindMinutes} minutes per opening, single curtain ${limits.singleMinutes} minutes per opening, double curtain ${limits.doubleMinutes} minutes per opening, mesh ${limits.meshMinutes} minutes per panel, and track-only ${limits.trackOnlyMinutes} minutes per opening`;
+}
+
 export function SchedulingLimitsForm({ initialSettings }: Props) {
+  const hydrated = useSyncExternalStore(subscribeToHydration, () => true, () => false);
   const [pending, startTransition] = useTransition();
   const [savedLimits, setSavedLimits] = useState(initialSettings);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -92,7 +149,7 @@ export function SchedulingLimitsForm({ initialSettings }: Props) {
             form.setValue("expectedVersion", result.current.version);
             setSavedLimits(result.current);
             setSaveError(
-              `The saved limits now use shipping ${result.current.shippingDays} days, window ${result.current.windowDays} days, afternoon maximum ${result.current.afternoonMaxMinutes} minutes, buffer ${result.current.bufferMinutes} minutes, and ${result.current.minimumDates} minimum dates. Review your entries before saving again.`,
+              `These scheduling settings are stale because another save completed first. The saved limits now use ${describeSavedLimits(result.current)}. Your entries were left unchanged; review them before saving again.`,
             );
           } else {
             setSaveError(result.error);
@@ -109,9 +166,43 @@ export function SchedulingLimitsForm({ initialSettings }: Props) {
     });
   });
 
+  function renderField(name: EditableField) {
+    const isDuration = durationFields.includes(name as DurationField);
+    return (
+      <FormField
+        key={name}
+        control={form.control}
+        name={name}
+        render={({ field }) => (
+          <FormItem className={name === "minimumDates" ? "sm:col-span-2" : undefined}>
+            <FormLabel>{fieldCopy[name].label}</FormLabel>
+            <FormControl>
+              <Input
+                {...field}
+                type="number"
+                inputMode="numeric"
+                min={isDuration ? 15 : undefined}
+                max={isDuration ? 480 : undefined}
+                step={isDuration ? 15 : 1}
+                disabled={pending || !hydrated}
+                className="min-h-11"
+                onChange={(event) => {
+                  field.onChange(event);
+                  setSaved(false);
+                }}
+              />
+            </FormControl>
+            <FormDescription>{fieldCopy[name].description}</FormDescription>
+            <FormMessage />
+          </FormItem>
+        )}
+      />
+    );
+  }
+
   return (
     <Form {...form}>
-      <form onSubmit={submit} noValidate className="space-y-5 rounded-lg border border-slate-200 bg-white p-4 sm:p-6">
+      <form onSubmit={submit} noValidate aria-busy={pending || !hydrated} className="space-y-5 rounded-lg border border-slate-200 bg-white p-4 sm:p-6">
         <div className="space-y-1">
           <h2 className="text-lg font-semibold text-slate-900">Scheduling limits</h2>
           <p className="text-sm text-slate-600">
@@ -119,37 +210,22 @@ export function SchedulingLimitsForm({ initialSettings }: Props) {
           </p>
         </div>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {editableFields.map((name) => (
-            <FormField
-              key={name}
-              control={form.control}
-              name={name}
-              render={({ field }) => (
-                <FormItem className={name === "minimumDates" ? "sm:col-span-2" : undefined}>
-                  <FormLabel>{fieldCopy[name].label}</FormLabel>
-                  <FormControl>
-                    <Input
-                      {...field}
-                      type="number"
-                      inputMode="numeric"
-                      disabled={pending}
-                      className="min-h-11"
-                      onChange={(event) => {
-                        field.onChange(event);
-                        setSaved(false);
-                      }}
-                    />
-                  </FormControl>
-                  <FormDescription>{fieldCopy[name].description}</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-          ))}
+          {limitFields.map(renderField)}
+        </div>
+        <div className="space-y-4 border-t border-slate-200 pt-4">
+          <div className="space-y-1">
+            <h3 className="text-base font-semibold text-slate-900">Duration rates</h3>
+            <p className="text-sm text-slate-600">
+              Estimated installation minutes for each opening or mesh panel. Existing confirmed bookings keep their saved duration.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            {durationFields.map(renderField)}
+          </div>
         </div>
         {saveError && <p role="alert" className="text-sm text-red-700">{saveError}</p>}
         <div className="flex flex-wrap items-center gap-3">
-          <Button type="submit" disabled={pending || !dirty} className="min-h-11 bg-teal-600 hover:bg-teal-700">
+          <Button type="submit" disabled={pending || !hydrated || !dirty} className="min-h-11 bg-teal-600 hover:bg-teal-700">
             {pending ? "Saving…" : "Save limits"}
           </Button>
           <p role="status" className="text-sm text-slate-700" aria-live="polite">{saved && "Scheduling limits saved."}</p>

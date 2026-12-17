@@ -35,7 +35,7 @@ import { bookCustomer, requestCustomer } from "./customer-booking";
 
 const token = "10000000-0000-4000-8000-000000000001";
 const slot = { date: "2026-06-19", session: "pm" };
-const booked = { date: "2026-06-18", session: "am", version: "2026-06-10T01:02:03.456Z" };
+const booked = { date: "2026-06-18", session: "am", version: "2026-06-10T01:02:03.456Z", durationMinutes: 60, capacityMinutes: 75 };
 const offer = {
   work: { route: "crew", minutes: 90 },
   slots: [slot],
@@ -125,7 +125,7 @@ describe("customer booking", () => {
     );
     expect(inserts.get("fulfilment_arrangements")).toMatchObject({
       address: "Order site", scheduled_at: new Date("2026-06-19T06:00:00Z"), duration_mins: 90,
-      order_id: "order-1", installation_crew_id: "crew-1",
+      order_id: "order-1", installation_crew_id: "crew-1", capacity_duration_mins: 90,
     });
     expect(inserts.get("fulfilment_arrangement_events")).toMatchObject({ event_type: "booked" });
     expect(inserts.get("installation_tasks")).toMatchObject({ note: expect.stringContaining("Customer booked online") });
@@ -137,11 +137,12 @@ describe("customer booking", () => {
 
   it("keeps a live installer token when an explicitly versioned booking is replaced", async () => {
     const { conflictSet, inserts } = setup({ id: "previous", cancelled_at: null, address: "Saved installation address" });
-    mocks.getOffer.mockResolvedValue({ ...offer, booking: booked });
+    mocks.getOffer.mockResolvedValue({ ...offer, work: { ...offer.work, minutes: booked.durationMinutes }, booking: booked });
     await expect(bookCustomer({ token, ...slot, version: booked.version })).resolves.toMatchObject({ ok: true });
     expect(conflictSet.mock.calls[0][0]).not.toHaveProperty("installer_token");
+    expect(conflictSet.mock.calls[0][0]).toMatchObject({ duration_mins: 60, capacity_duration_mins: 75 });
     expect(inserts.get("fulfilment_arrangement_events")).toMatchObject({
-      event_type: "rescheduled", address: "Saved installation address",
+      event_type: "rescheduled", address: "Saved installation address", duration_mins: 60,
     });
     expect(inserts.get("installation_tasks")).toMatchObject({ note: expect.stringContaining("Customer rescheduled online") });
   });

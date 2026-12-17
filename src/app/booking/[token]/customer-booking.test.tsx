@@ -28,7 +28,7 @@ describe("customer booking display", () => {
             work,
             locked: false,
             reason: "no_availability",
-            booking: { date: "2027-01-25", session: "pm", time: "16:45", version: "saved" },
+            booking: { date: "2027-01-25", session: "pm", time: "16:45", version: "saved", durationMinutes: 45, capacityMinutes: 45 },
             minimumDates: 2,
           },
         }}
@@ -37,6 +37,7 @@ describe("customer booking display", () => {
 
     expect(html).toContain("Appointment confirmed");
     expect(html).toContain("4:45 pm Singapore time");
+    expect(html).toContain("Booked for 45 min");
     expect(html).not.toContain("2–3 pm");
     expect(html).not.toContain("No arrival windows available");
     expect(html).toContain("Our team has your preferences. Your appointment is confirmed.");

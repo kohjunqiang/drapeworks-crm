@@ -18,6 +18,11 @@ const installationSettingsRowSchema = z.object({
   afternoon_max_minutes: z.number().int(),
   buffer_minutes: z.number().int(),
   minimum_dates: z.number().int(),
+  blind_minutes: z.number().int(),
+  single_minutes: z.number().int(),
+  double_minutes: z.number().int(),
+  mesh_minutes: z.number().int(),
+  track_only_minutes: z.number().int(),
   version: z.number().int(),
 });
 
@@ -25,7 +30,8 @@ export default async function InstallationBookingSettingsPage() {
   await requireRole(["admin"]);
   const settings = await sql`
     select customer_notice_days, shipping_days, window_days, afternoon_max_minutes,
-           buffer_minutes, minimum_dates, version
+           buffer_minutes, minimum_dates, blind_minutes, single_minutes,
+           double_minutes, mesh_minutes, track_only_minutes, version
       from installation_booking_settings
      where singleton = true
   `.execute(db)
@@ -56,6 +62,11 @@ export default async function InstallationBookingSettingsPage() {
               afternoonMaxMinutes: settings.data.afternoon_max_minutes,
               bufferMinutes: settings.data.buffer_minutes,
               minimumDates: settings.data.minimum_dates,
+              blindMinutes: settings.data.blind_minutes,
+              singleMinutes: settings.data.single_minutes,
+              doubleMinutes: settings.data.double_minutes,
+              meshMinutes: settings.data.mesh_minutes,
+              trackOnlyMinutes: settings.data.track_only_minutes,
               version: settings.data.version,
             }}
           />

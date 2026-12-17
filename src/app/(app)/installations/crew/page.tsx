@@ -98,10 +98,10 @@ function CrewSlot({
   const content = (
     <>
       <span className="flex flex-wrap items-center justify-between gap-x-1 font-semibold">
-        <span>{sessionName(session)}</span>
+        <span>{jobs.length > 0 ? sessionName(session) : session === "am" ? "Morning" : "Afternoon"}</span>
         <span className="text-[11px] font-medium">{label}</span>
       </span>
-      {jobs.length <= 1 && (
+      {jobs.length === 1 && (
         <span className="mt-1 block text-[11px]">
           {jobs[0]?.time ? appointmentClockTime(jobs[0].time) : arrivalWindow(session)}
         </span>

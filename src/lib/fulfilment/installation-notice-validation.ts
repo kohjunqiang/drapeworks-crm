@@ -61,6 +61,24 @@ function integerSetting(message: string, minimum: number, maximum: number) {
   return z.union([numeric, typed], { error: message });
 }
 
+function durationSetting(label: string) {
+  const message = `Enter ${label} as a multiple of 15 minutes from 15 to 480.`;
+  const numeric = z
+    .number({ error: message })
+    .int(message)
+    .min(15, message)
+    .max(480, message)
+    .multipleOf(15, message);
+  const typed = z
+    .string({ error: message })
+    .trim()
+    .min(1, message)
+    .regex(/^\d+$/, message)
+    .transform((value) => Number(value))
+    .pipe(numeric);
+  return z.union([numeric, typed], { error: message });
+}
+
 export const schedulingLimitsSchema = z
   .strictObject({
     shippingDays: integerSetting("Enter shipping days as a whole number from 0 to 90.", 0, 90),
@@ -68,6 +86,11 @@ export const schedulingLimitsSchema = z
     afternoonMaxMinutes: integerSetting("Enter the afternoon limit as a whole number from 1 to 480 minutes.", 1, 480),
     bufferMinutes: integerSetting("Enter the travel and lunch buffer as a whole number from 0 to 240 minutes.", 0, 240),
     minimumDates: integerSetting("Enter minimum dates as a whole number from 2 to 14.", 2, 14),
+    blindMinutes: durationSetting("the blind rate"),
+    singleMinutes: durationSetting("the single-curtain rate"),
+    doubleMinutes: durationSetting("the double-curtain rate"),
+    meshMinutes: durationSetting("the mesh panel rate"),
+    trackOnlyMinutes: durationSetting("the track-only rate"),
     expectedVersion: z
       .number({ error: versionMessage })
       .int(versionMessage)

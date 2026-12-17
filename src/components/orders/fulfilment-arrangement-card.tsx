@@ -26,6 +26,7 @@ import {
 } from "@/lib/actions/fulfilment";
 import { CALENDAR_NOT_CONFIGURED } from "@/lib/calendar/messages";
 import type { GoogleSyncState } from "@/lib/db/schema";
+import type { StaffDurationWarning } from "@/lib/scheduling/staff";
 import { cn } from "@/lib/utils";
 
 type Arrangement = {
@@ -93,27 +94,37 @@ export function FulfilmentArrangementCard({
   const [resetOpen, setResetOpen] = useState(false);
   const [pending, start] = useTransition();
   const [copied, setCopied] = useState(false);
+  const [durationWarning, setDurationWarning] = useState<StaffDurationWarning | null>(null);
   const activeArrangement = arrangement?.cancelled_at ? null : arrangement;
   const initial = activeArrangement
     ? sgInputParts(activeArrangement.scheduled_at)
     : null;
 
-  function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
+  function setBookingOpen(nextOpen: boolean) {
+    setDurationWarning(null);
+    setOpen(nextOpen);
+  }
+
+  function submitBooking(form: HTMLFormElement, confirmation?: string) {
+    const data = new FormData(form);
     start(async () => {
       try {
-        await saveFulfilmentArrangement({
+        const result = await saveFulfilmentArrangement({
           order_id: orderId,
           date: data.get("date"),
           time: data.get("time"),
           duration_mins: data.get("duration_mins"),
           address: data.get("address"),
+          duration_confirmation: confirmation,
         });
+        if (!result.ok) {
+          setDurationWarning(result.warning);
+          return;
+        }
         toast.success(
           activeArrangement ? "Installation rescheduled" : "Installation booked",
         );
-        setOpen(false);
+        setBookingOpen(false);
         router.refresh();
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "Could not save booking");
@@ -274,7 +285,7 @@ export function FulfilmentArrangementCard({
             </Dialog>
           ) : null}
           {canManage ? (
-            <Dialog open={open} onOpenChange={setOpen}>
+            <Dialog open={open} onOpenChange={setBookingOpen}>
               <DialogTrigger className="inline-flex min-h-11 items-center justify-center rounded bg-orange-600 px-3 text-sm font-medium text-white outline-none hover:bg-orange-700 focus-visible:ring-2 focus-visible:ring-orange-500 sm:min-h-8">
                 {activeArrangement ? "Reschedule" : "Arrange installation"}
               </DialogTrigger>
@@ -287,30 +298,59 @@ export function FulfilmentArrangementCard({
                     Saves the booking here, then syncs it to the shared calendar.
                   </DialogDescription>
                 </DialogHeader>
-                <form onSubmit={submit} className="space-y-4">
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div>
-                      <Label htmlFor="fulfilment-date">Date</Label>
-                      <Input id="fulfilment-date" name="date" type="date" required defaultValue={initial?.date} className="mt-1" />
+                <form
+                  onChange={() => setDurationWarning(null)}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!durationWarning && !pending) submitBooking(event.currentTarget);
+                  }}
+                  className="space-y-4"
+                >
+                  <fieldset disabled={pending} className="min-w-0 space-y-4">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div>
+                        <Label htmlFor="fulfilment-date">Date</Label>
+                        <Input id="fulfilment-date" name="date" type="date" required defaultValue={initial?.date} className="mt-1" />
+                      </div>
+                      <div>
+                        <Label htmlFor="fulfilment-time">Time</Label>
+                        <Input id="fulfilment-time" name="time" type="time" required defaultValue={initial?.time} className="mt-1" />
+                      </div>
+                      <div>
+                        <Label htmlFor="fulfilment-duration">Duration (minutes)</Label>
+                        <Input id="fulfilment-duration" name="duration_mins" type="number" min={15} max={480} step={15} required defaultValue={activeArrangement?.duration_mins ?? 60} className="mt-1" />
+                      </div>
                     </div>
                     <div>
-                      <Label htmlFor="fulfilment-time">Time</Label>
-                      <Input id="fulfilment-time" name="time" type="time" required defaultValue={initial?.time} className="mt-1" />
+                      <Label htmlFor="fulfilment-address">Installation address</Label>
+                      <Input id="fulfilment-address" name="address" required defaultValue={activeArrangement?.address ?? defaultAddress} className="mt-1" />
                     </div>
-                    <div>
-                      <Label htmlFor="fulfilment-duration">Duration (minutes)</Label>
-                      <Input id="fulfilment-duration" name="duration_mins" type="number" min={15} max={480} step={15} required defaultValue={activeArrangement?.duration_mins ?? 60} className="mt-1" />
-                    </div>
-                  </div>
-                  <div>
-                    <Label htmlFor="fulfilment-address">Installation address</Label>
-                    <Input id="fulfilment-address" name="address" required defaultValue={activeArrangement?.address ?? defaultAddress} className="mt-1" />
-                  </div>
+                  </fieldset>
                   <p className="text-xs text-slate-500">Times use Singapore time.</p>
+                  {durationWarning ? (
+                    <div id="fulfilment-duration-warning" role="alert" className="space-y-1 rounded-lg border border-slate-300 bg-slate-50 p-3 text-sm text-slate-800">
+                      <p className="font-semibold">This booking exceeds the afternoon limit</p>
+                      <p>
+                        Estimated work is {durationWarning.estimatedMinutes} minutes. You entered {durationWarning.enteredMinutes} minutes.
+                        The afternoon limit is {durationWarning.limitMinutes} minutes.
+                      </p>
+                      <p>Change the booking details or confirm to save this afternoon booking.</p>
+                    </div>
+                  ) : null}
                   <DialogActionBar className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                    <Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={pending}>Cancel</Button>
-                    <Button type="submit" disabled={pending} className="bg-orange-600 text-white hover:bg-orange-700">
-                      {pending ? "Saving…" : activeArrangement ? "Save new time" : "Book installation"}
+                    <Button type="button" variant="ghost" onClick={() => setBookingOpen(false)} disabled={pending} className="min-h-11">Cancel</Button>
+                    <Button
+                      type={durationWarning ? "button" : "submit"}
+                      disabled={pending}
+                      aria-describedby={durationWarning ? "fulfilment-duration-warning" : undefined}
+                      className="min-h-11 bg-orange-600 text-white hover:bg-orange-700"
+                      onClick={(event) => {
+                        if (!durationWarning) return;
+                        const form = event.currentTarget.form;
+                        if (form?.reportValidity()) submitBooking(form, durationWarning.confirmation);
+                      }}
+                    >
+                      {pending ? "Saving…" : durationWarning ? "Confirm and save" : activeArrangement ? "Save new time" : "Book installation"}
                     </Button>
                   </DialogActionBar>
                 </form>

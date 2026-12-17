@@ -14,7 +14,6 @@ import { fits, type Rules, type Slot } from "./rules";
 
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 const INVALID_SESSION_ERROR = "Invalid installation portal session";
-const MIN_INSTALLATION_MINUTES = 30;
 
 type StoredShift = Slot & { available: boolean };
 
@@ -78,12 +77,19 @@ export function crewBufferBlockedSlots(
   jobs: Array<Slot & { minutes: number }>,
   rules: Rules,
 ): Slot[] {
+  const minimumMinutes = Math.min(
+    rules.blindMinutes,
+    rules.singleMinutes,
+    rules.doubleMinutes,
+    rules.meshMinutes,
+    rules.trackOnlyMinutes,
+  );
   const booked = new Set(jobs.map(crewSlotKey));
   const blocked = new Map<string, Slot>();
   for (const job of jobs) {
     const slot: Slot = { date: job.date, session: job.session === "am" ? "pm" : "am" };
     const key = crewSlotKey(slot);
-    if (!booked.has(key) && !fits(slot, MIN_INSTALLATION_MINUTES, jobs, rules)) {
+    if (!booked.has(key) && !fits(slot, minimumMinutes, jobs, rules)) {
       blocked.set(key, slot);
     }
   }

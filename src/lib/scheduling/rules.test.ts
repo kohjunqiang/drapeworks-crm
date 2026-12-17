@@ -47,6 +47,27 @@ describe("estimate", () => {
     });
   });
 
+  it("applies each configured rate independently and excludes opt-out openings", () => {
+    const rates = {
+      blindMinutes: 15,
+      singleMinutes: 30,
+      doubleMinutes: 60,
+      meshMinutes: 90,
+      trackOnlyMinutes: 120,
+    };
+    const blind = window({ blind_type_id: "blind" });
+    const single = window({ night_curtain_type_id: "night" });
+    const double = window({ day_curtain_type_id: "day", night_curtain_type_id: "night" });
+    const track = window({ track_only: true, track_kind: "double" });
+
+    expect(estimate([blind, blind, single, double, track, { ...track, no_installation: true }], 3, rates))
+      .toEqual({
+        minutes: 510,
+        route: "crew",
+        summary: "2 blinds · 1 double curtain · 1 single curtain · 1 double track · 3 mesh panels",
+      });
+  });
+
   it("assigns existing-track hanging to Jason and mixed work to the crew", () => {
     const hanging = window({
       night_curtain_type_id: "night",

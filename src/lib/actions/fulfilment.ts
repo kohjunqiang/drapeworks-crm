@@ -16,7 +16,7 @@ import {
 import { canScheduleInstallation } from "@/lib/fulfilment/status";
 import { reconcileFulfilmentStatus } from "@/lib/logistics/reconcile";
 import { lockSchedule, ready } from "@/lib/scheduling/capacity";
-import { assertStaffBookingCompatible } from "@/lib/scheduling/staff";
+import { assessStaffBooking, type StaffDurationWarning } from "@/lib/scheduling/staff";
 import { refreshShortages } from "@/lib/scheduling/tasks";
 import {
   fulfilmentArrangementCancellationSchema,
@@ -33,12 +33,14 @@ function refresh(orderId: string): void {
   revalidatePath("/orders");
 }
 
-export async function saveFulfilmentArrangement(input: unknown): Promise<void> {
+export async function saveFulfilmentArrangement(input: unknown): Promise<
+  { ok: true } | { ok: false; warning: StaffDurationWarning }
+> {
   const session = await requireRole(["ops", "admin"]);
   const parsed = fulfilmentArrangementSchema.parse(input);
   const scheduledAt = sgInstant(parsed.date, parsed.time);
 
-  const arrangementId = await db.transaction().execute(async (trx) => {
+  const result = await db.transaction().execute(async (trx) => {
     const schedulingReady = await ready(trx);
     if (schedulingReady) {
       await lockSchedule(trx);
@@ -60,17 +62,23 @@ export async function saveFulfilmentArrangement(input: unknown): Promise<void> {
 
     const previousArrangement = await trx
       .selectFrom("fulfilment_arrangements")
-      .select(["id", "cancelled_at"])
+      .select(["id", "cancelled_at", "updated_at"])
       .where("order_id", "=", parsed.order_id)
       .executeTakeFirst();
 
+    let reservedCapacity: { capacity_duration_mins?: number } = {};
     if (schedulingReady) {
-      await assertStaffBookingCompatible(trx, {
+      const assessment = await assessStaffBooking(trx, {
         orderId: parsed.order_id,
         date: parsed.date,
         time: parsed.time,
         durationMinutes: parsed.duration_mins,
+        actorId: session.user.id,
+        arrangementVersion: previousArrangement?.updated_at?.toISOString() ?? null,
+        confirmation: parsed.duration_confirmation,
       });
+      if (assessment.warning) return { warning: assessment.warning };
+      reservedCapacity = { capacity_duration_mins: assessment.capacityMinutes };
     }
 
     const arrangement = await trx
@@ -79,6 +87,7 @@ export async function saveFulfilmentArrangement(input: unknown): Promise<void> {
         order_id: parsed.order_id,
         scheduled_at: scheduledAt,
         duration_mins: parsed.duration_mins,
+        ...reservedCapacity,
         address: parsed.address,
         google_sync_state: "pending",
         google_sync_error: null,
@@ -88,6 +97,7 @@ export async function saveFulfilmentArrangement(input: unknown): Promise<void> {
         conflict.column("order_id").doUpdateSet({
           scheduled_at: scheduledAt,
           duration_mins: parsed.duration_mins,
+          ...reservedCapacity,
           address: parsed.address,
           google_sync_state: "pending",
           google_sync_error: null,
@@ -133,11 +143,13 @@ export async function saveFulfilmentArrangement(input: unknown): Promise<void> {
     if (schedulingReady) {
       await refreshShortages(trx);
     }
-    return arrangement.id;
+    return { arrangementId: arrangement.id };
   });
 
-  await syncFulfilmentArrangement(arrangementId);
+  if (result.warning) return { ok: false, warning: result.warning };
+  await syncFulfilmentArrangement(result.arrangementId);
   refresh(parsed.order_id);
+  return { ok: true };
 }
 
 export async function cancelFulfilmentArrangement(input: unknown): Promise<void> {

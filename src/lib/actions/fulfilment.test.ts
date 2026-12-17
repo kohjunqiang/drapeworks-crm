@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   transaction: vi.fn(),
@@ -174,6 +174,7 @@ const statusEvents = (events: { table: string; values: Record<string, unknown> }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("DATABASE_URL", "postgres://test-confirmation-key");
   mocks.role.mockResolvedValue({ user: { id: "ops-user" }, profile: { role: "ops" } });
   mocks.sync.mockResolvedValue({ ok: true });
   mocks.ready.mockResolvedValue(false);
@@ -189,6 +190,8 @@ beforeEach(() => {
   });
   mocks.refreshShortages.mockResolvedValue(undefined);
 });
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("saveFulfilmentArrangement status reconciliation", () => {
   it("keeps the Delivered & Checked booking behaviour and its audit note", async () => {
@@ -292,11 +295,19 @@ describe("staff installation capacity", () => {
       previousBooking: { cancelled_at: null, installation_crew_id: crewId },
     });
 
-    await saveFulfilmentArrangement({ ...input, time: "14:00", duration_mins: 180 });
+    const booking = { ...input, time: "14:00", duration_mins: 180 };
+    const result = await saveFulfilmentArrangement(booking);
+    expect(result).toMatchObject({ ok: false, warning: { estimatedMinutes: 45, enteredMinutes: 180, limitMinutes: 120 } });
+    expect(captured.insertValues).toBeUndefined();
+    expect(mocks.refreshShortages).not.toHaveBeenCalled();
+    expect(mocks.sync).not.toHaveBeenCalled();
+    if (result.ok) throw new Error("Expected a duration warning");
+    await expect(saveFulfilmentArrangement({ ...booking, duration_confirmation: result.warning.confirmation }))
+      .resolves.toEqual({ ok: true });
 
     expect(mocks.lockSchedule.mock.invocationCallOrder[0]).toBeLessThan(orderLock.mock.invocationCallOrder[0]);
     expect(mocks.jobsFor).toHaveBeenCalledWith(trx, crewId, input.date, input.date, orderId);
-    expect(captured.updateSet).toMatchObject({ duration_mins: 180 });
+    expect(captured.updateSet).toMatchObject({ duration_mins: 180, capacity_duration_mins: 180 });
     expect(captured.updateSet).not.toHaveProperty("installer_token");
     expect(mocks.refreshShortages).toHaveBeenCalledWith(trx);
     expect(mocks.refreshShortages.mock.invocationCallOrder[0]).toBeLessThan(mocks.sync.mock.invocationCallOrder[0]);
@@ -324,6 +335,49 @@ describe("staff installation capacity", () => {
     setup("shipping_sg");
 
     await expect(saveFulfilmentArrangement({ ...input, duration_mins: 15 })).rejects.toThrow("lunch and travel time");
+  });
+
+  it("requires new confirmation for a changed slot, estimate, or limit, including Jason work", async () => {
+    mocks.ready.mockResolvedValue(true);
+    mocks.workFor.mockResolvedValue({ minutes: 135, route: "jason" });
+    const { captured } = setup("shipping_sg");
+    const draft = { ...input, time: "14:00", duration_mins: 45 };
+    const result = await saveFulfilmentArrangement(draft);
+    if (result.ok) throw new Error("Expected a duration warning");
+    const { confirmation } = result.warning;
+
+    for (const change of [{ time: "14:30" }, { date: "2026-09-21" }, { duration_mins: 60 }]) {
+      await expect(saveFulfilmentArrangement({ ...draft, ...change, duration_confirmation: confirmation }))
+        .resolves.toMatchObject({ ok: false, warning: { confirmation: expect.not.stringMatching(confirmation) } });
+    }
+    mocks.workFor.mockResolvedValue({ minutes: 150, route: "jason" });
+    await expect(saveFulfilmentArrangement({ ...draft, duration_confirmation: confirmation }))
+      .resolves.toMatchObject({ ok: false, warning: { estimatedMinutes: 150 } });
+    mocks.workFor.mockResolvedValue({ minutes: 135, route: "jason" });
+    mocks.readRules.mockResolvedValue({ afternoonMaxMinutes: 90, bufferMinutes: 60 });
+    const updated = await saveFulfilmentArrangement({ ...draft, duration_confirmation: confirmation });
+    expect(updated).toMatchObject({ ok: false, warning: { limitMinutes: 90 } });
+    expect(captured.insertValues).toBeUndefined();
+    expect(mocks.jobsFor).not.toHaveBeenCalled();
+
+    if (updated.ok) throw new Error("Expected a duration warning");
+    await expect(saveFulfilmentArrangement({ ...draft, duration_confirmation: updated.warning.confirmation }))
+      .resolves.toEqual({ ok: true });
+    expect(captured.insertValues).toMatchObject({ duration_mins: 45, capacity_duration_mins: 135 });
+  });
+
+  it("rejects a conflicting booking even with a current afternoon confirmation", async () => {
+    mocks.ready.mockResolvedValue(true);
+    const { captured } = setup("shipping_sg");
+    const draft = { ...input, time: "15:00", duration_mins: 135 };
+    const result = await saveFulfilmentArrangement(draft);
+    if (result.ok) throw new Error("Expected a duration warning");
+
+    mocks.jobsFor.mockResolvedValue([{ date: draft.date, session: "pm", minutes: 30 }]);
+    await expect(saveFulfilmentArrangement({ ...draft, duration_confirmation: result.warning.confirmation }))
+      .rejects.toThrow("already has a booking");
+    expect(captured.insertValues).toBeUndefined();
+    expect(mocks.sync).not.toHaveBeenCalled();
   });
 
   it("keeps the legacy path when the schema is absent and fails closed when readiness errors", async () => {

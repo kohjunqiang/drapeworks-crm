@@ -42,6 +42,11 @@ const input = {
   afternoonMaxMinutes: "120",
   bufferMinutes: "60",
   minimumDates: "2",
+  blindMinutes: "30",
+  singleMinutes: "45",
+  doubleMinutes: "45",
+  meshMinutes: "60",
+  trackOnlyMinutes: "45",
   expectedVersion: 7,
 };
 
@@ -51,10 +56,15 @@ const currentRow = {
   afternoon_max_minutes: 120,
   buffer_minutes: 60,
   minimum_dates: 2,
+  blind_minutes: 30,
+  single_minutes: 45,
+  double_minutes: 45,
+  mesh_minutes: 60,
+  track_only_minutes: 45,
   version: 7,
 };
 
-const updatedRow = { ...currentRow, version: 8 };
+const updatedRow = { ...currentRow, double_minutes: 30, version: 8 };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -74,7 +84,7 @@ describe("saveSchedulingLimits", () => {
       .mockResolvedValueOnce({ rows: [currentRow] })
       .mockResolvedValueOnce({ rows: [updatedRow] });
 
-    const result = await saveSchedulingLimits(input);
+    const result = await saveSchedulingLimits({ ...input, doubleMinutes: "30" });
 
     expect(result).toEqual({
       ok: true,
@@ -84,6 +94,11 @@ describe("saveSchedulingLimits", () => {
         afternoonMaxMinutes: 120,
         bufferMinutes: 60,
         minimumDates: 2,
+        blindMinutes: 30,
+        singleMinutes: 45,
+        doubleMinutes: 30,
+        meshMinutes: 60,
+        trackOnlyMinutes: 45,
         version: 8,
       },
     });
@@ -94,6 +109,7 @@ describe("saveSchedulingLimits", () => {
     expect(mocks.sqlStatements).toHaveLength(2);
     expect(mocks.sqlStatements[0]).toContain("for update");
     expect(mocks.sqlStatements[1]).toContain("update installation_booking_settings");
+    expect(mocks.sqlStatements[1]).toContain("double_minutes = ?");
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/admin/installations/settings");
   });
 
@@ -118,6 +134,11 @@ describe("saveSchedulingLimits", () => {
     [{ minimumDates: 15, windowDays: 14 }, "minimum dates"],
     [{ shippingDays: 2.5 }, "shipping days"],
     [{ shippingDays: "2.5" }, "shipping days"],
+    [{ blindMinutes: "" }, "blind rate"],
+    [{ singleMinutes: 0 }, "single-curtain rate"],
+    [{ doubleMinutes: "40" }, "double-curtain rate"],
+    [{ meshMinutes: "15.0" }, "mesh panel rate"],
+    [{ trackOnlyMinutes: 495 }, "track-only rate"],
   ])("rejects invalid input %j before opening a transaction", async (change, label) => {
     const result = await saveSchedulingLimits({ ...input, ...change });
     expect(result).toMatchObject({ ok: false, code: "validation" });
@@ -155,12 +176,12 @@ describe("saveSchedulingLimits", () => {
   });
 
   it("reports an optimistic concurrency conflict with current limits and preserves the write", async () => {
-    mocks.sqlExecute.mockResolvedValueOnce({ rows: [{ ...currentRow, version: 9 }] });
-    const result = await saveSchedulingLimits(input);
+    mocks.sqlExecute.mockResolvedValueOnce({ rows: [{ ...currentRow, version: 9, double_minutes: 60 }] });
+    const result = await saveSchedulingLimits({ ...input, doubleMinutes: "30" });
     expect(result).toMatchObject({
       ok: false,
       code: "conflict",
-      current: { version: 9, shippingDays: 7 },
+      current: { version: 9, shippingDays: 7, doubleMinutes: 60 },
     });
     expect(mocks.sqlExecute).toHaveBeenCalledOnce();
     expect(mocks.refreshShortages).not.toHaveBeenCalled();

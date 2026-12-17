@@ -26,6 +26,7 @@ export const fulfilmentArrangementSchema = z.object({
   date: calendarDate,
   time: clockTime,
   duration_mins: z.coerce.number().int().min(15).max(480).default(60),
+  duration_confirmation: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   address: z.string().trim().min(1, "Installation address is required").max(500),
 });
 

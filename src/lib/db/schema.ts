@@ -764,6 +764,7 @@ export interface FulfilmentArrangements {
   cancellation_reason: string | null;
   cancelled_at: Timestamp | null;
   cancelled_by: string | null;
+  capacity_duration_mins: number | null;
   created_at: Generated<Timestamp>;
   created_by: string | null;
   duration_mins: Generated<number>;
@@ -782,12 +783,17 @@ export interface FulfilmentArrangements {
 
 export interface InstallationBookingSettings {
   afternoon_max_minutes: Generated<number>;
+  blind_minutes: Generated<number>;
   buffer_minutes: Generated<number>;
   created_at: Generated<Timestamp>;
   customer_notice_days: Generated<number>;
+  double_minutes: Generated<number>;
+  mesh_minutes: Generated<number>;
   minimum_dates: Generated<number>;
   shipping_days: Generated<number>;
+  single_minutes: Generated<number>;
   singleton: Generated<boolean>;
+  track_only_minutes: Generated<number>;
   updated_at: Generated<Timestamp>;
   updated_by: string | null;
   version: Generated<number>;

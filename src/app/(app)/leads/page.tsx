@@ -30,6 +30,7 @@ import { BulkLeadBar } from "@/components/leads/bulk-bar";
 import { LeadRowFeedbackProvider } from "@/components/leads/lead-row-feedback";
 import { LeadAnalyticsView } from "@/components/leads/analytics-view";
 import { APPOINTMENT_TRACKING_STARTED_AT, analyticsMonthWindow, calculateLeadAnalytics, calculatePeriodActivity, inclusiveCalendarDays } from "@/lib/leads/analytics";
+import { loadEnquiryCohort } from "@/lib/leads/enquiry-cohort-query";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Leads — Drapeworks CRM" };
@@ -48,33 +49,22 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
     const allTime = p.month === "all";
     const window = analyticsMonthWindow(allTime ? undefined : p.month, today);
     const now = new Date();
-    const availableMonthRows = await db.selectFrom("leads")
-      .select(sql<string>`to_char(first_initiated_at at time zone 'Asia/Singapore', 'YYYY-MM')`.as("month"))
-      .where(liveLeadSql())
-      .where("first_initiated_at", "is not", null)
-      .distinct()
-      .orderBy("month", "desc")
-      .execute();
-    const [closureMonths, financialValues] = await Promise.all([loadClosureMonths(now), loadFinancialValues({ ...(allTime ? {} : { start: window.start, end: window.end }), now })]);
-    const availableMonths = [...new Set([today.slice(0, 7), ...availableMonthRows.map(row => row.month), ...closureMonths.map(row => row.month)])].sort().reverse();
     // Phase 18D: the customer is the lead's identity; leads.name is retiring.
-    let cohortQuery = db.selectFrom("leads")
-      .innerJoin("customers", "customers.id", "leads.customer_id")
-      .select(["leads.id", "customers.name as name", "lead_ref", "funnel_stage", "lead_status", "primary_product", "first_initiated_at"])
-      .where(liveLeadSql())
-      .where("first_initiated_at", "is not", null);
-    if (!allTime) cohortQuery = cohortQuery.where("first_initiated_at", ">=", window.start).where("first_initiated_at", "<", window.end);
-    const cohortLeads = await cohortQuery.execute();
-    const cohortIds = cohortLeads.map(lead => lead.id);
+    const enquiries = await loadEnquiryCohort();
+    const [closureMonths, financialValues] = await Promise.all([loadClosureMonths(now), loadFinancialValues({ ...(allTime ? {} : { start: window.start, end: window.end }), now })]);
+    const enquiryMonths = enquiries.map(enquiry => toSgDate(enquiry.startedAt).slice(0, 7));
+    const availableMonths = [...new Set([today.slice(0, 7), ...enquiryMonths, ...closureMonths.map(row => row.month)])].sort().reverse();
+    const cohortLeads = allTime ? enquiries : enquiries.filter(enquiry => enquiry.startedAt >= window.start && enquiry.startedAt < window.end);
+    const cohortIds = [...new Set(cohortLeads.map(lead => lead.id))];
     const [appointmentEvents, stageEvents, periodAppointmentEvents, periodStageEvents] = await Promise.all([
       db.selectFrom("appointment_events")
-        .select(["id", "lead_id", "event_type", "occurred_at", "is_backfilled"])
+        .select(["id", "lead_id", "cycle", "event_type", "occurred_at", "is_backfilled"])
         .$if(cohortIds.length > 0, query => query.where("lead_id", "in", cohortIds))
         .$if(cohortIds.length === 0, query => query.where(sql<boolean>`false`))
         .where("occurred_at", ">=", APPOINTMENT_TRACKING_STARTED_AT)
         .execute(),
       db.selectFrom("lead_stage_events")
-        .select(["lead_id", "to_stage", "changed_at"])
+        .select(["lead_id", "cycle", "to_stage", "changed_at"])
         .$if(cohortIds.length > 0, query => query.where("lead_id", "in", cohortIds))
         .$if(cohortIds.length === 0, query => query.where(sql<boolean>`false`))
         .where("to_stage", "in", ["Attend Appointment", "Won"])
@@ -86,14 +76,14 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         .execute(),
       db.selectFrom("appointment_events")
         .innerJoin("leads", "leads.id", "appointment_events.lead_id")
-        .select(["appointment_events.id", "appointment_events.lead_id", "event_type", "occurred_at", "is_backfilled"])
+        .select(["appointment_events.id", "appointment_events.lead_id", "appointment_events.cycle", "event_type", "occurred_at", "is_backfilled"])
         .where(liveLeadSql())
         .where("occurred_at", ">=", allTime ? APPOINTMENT_TRACKING_STARTED_AT : window.start)
         .$if(!allTime, query => query.where("occurred_at", "<", window.end))
         .execute(),
       db.selectFrom("lead_stage_events")
         .innerJoin("leads", "leads.id", "lead_stage_events.lead_id")
-        .select(["lead_stage_events.lead_id", "to_stage", "changed_at"])
+        .select(["lead_stage_events.lead_id", "lead_stage_events.cycle", "to_stage", "changed_at"])
         .where(liveLeadSql())
         .where("to_stage", "in", ["Attend Appointment", "Won"])
         // Only real stage moves count: reopened/merged audit rows never do.
@@ -104,8 +94,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         .$if(!allTime, query => query.where("changed_at", "<", window.end))
         .execute(),
     ]);
-    const earliestInitiated = cohortLeads.reduce<Date | null>((earliest, lead) => !earliest || lead.first_initiated_at! < earliest ? lead.first_initiated_at! : earliest, null);
-    const elapsedDays = allTime ? inclusiveCalendarDays(earliestInitiated ? toSgDate(new Date(earliestInitiated)) : null, today) : window.elapsedDays;
+    const earliestEnquiryStart = cohortLeads.reduce<Date | null>((earliest, enquiry) => !earliest || enquiry.startedAt < earliest ? enquiry.startedAt : earliest, null);
+    const elapsedDays = allTime ? inclusiveCalendarDays(earliestEnquiryStart ? toSgDate(earliestEnquiryStart) : null, today) : window.elapsedDays;
     const metrics = calculateLeadAnalytics(cohortLeads, appointmentEvents, stageEvents, elapsedDays);
     const activity = calculatePeriodActivity(periodAppointmentEvents, periodStageEvents);
     return <main className="mx-auto max-w-[1880px] px-4 py-6 sm:px-6 sm:py-8">

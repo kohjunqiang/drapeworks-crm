@@ -1,3 +1,4 @@
+import { financialEnquiryKey } from "./financial-values";
 import type { FunnelStage, PrimaryProduct } from "./funnel-types";
 
 export const APPOINTMENT_TRACKING_STARTED_AT = new Date("2026-09-01T00:00:00+08:00");
@@ -9,11 +10,14 @@ export type AnalyticsLead = {
   funnel_stage: FunnelStage;
   lead_status: string;
   primary_product: PrimaryProduct | null;
+  cycle: number;
+  won: boolean;
 };
 
 export type AnalyticsAppointmentEvent = {
   id: string;
   lead_id: string;
+  cycle: number | null;
   event_type: "booked" | "rescheduled" | "completed" | "cancelled" | "no_show";
   occurred_at: Date | string;
   is_backfilled: boolean;
@@ -21,6 +25,7 @@ export type AnalyticsAppointmentEvent = {
 
 export type AnalyticsStageEvent = {
   lead_id: string;
+  cycle: number | null;
   to_stage: FunnelStage;
   changed_at: Date | string;
 };
@@ -28,6 +33,7 @@ export type AnalyticsStageEvent = {
 export type AnalyticsDrilldownItem = {
   key: string;
   leadId: string;
+  cycle: number;
   name: string;
   leadRef: string;
   occurredAt?: string;
@@ -48,6 +54,7 @@ const CURTAINS_BLINDS_PRODUCTS: ReadonlySet<string> = new Set(["Curtains / Blind
 
 const rate = (numerator: number, denominator: number) => denominator ? Math.round(numerator / denominator * 1000) / 10 : null;
 const instant = (value: Date | string) => new Date(value).getTime();
+const enquiryKey = (leadId: string, cycle: number | null | undefined) => financialEnquiryKey(leadId, cycle ?? 1);
 
 export function calculatePeriodActivity(
   appointmentEvents: AnalyticsAppointmentEvent[],
@@ -58,18 +65,20 @@ export function calculatePeriodActivity(
   // change the month in which that conversion is counted.
   const booked = new Set(stageEvents
     .filter(event => event.to_stage === "Attend Appointment")
-    .map(event => event.lead_id));
+    .map(event => enquiryKey(event.lead_id, event.cycle)));
   const completedAt = new Map<string, number>();
   for (const event of appointmentEvents.filter(event => event.event_type === "completed")) {
+    const key = enquiryKey(event.lead_id, event.cycle);
     const at = instant(event.occurred_at);
-    completedAt.set(event.lead_id, Math.min(completedAt.get(event.lead_id) ?? at, at));
+    completedAt.set(key, Math.min(completedAt.get(key) ?? at, at));
   }
   const attended = new Set(completedAt.keys());
-  const won = new Set(stageEvents.filter(event => event.to_stage === "Won").map(event => event.lead_id));
+  const won = new Set(stageEvents.filter(event => event.to_stage === "Won").map(event => enquiryKey(event.lead_id, event.cycle)));
   const appointmentWins = new Set(stageEvents.filter(event => {
-    const completed = completedAt.get(event.lead_id);
+    const key = enquiryKey(event.lead_id, event.cycle);
+    const completed = completedAt.get(key);
     return event.to_stage === "Won" && completed !== undefined && instant(event.changed_at) >= completed;
-  }).map(event => event.lead_id));
+  }).map(event => enquiryKey(event.lead_id, event.cycle)));
   return {
     booked: booked.size,
     attended: attended.size,
@@ -86,42 +95,44 @@ export function calculateLeadAnalytics(
   stageEvents: AnalyticsStageEvent[],
   elapsedDays: number,
 ) {
-  const leadById = new Map(leads.map(lead => [lead.id, lead]));
+  const leadByKey = new Map(leads.map(lead => [enquiryKey(lead.id, lead.cycle), lead]));
   const trackingStart = APPOINTMENT_TRACKING_STARTED_AT.getTime();
-  const events = appointmentEvents.filter(event => leadById.has(event.lead_id) && instant(event.occurred_at) >= trackingStart);
+  const events = appointmentEvents.filter(event => leadByKey.has(enquiryKey(event.lead_id, event.cycle)) && instant(event.occurred_at) >= trackingStart);
   // Every terminal/reschedule event proves that an appointment existed. This
   // matters for the one-time backfill: an older booking may predate the
   // tracking boundary while its completion was captured after it.
   const trackedStageEvents = stageEvents.filter(event =>
-    leadById.has(event.lead_id) && instant(event.changed_at) >= trackingStart
+    leadByKey.has(enquiryKey(event.lead_id, event.cycle)) && instant(event.changed_at) >= trackingStart
   );
   // Conversion is defined by the lead entering Attend Appointment. Calendar
   // rows remain the source of truth for attendance, cancellation and no-show.
   const booked = new Set(trackedStageEvents
     .filter(event => event.to_stage === "Attend Appointment")
-    .map(event => event.lead_id));
+    .map(event => enquiryKey(event.lead_id, event.cycle)));
   const completedAt = new Map<string, number>();
   for (const event of events.filter(event => event.event_type === "completed")) {
+    const key = enquiryKey(event.lead_id, event.cycle);
     const at = instant(event.occurred_at);
-    completedAt.set(event.lead_id, Math.min(completedAt.get(event.lead_id) ?? at, at));
+    completedAt.set(key, Math.min(completedAt.get(key) ?? at, at));
   }
   const attended = new Set(completedAt.keys());
-  const won = new Set(leads.filter(lead => lead.funnel_stage === "Won" || lead.lead_status === "Closed – Won").map(lead => lead.id));
-  const curtainsBlinds = new Set(leads.filter(lead => lead.primary_product != null && CURTAINS_BLINDS_PRODUCTS.has(lead.primary_product)).map(lead => lead.id));
-  const mesh = new Set(leads.filter(lead => lead.primary_product === "Mesh").map(lead => lead.id));
+  const won = new Set(leads.filter(lead => lead.won).map(lead => enquiryKey(lead.id, lead.cycle)));
+  const curtainsBlinds = new Set(leads.filter(lead => lead.primary_product != null && CURTAINS_BLINDS_PRODUCTS.has(lead.primary_product)).map(lead => enquiryKey(lead.id, lead.cycle)));
+  const mesh = new Set(leads.filter(lead => lead.primary_product === "Mesh").map(lead => enquiryKey(lead.id, lead.cycle)));
   const categorizedProducts = curtainsBlinds.size + mesh.size;
   const orderedWins = new Set(trackedStageEvents.filter(event => {
     if (event.to_stage !== "Won") return false;
-    const completed = completedAt.get(event.lead_id);
+    const key = enquiryKey(event.lead_id, event.cycle);
+    const completed = completedAt.get(key);
     return completed !== undefined && instant(event.changed_at) >= completed;
-  }).map(event => event.lead_id));
-  const detailForLead = (leadId: string, key = leadId, occurredAt?: Date | string): AnalyticsDrilldownItem | null => {
-    const lead = leadById.get(leadId);
-    return lead ? { key, leadId, name: lead.name, leadRef: lead.lead_ref, ...(occurredAt ? { occurredAt: new Date(occurredAt).toISOString() } : {}) } : null;
+  }).map(event => enquiryKey(event.lead_id, event.cycle)));
+  const detailForEnquiry = (enquiryKey: string, key = enquiryKey, occurredAt?: Date | string): AnalyticsDrilldownItem | null => {
+    const lead = leadByKey.get(enquiryKey);
+    return lead ? { key, leadId: lead.id, cycle: lead.cycle, name: lead.name, leadRef: lead.lead_ref, ...(occurredAt ? { occurredAt: new Date(occurredAt).toISOString() } : {}) } : null;
   };
-  const uniqueDetails = (ids: Iterable<string>) => [...ids].map(id => detailForLead(id)).filter((item): item is AnalyticsDrilldownItem => item !== null);
+  const uniqueDetails = (keys: Iterable<string>) => [...keys].map(key => detailForEnquiry(key)).filter((item): item is AnalyticsDrilldownItem => item !== null);
   const eventDetails = (type: AnalyticsAppointmentEvent["event_type"]) => events.filter(event => event.event_type === type)
-    .map(event => detailForLead(event.lead_id, event.id, event.occurred_at))
+    .map(event => detailForEnquiry(enquiryKey(event.lead_id, event.cycle), event.id, event.occurred_at))
     .filter((item): item is AnalyticsDrilldownItem => item !== null);
 
   return {
@@ -147,7 +158,7 @@ export function calculateLeadAnalytics(
     },
     backfilledEventCount: events.filter(event => event.is_backfilled).length,
     details: {
-      leads: uniqueDetails(leads.map(lead => lead.id)),
+      leads: uniqueDetails(leads.map(lead => enquiryKey(lead.id, lead.cycle))),
       booked: uniqueDetails(booked),
       attended: uniqueDetails(attended),
       appointmentWins: uniqueDetails(orderedWins),

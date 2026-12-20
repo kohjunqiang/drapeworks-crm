@@ -496,11 +496,14 @@ function Table({ table, notes }: { table: PoTable; notes: string | null }) {
                     <Text>{row.fabric}</Text>
                     <Text style={styles.blackout}>遮光 / BLACKOUT</Text>
                   </>
-                ) : c === 6 && row.sFoldRemark ? (
+                ) : c === 6 && (row.sFoldRemark || row.sideInstallRemark) ? (
                   <>
                     <Text>{row.opening}</Text>
                     {row.sFoldRemark ? (
                       <Text style={styles.sFoldRemark}>{row.sFoldRemark}</Text>
+                    ) : null}
+                    {row.sideInstallRemark ? (
+                      <Text style={styles.sFoldRemark}>{row.sideInstallRemark}</Text>
                     ) : null}
                   </>
                 ) : (

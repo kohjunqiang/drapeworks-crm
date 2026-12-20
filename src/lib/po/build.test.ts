@@ -994,21 +994,36 @@ describe("buildPos — notes", () => {
     );
   });
 
-  it("opens a blind document's notes with the side-installation instruction", () => {
-    const { pos } = buildPos(input({
-      lines: [line({
-        lineId: "side-blind",
-        kind: "blind",
-        category: "blind",
-        typeLabel: "卷帘",
-        sideInstallation: true,
-      })],
+  it("prints the side-installation instruction only on the affected blind row", () => {
+    const { pos, problems } = buildPos(input({
+      lines: [
+        line({
+          lineId: "plain-blind",
+          kind: "blind",
+          category: "blind",
+          typeLabel: "卷帘",
+          roomPosition: 0,
+        }),
+        line({
+          lineId: "side-blind",
+          kind: "blind",
+          category: "blind",
+          typeLabel: "卷帘",
+          roomPosition: 1,
+          sideInstallation: true,
+        }),
+      ],
     }));
 
-    expect(pos[0].notes).toBe("侧装，需要L型角码");
+    expect(problems).toEqual([]);
+    expect(pos[0].tables[0].rows.map((row) => row.sideInstallRemark)).toEqual([
+      undefined,
+      "侧装，需要L型角码",
+    ]);
+    expect(pos[0].notes).toBeNull();
   });
 
-  it("puts the side-installation instruction ahead of manual notes", () => {
+  it("keeps manual blind notes without adding the side-installation instruction", () => {
     const key = `${RISING.id}:blind`;
     const { pos } = buildPos(input({
       lines: [line({
@@ -1021,10 +1036,36 @@ describe("buildPos — notes", () => {
       notesByDocument: new Map([[key, "Manual note"]]),
     }));
 
-    expect(pos[0].notes).toBe("侧装，需要L型角码\nManual note");
+    expect(pos[0].notes).toBe("Manual note");
+    expect(pos[0].tables[0].rows[0].sideInstallRemark).toBe(
+      "侧装，需要L型角码",
+    );
   });
 
-  it("does not repeat the side-installation instruction already on the document", () => {
+  it.each([
+    ["侧装，需要L型角码\nManual note", "Manual note"],
+    ["  侧装，需要L型角码  \nManual note", "Manual note"],
+    ["侧装，需要L型角码", null],
+  ])(
+    "removes the former document-level side-installation line: %s",
+    (savedNotes, expected) => {
+      const key = `${RISING.id}:blind`;
+      const { pos } = buildPos(input({
+        lines: [line({
+          lineId: "side-blind",
+          kind: "blind",
+          category: "blind",
+          typeLabel: "卷帘",
+          sideInstallation: true,
+        })],
+        notesByDocument: new Map([[key, savedNotes]]),
+      }));
+
+      expect(pos[0].notes).toBe(expected);
+    },
+  );
+
+  it("keeps other blind manual note lines in order around the former side-installation line", () => {
     const key = `${RISING.id}:blind`;
     const { pos } = buildPos(input({
       lines: [line({
@@ -1034,10 +1075,10 @@ describe("buildPos — notes", () => {
         typeLabel: "卷帘",
         sideInstallation: true,
       })],
-      notesByDocument: new Map([[key, "侧装，需要L型角码\nManual note"]]),
+      notesByDocument: new Map([[key, "First note\n侧装，需要L型角码\nSecond note"]]),
     }));
 
-    expect(pos[0].notes).toBe("侧装，需要L型角码\nManual note");
+    expect(pos[0].notes).toBe("First note\nSecond note");
   });
 
   it("leaves a blind document's notes alone without side installation", () => {
@@ -1053,9 +1094,10 @@ describe("buildPos — notes", () => {
     }));
 
     expect(pos[0].notes).toBe("Manual note");
+    expect(pos[0].tables[0].rows[0].sideInstallRemark).toBeUndefined();
   });
 
-  it("does not put the side-installation instruction on a night document", () => {
+  it("does not put the side-installation instruction on a night curtain row or document", () => {
     // Curtains get the phrase through the rail order; the PO notes are not
     // where a night document says it.
     const { pos } = buildPos(input({
@@ -1063,6 +1105,7 @@ describe("buildPos — notes", () => {
     }));
 
     expect(pos[0].notes).toBe("都要绑带");
+    expect(pos[0].tables[0].rows[0].sideInstallRemark).toBeUndefined();
   });
 
   it.each([

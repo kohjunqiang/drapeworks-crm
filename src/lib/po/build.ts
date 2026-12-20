@@ -86,10 +86,10 @@ export type PoLine = {
   /** Whether this curtain uses an S-fold track and needs the supplier remark. */
   sFold: boolean;
   /**
-   * windows.side_installation, carried on the covering. Only a blind document
+   * windows.side_installation, carried on the covering. Only a blind row
    * reads it: side installation needs L-brackets for the whole cut, and a
-   * blind has no rail order to say so, so the document opens its own notes
-   * with the same instruction the rail order prints for curtains.
+   * blind has no rail order to say so, so the row carries the same instruction
+   * the rail order prints for curtains.
    */
   sideInstallation: boolean;
   /** Raw draw direction, used to calculate runners per curtain side. */
@@ -206,6 +206,8 @@ export type PoRow = {
   opening: string;
   /** Red S-fold supplier instruction, printed in this row's Opening cell. */
   sFoldRemark?: string;
+  /** Red side-installation supplier instruction, printed in this row's Opening cell. */
+  sideInstallRemark?: string;
 };
 
 /**
@@ -236,6 +238,18 @@ export function withoutLegacySFoldRemark(
   const remaining = (notes ?? "")
     .split(/\r?\n/)
     .filter((line) => !LEGACY_SFOLD_REMARKS.has(line.trim()))
+    .join("\n")
+    .trim();
+  return remaining || null;
+}
+
+/** Remove the former document-level side-installation line while retaining manual notes. */
+export function withoutLegacySideInstallationRemark(
+  notes: string | null | undefined,
+): string | null {
+  const remaining = (notes ?? "")
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== SIDE_INSTALLATION_NOTE_CN)
     .join("\n")
     .trim();
   return remaining || null;
@@ -583,6 +597,9 @@ function toRow(ready: ReadyLine, room: string, fullnessBps: number): PoRow {
     heightM: cmToM(line.mfgHeightCm),
     opening: ready.openingLabel,
     ...(line.sFold ? { sFoldRemark: sFoldRunnerRemark(line) } : {}),
+    ...(line.kind === "blind" && line.sideInstallation
+      ? { sideInstallRemark: SIDE_INSTALLATION_NOTE_CN }
+      : {}),
   };
 }
 
@@ -616,17 +633,12 @@ function toRows(ready: ReadyLine, room: string, fullnessBps: number): PoRow[] {
 function documentNotes(
   category: LegacyPoCategory,
   existing: string | null | undefined,
-  hasSideInstallation: boolean,
 ): string | null {
   const cleaned = withoutLegacySFoldRemark(existing);
-  const lines = cleaned?.split("\n").map((line) => line.trim()) ?? [];
-  // A blind order has no rail order to carry the L-bracket instruction, so
-  // the document opens its own notes with the same line — first, and once.
-  if (category === "blind" && hasSideInstallation) {
-    return lines.includes(SIDE_INSTALLATION_NOTE_CN)
-      ? cleaned
-      : [SIDE_INSTALLATION_NOTE_CN, ...lines].filter(Boolean).join("\n");
+  if (category === "blind") {
+    return withoutLegacySideInstallationRemark(cleaned);
   }
+  const lines = cleaned?.split("\n").map((line) => line.trim()) ?? [];
   if (category !== "night") return cleaned;
   return lines.includes(NIGHT_CURTAIN_BELT_NOTE)
     ? cleaned
@@ -770,7 +782,6 @@ export function buildPos(input: PoInput): {
     const notes = documentNotes(
       category,
       input.notesByDocument?.get(`${vendorId}:${category}`),
-      ready.some((r) => r.line.sideInstallation),
     );
 
     pos.push({

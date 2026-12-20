@@ -47,6 +47,7 @@ import {
   type EntryOfferState,
 } from "./entry-controls";
 import { isCustomerCollisionRefusal, type CustomerCollisionRefusal } from "@/lib/customers/collision-types";
+import { isStaleDeployError, STALE_DEPLOY_MESSAGE } from "@/lib/action-errors";
 import { LiveQuote } from "./live-quote";
 import { PricingSection } from "./pricing-section";
 import { QuickAddRoomBar, type RoomTemplate } from "./quick-add-room-bar";
@@ -497,6 +498,15 @@ export function ConsultationForm({
           clearDraft();
           return;
         }
+        // A deploy replaced the action this page was built against. Keep the
+        // recovery draft: it is what restores the entries after the reload.
+        if (isStaleDeployError(e)) {
+          toast.error(STALE_DEPLOY_MESSAGE, {
+            action: { label: "Reload", onClick: () => window.location.reload() },
+            duration: Infinity,
+          });
+          return;
+        }
         toast.error(msg || "Save failed");
       }
     });
@@ -557,6 +567,15 @@ export function ConsultationForm({
         const msg = e instanceof Error ? e.message : "";
         if (msg === "NEXT_REDIRECT" || msg.includes("NEXT_REDIRECT")) {
           clearDraft();
+          return;
+        }
+        // A deploy replaced the action this page was built against. Keep the
+        // recovery draft: it is what restores the entries after the reload.
+        if (isStaleDeployError(e)) {
+          toast.error(STALE_DEPLOY_MESSAGE, {
+            action: { label: "Reload", onClick: () => window.location.reload() },
+            duration: Infinity,
+          });
           return;
         }
         toast.error(msg || "Draft save failed");

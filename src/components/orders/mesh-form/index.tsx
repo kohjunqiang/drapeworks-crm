@@ -22,6 +22,7 @@ import {
   type EntryOfferState,
 } from "../consultation-form/entry-controls";
 import { isCustomerCollisionRefusal, type CustomerCollisionRefusal } from "@/lib/customers/collision-types";
+import { isStaleDeployError, STALE_DEPLOY_MESSAGE } from "@/lib/action-errors";
 import type { AppointmentPrefill } from "@/components/orders/consultation-form";
 import {
   formDraftKey,
@@ -334,6 +335,15 @@ export function MeshConsultationForm({
         // here rather than before the call.
         if (msg === "NEXT_REDIRECT" || msg.includes("NEXT_REDIRECT")) {
           clearDraft();
+          return;
+        }
+        // A deploy replaced the action this page was built against. Keep the
+        // recovery draft: it is what restores the entries after the reload.
+        if (isStaleDeployError(e)) {
+          toast.error(STALE_DEPLOY_MESSAGE, {
+            action: { label: "Reload", onClick: () => window.location.reload() },
+            duration: Infinity,
+          });
           return;
         }
         toast.error(msg || failMsg);

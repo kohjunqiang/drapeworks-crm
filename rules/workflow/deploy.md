@@ -19,10 +19,13 @@ Set in the Railway dashboard for the service:
 | `NEXT_PUBLIC_SUPABASE_URL` | ✅ | ✅ | Public; must be passed as Docker ARG too |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | ✅ | ✅ | Public |
 | `NEXT_PUBLIC_SITE_URL` | ✅ | ✅ | Railway domain, used for auth redirects |
+| `ZOHO_TOKEN_ENCRYPTION_KEY` | ✅ | ✅ | Existing Zoho secret; at build it also seeds the server-action key |
 | `SUPABASE_SERVICE_ROLE_KEY` | ❌ | ✅ | Server-only; used by admin client for invites |
 | `PORT` | — | (Railway sets) | Default 3000 |
 
 In Railway, mark the three `NEXT_PUBLIC_*` vars as **build-time variables** in addition to runtime. Next.js inlines them into the client bundle at build time, so they must be present during `npm run build`.
+
+`ZOHO_TOKEN_ENCRYPTION_KEY` must also reach the build (a Docker `ARG`). The builder stage derives `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` from it, so server-action IDs stay the same across deploys and pages already open keep working; Next bakes the key into the build, so runtime needs no extra variable. A `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` build arg, if set, overrides the derivation. Without either, Next makes a random key and every deploy breaks open pages. Rotating the Zoho key changes the action IDs once.
 
 ## Dockerfile principles
 

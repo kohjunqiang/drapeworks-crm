@@ -119,10 +119,13 @@ npm run calendar:consent             # mint GOOGLE_OAUTH_REFRESH_TOKEN (prints a
 npx shadcn@latest add <component>    # add a primitive
 
 # Docker (verify locally before Railway)
+# ZOHO_TOKEN_ENCRYPTION_KEY seeds the server-action key (stable action IDs);
+# optional locally. --build-arg NEXT_SERVER_ACTIONS_ENCRYPTION_KEY=... overrides it.
 docker build \
   --build-arg NEXT_PUBLIC_SUPABASE_URL=$NEXT_PUBLIC_SUPABASE_URL \
   --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY=$NEXT_PUBLIC_SUPABASE_ANON_KEY \
   --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 \
+  --build-arg ZOHO_TOKEN_ENCRYPTION_KEY=$ZOHO_TOKEN_ENCRYPTION_KEY \
   -t drapeworks-crm:test .
 docker run --rm -p 3000:3000 --env-file .env drapeworks-crm:test
 ```

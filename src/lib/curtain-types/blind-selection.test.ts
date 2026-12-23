@@ -22,11 +22,24 @@ function option(over: Partial<BlindSelectableOption> & Pick<BlindSelectableOptio
 
 describe("blind series-first selection", () => {
   const options = [
-    option({ id: "small", catalogueGroupKey: "venetian-maple-vb-polymer-2-5cm" }),
-    option({ id: "medium", catalogueGroupKey: "venetian-maple-vb-polymer-3-5cm" }),
+    option({ id: "small", catalogueGroupKey: "venetian-maple-vb-polymer-2-5cm", catalogueGroupLabel: "Venetian — Maple VB Polymer 2.5cm" }),
+    option({ id: "medium", catalogueGroupKey: "venetian-maple-vb-polymer-3-5cm", catalogueGroupLabel: "Venetian — Maple VB Polymer 3.5cm" }),
     option({ id: "legacy", seriesId: "legacy-pricing", seriesName: "Roller Blind" }),
-    option({ id: "dead", catalogueGroupKey: "combi", isActive: false }),
+    option({ id: "dead", catalogueGroupKey: "combi", catalogueGroupLabel: "Combi", isActive: false }),
   ];
+
+  it("isolates a new catalogue group even when it shares pricing", () => {
+    const added = option({
+      id: "new-blind",
+      catalogueGroupKey: "new",
+      catalogueGroupLabel: "New blinds",
+      seriesId: "legacy-pricing",
+    });
+    const all = [...options, added];
+    expect(blindGroupOptions(all, undefined)).toContainEqual({ value: "new", label: "New blinds" });
+    expect(blindProductsForGroup(all, "new", undefined)).toEqual([added]);
+    expect(shouldClearBlindProductOnGroupChange(added, "legacy-series:legacy-pricing", added.id)).toBe(true);
+  });
 
   it("keeps canonical and legacy groups distinct", () => {
     expect(blindGroupOptions(options, undefined)).toEqual([

@@ -6,11 +6,18 @@
 // filters the product list. Clearing a series clears only an incompatible
 // product on the SAME layer — never the other layer or window.
 
-import { friendlySeriesName } from "./manifest";
-
-export type SeriesSelectableOption = {
-  id: string;
+type CurtainGroupIdentity = {
   seriesId: string | null;
+  catalogueGroupKey?: string | null;
+};
+
+export function curtainOptionGroupKey(option?: CurtainGroupIdentity) {
+  return option?.catalogueGroupKey ?? option?.seriesId;
+}
+
+export type SeriesSelectableOption = CurtainGroupIdentity & {
+  id: string;
+  catalogueGroupLabel?: string | null;
   seriesName: string | null;
   isActive: boolean;
 };
@@ -18,7 +25,7 @@ export type SeriesSelectableOption = {
 export type SeriesOption = { value: string; label: string };
 
 /**
- * Distinct series for one Day/Night layer, in the order the (manifest-sorted)
+ * Distinct series for one Day/Night layer, in the order the catalogue-sorted
  * options first present them. Built from ACTIVE products — a series with no
  * sellable product is not a real choice — plus the series of the currently
  * selected product when that product is discontinued, so the saved selection
@@ -31,12 +38,12 @@ export function seriesOptionsForLayer<T extends SeriesSelectableOption>(
   const seen = new Set<string>();
   const out: SeriesOption[] = [];
   for (const o of options) {
-    if (!o.seriesId || (!o.isActive && o.id !== selectedId)) continue;
-    if (seen.has(o.seriesId)) continue;
-    seen.add(o.seriesId);
+    const key = curtainOptionGroupKey(o);
+    if (!key || (!o.isActive && o.id !== selectedId) || seen.has(key)) continue;
+    seen.add(key);
     out.push({
-      value: o.seriesId,
-      label: friendlySeriesName(o.seriesName ?? ""),
+      value: key,
+      label: (o.catalogueGroupLabel ?? o.seriesName ?? "").replace(/\s*\(day\)\s*$/i, ""),
     });
   }
   return out;
@@ -44,7 +51,7 @@ export function seriesOptionsForLayer<T extends SeriesSelectableOption>(
 
 /**
  * Products pickable inside a chosen series: active rows only, in the option
- * array's (manifest) order. The currently-selected product is appended when
+ * array's catalogue order. The currently-selected product is appended when
  * it is discontinued so the saved value can render — it is the caller's own
  * selection, never a new pick, so it lands at the END of the list.
  */
@@ -53,12 +60,12 @@ export function productsForSeries<T extends SeriesSelectableOption>(
   seriesId: string,
   selectedId: string | undefined,
 ): T[] {
-  const active = options.filter((o) => o.seriesId === seriesId && o.isActive);
+  const active = options.filter((o) => curtainOptionGroupKey(o) === seriesId && o.isActive);
   const selected = options.find((o) => o.id === selectedId);
   if (
     selected &&
     !selected.isActive &&
-    selected.seriesId === seriesId &&
+    curtainOptionGroupKey(selected) === seriesId &&
     !active.some((o) => o.id === selected.id)
   ) {
     return [...active, selected];
@@ -72,11 +79,11 @@ export function productsForSeries<T extends SeriesSelectableOption>(
  * caller) or the product belongs to it.
  */
 export function selectionCompatibleWithSeries(
-  selected: { seriesId: string | null } | undefined,
+  selected: CurtainGroupIdentity | undefined,
   seriesId: string,
 ): boolean {
   if (!selected) return true;
-  return selected.seriesId === seriesId;
+  return curtainOptionGroupKey(selected) === seriesId;
 }
 
 /**

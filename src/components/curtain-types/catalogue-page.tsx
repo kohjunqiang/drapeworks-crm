@@ -5,16 +5,7 @@ import {
 import Link from "next/link";
 
 import type { CurtainProductLine } from "@/lib/db/schema";
-import {
-  blindCanonicalDisplayLabel,
-  blindGroupLabel,
-  blindCatalogueOrdinal,
-  compareBlindCatalogueRows,
-} from "@/lib/curtain-types/blind-manifest";
-import {
-  catalogueOrdinal,
-  compareCatalogueRows,
-} from "@/lib/curtain-types/manifest";
+import { catalogueDisplayRows } from "@/lib/curtain-types/catalogue-display";
 import {
   loadSeriesForCatalogue,
   signCurtainTypePhotoUrls,
@@ -48,7 +39,7 @@ export async function CataloguePage({
 }: {
   productLine: CurtainProductLine;
 }) {
-  const [rows, series, vendors] = await Promise.all([
+  const [products, series, vendors] = await Promise.all([
     db
       .selectFrom("curtain_types")
       // innerJoin, not left: the product line lives on the series, so a type
@@ -58,7 +49,12 @@ export async function CataloguePage({
       .innerJoin("curtain_series", "curtain_series.id", "curtain_types.series_id")
       // Pricing is inherited from the series' chosen vendor.
       .leftJoin("vendors", "vendors.id", "curtain_series.vendor_id")
+      .leftJoin("catalogue_groups", "catalogue_groups.key", "curtain_types.catalogue_group_key")
       .select([
+        "catalogue_groups.label as catalogue_group_label",
+        "catalogue_groups.sort_order as catalogue_sort_order",
+        "curtain_types.catalogue_position",
+        "curtain_types.catalogue_display_label",
         "curtain_types.id as id",
         "curtain_types.label as label",
         "curtain_types.category as category",
@@ -69,70 +65,28 @@ export async function CataloguePage({
         "curtain_types.series_index as series_index",
         "curtain_types.page as page",
         "curtain_series.name as series_name",
+        "curtain_series.product_line as product_line",
         "curtain_series.cost_rmb_cents as cost_rmb_cents",
         "curtain_series.sale_sgd_cents as sale_sgd_cents",
         "vendors.name as vendor_name",
       ])
       .where("curtain_series.product_line", "=", productLine)
-      .orderBy("curtain_series.name", "asc")
-      .orderBy("curtain_types.series_index", "asc")
-      .orderBy("curtain_types.label", "asc")
       .execute(),
     loadSeriesForCatalogue(productLine),
     loadActiveVendorOptions(),
   ]);
 
-  // The curtain tab lists products in the supplied catalogue sequence; rows
-  // not in the manifest (and the whole blinds tab) keep the existing
-  // name/index/label ordering.
-  if (productLine === "curtain") {
-    rows.sort((a, b) =>
-      compareCatalogueRows(
-        {
-          category: a.category,
-          seriesName: a.series_name,
-          seriesIndex: a.series_index,
-          label: a.label,
-        },
-        {
-          category: b.category,
-          seriesName: b.series_name,
-          seriesIndex: b.series_index,
-          label: b.label,
-        },
-      ),
-    );
-  } else {
-    rows.sort((a, b) =>
-      compareBlindCatalogueRows(
-        {
-          groupKey: a.catalogue_group_key,
-          seriesName: a.series_name,
-          seriesIndex: a.series_index,
-          label: blindCanonicalDisplayLabel({ id: a.id, label: a.label }),
-        },
-        {
-          groupKey: b.catalogue_group_key,
-          seriesName: b.series_name,
-          seriesIndex: b.series_index,
-          label: blindCanonicalDisplayLabel({ id: b.id, label: b.label }),
-        },
-      ),
-    );
-  }
+  const rows = catalogueDisplayRows(products);
 
   const paths = rows.map((r) => r.photo_path).filter((p): p is string => !!p);
   const urls = await signCurtainTypePhotoUrls(paths);
 
   const curtainTypes: CurtainTypeRow[] = rows.map((r) => ({
     id: r.id,
-    label:
-      productLine === "blind"
-        ? blindCanonicalDisplayLabel({ id: r.id, label: r.label })
-        : r.label,
+    label: r.display_label,
     raw_label: r.label,
     catalogue_group_key: r.catalogue_group_key,
-    catalogue_group_label: blindGroupLabel(r.catalogue_group_key),
+    catalogue_group_label: r.catalogue_group_label,
     category: r.category,
     status: r.status,
     photo_path: r.photo_path,
@@ -140,13 +94,7 @@ export async function CataloguePage({
     series_id: r.series_id,
     series_name: r.series_name,
     series_index: r.series_index,
-    display_index:
-      productLine === "blind"
-        ? blindCatalogueOrdinal(
-            r.catalogue_group_key,
-            blindCanonicalDisplayLabel({ id: r.id, label: r.label }),
-          ) ?? r.series_index
-        : catalogueOrdinal(r.category, r.series_name, r.label) ?? r.series_index,
+    display_index: r.display_index,
     page: r.page,
     // Inherited from the series (read-only here).
     vendor_name: r.vendor_name,

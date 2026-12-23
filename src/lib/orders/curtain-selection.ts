@@ -7,8 +7,8 @@
 // else (new window, different window, changed value) is rejected.
 //
 // The series fields are transient picker state: when a payload declares one,
-// it must be an ACTIVE curtain series that actually owns the chosen product
-// — a mismatched or fabricated pair is rejected — and a chosen series with
+// it must match the product's catalogue group. Curtains also require an
+// active physical pricing series. A chosen series with
 // no product is an incomplete layer, also rejected. Payloads that omit the
 // fields entirely are the legacy shape: the product's own series is implied
 // and no series check applies.
@@ -16,7 +16,7 @@
 // Pure so it is unit-testable; the caller does the lookups inside the write
 // transaction, under the catalogue SHARE lock.
 
-import { effectiveBlindGroupKey } from "@/lib/curtain-types/blind-manifest";
+import { effectiveBlindGroupKey } from "@/lib/curtain-types/group-key";
 
 export type SelectionField =
   | "day_curtain_type_id"
@@ -166,7 +166,7 @@ export function findSelectionViolations(
       }
       return;
     }
-    if (facts.seriesId !== declaredSeriesId) {
+    if ((facts.catalogueGroupKey ?? facts.seriesId) !== declaredSeriesId) {
       violations.push({
         windowId: win.id,
         field,
@@ -176,9 +176,8 @@ export function findSelectionViolations(
       });
       return;
     }
-    // A declared curtain series must be a live, pickable one — except when it is just
-    // the home of an archived product legitimately retained on this window.
-    const seriesFacts = seriesById.get(declaredSeriesId);
+    // A group can reuse a different physical series for pricing.
+    const seriesFacts = facts.seriesId ? seriesById.get(facts.seriesId) : undefined;
     if ((!seriesFacts || !seriesFacts.isActive) && !isRetainedArchived) {
       violations.push({
         windowId: win.id,

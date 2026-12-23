@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  curtainOptionGroupKey,
   effectiveSeriesId,
   productsForSeries,
   selectionCompatibleWithSeries,
@@ -24,6 +25,25 @@ const opt = (partial: Partial<Opt>): Opt => ({
 });
 
 describe("seriesOptionsForLayer", () => {
+  it("uses the catalogue group for picks and draft recovery despite shared pricing", () => {
+    const legacy = opt({ id: "a", seriesId: "s", seriesName: "Original" });
+    const added = {
+      ...legacy,
+      id: "b",
+      catalogueGroupKey: "new",
+      catalogueGroupLabel: "New range (Day)",
+    };
+    const options = [legacy, added];
+    expect(seriesOptionsForLayer(options, undefined)).toEqual([
+      { value: "s", label: "Original" },
+      { value: "new", label: "New range" },
+    ]);
+    expect(productsForSeries(options, "new", undefined)).toEqual([added]);
+    expect(selectionCompatibleWithSeries(added, "s")).toBe(false);
+    expect(effectiveSeriesId("", curtainOptionGroupKey(added))).toBe("new");
+    expect(effectiveSeriesId("s", curtainOptionGroupKey(added))).toBe("s");
+  });
+
   it("dedupes series in first-appearance order with friendly names", () => {
     const options: Opt[] = [
       opt({ id: "a", seriesId: "s-day-ess", seriesName: "Essential (Day)" }),

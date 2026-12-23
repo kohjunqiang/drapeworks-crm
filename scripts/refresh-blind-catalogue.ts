@@ -246,6 +246,10 @@ export async function reconcileBlindApply(
     return await db.transaction().execute(async (trx) => {
       await sql`select pg_advisory_xact_lock(hashtext('refresh-blind-catalogue'))`.execute(trx);
       await sql`lock table public.curtain_types, public.curtain_series in share row exclusive mode`.execute(trx);
+      const { rows: [state] } = await sql<{ installed: boolean }>`
+        select to_regclass('public.catalogue_groups') is not null as installed
+      `.execute(trx);
+      if (state.installed) throw new Error("Catalogue is DB-managed. See docs/catalogue-db-patches.md");
       const [before, preservationBefore] = await Promise.all([
         loadBlindCatalogueState(trx),
         loadPreservationSnapshot(trx),

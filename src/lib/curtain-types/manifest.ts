@@ -1,16 +1,11 @@
-// Authoritative curtain catalogue — the 2026-12 supplier refresh.
+// Frozen curtain snapshot for the one-time DB bootstrap and historical tests.
 //
 // Rows are verbatim: labels keep the supplier's original text (internal
 // spacing, variant characters and all) and array order is the supplied
 // DISPLAY order, not lexical/code ordering (e.g. Ultimate lists 104-11 and
 // 104-12 before 104-8; Signature interleaves 1288/154/163 ranges).
 //
-// Single source of truth for:
-//  - the operator reconciliation command (scripts/refresh-curtain-catalogue.ts)
-//  - display ordering in the admin catalogue and the consultation pickers
-//
-// Deliberately NOT a migration or app-startup seed: the database is only
-// reconciled to this list by the explicit operator command.
+// For all future changes see docs/catalogue-db-patches.md.
 //
 // Series names below are the EXISTING curtain_series.name values (Day series
 // carry their "(Day)" suffix in the DB); prices and ids are untouched.

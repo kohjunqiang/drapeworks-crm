@@ -13,6 +13,7 @@ import {
   shouldClearBlindProductOnGroupChange,
 } from "@/lib/curtain-types/blind-selection";
 import {
+  curtainOptionGroupKey,
   effectiveSeriesId,
   productsForSeries,
   selectionCompatibleWithSeries,
@@ -48,9 +49,9 @@ export type CurtainTypeOption = {
   saleSgdCents: number | null;
   // Series name alone, for the live quote's cost breakdown.
   seriesName: string | null;
-  // Series identity — the curtain series-first pickers group on this.
+  // Physical pricing series and independent picker group.
   seriesId: string | null;
-  // Independent blind catalogue key; null before the explicit refresh.
+  catalogueGroupLabel?: string | null;
   catalogueGroupKey: string | null;
   // False on an archived row included because a saved window still selects
   // it: rendered as Discontinued on that window, pickable nowhere.
@@ -393,10 +394,12 @@ export function WindowFields({
     : undefined;
   // The field is authoritative; a selected product's own series fills in only
   // for payloads that predate the field (legacy drafts, template copies).
-  const daySeriesId = effectiveSeriesId(daySeriesField, daySelected?.seriesId);
+  const dayImpliedSeries = curtainOptionGroupKey(daySelected);
+  const nightImpliedSeries = curtainOptionGroupKey(nightSelected);
+  const daySeriesId = effectiveSeriesId(daySeriesField, dayImpliedSeries);
   const nightSeriesId = effectiveSeriesId(
     nightSeriesField,
-    nightSelected?.seriesId,
+    nightImpliedSeries,
   );
   const blindSelected = blindId
     ? blindOptions.find((option) => option.id === blindId)
@@ -413,8 +416,6 @@ export function WindowFields({
   // never a choice (None clears the product; a product can't be picked
   // without a series), so write the implied series back — displayed and
   // submitted state stay aligned.
-  const dayImpliedSeries = daySelected?.seriesId;
-  const nightImpliedSeries = nightSelected?.seriesId;
   useEffect(() => {
     if (dayImpliedSeries && seriesFieldNeedsHeal(daySeriesField, dayImpliedSeries)) {
       setValue(`${base}.day_series_id`, dayImpliedSeries, {
@@ -491,14 +492,14 @@ export function WindowFields({
   // self-heals a payload that arrived without the field — and clears the
   // "select a curtain" error now that the layer is complete.
   function onDayProductPicked(next: string) {
-    const series = dayTypes.find((o) => o.id === next)?.seriesId;
+    const series = curtainOptionGroupKey(dayTypes.find((o) => o.id === next));
     if (next && series && series !== daySeriesField) {
       setValue(`${base}.day_series_id`, series, { shouldDirty: true });
     }
     clearErrors(`${base}.day_curtain_type_id`);
   }
   function onNightProductPicked(next: string) {
-    const series = nightTypes.find((o) => o.id === next)?.seriesId;
+    const series = curtainOptionGroupKey(nightTypes.find((o) => o.id === next));
     if (next && series && series !== nightSeriesField) {
       setValue(`${base}.night_series_id`, series, { shouldDirty: true });
     }

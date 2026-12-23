@@ -173,8 +173,8 @@ const SERIES_FIELDS = ["day_series_id", "night_series_id"] as const;
 
 // Reject catalogue selections a picker could never produce. An archived
 // curtain type is allowed ONLY where it was already persisted (unchanged on
-// its own window); a declared series must be a live one that owns the chosen
-// product. The pickers are the UX, this is the guarantee.
+// its own window). A declared group must match the product, and curtain
+// pricing still depends on the physical series.
 //
 // Everything here runs INSIDE the write transaction on `trx`: the catalogue
 // SHARE lock freezes curtain_types/curtain_series for the whole validate +
@@ -255,52 +255,41 @@ async function assertCurtainSelectionsAllowed(
     return;
   }
 
-  const [typeRows, seriesRows] = await Promise.all([
-    typeIds.length
-      ? trx
-          .selectFrom("curtain_types")
-          .leftJoin(
-            "curtain_series",
-            "curtain_series.id",
-            "curtain_types.series_id",
-          )
-          .select([
-            "curtain_types.id as id",
-            "curtain_types.status as status",
-            "curtain_types.series_id as series_id",
-            "curtain_types.catalogue_group_key as catalogue_group_key",
-            "curtain_types.category as category",
-            "curtain_series.product_line as product_line",
-          ])
-          .where("curtain_types.id", "in", typeIds)
-          .execute()
-      : Promise.resolve([]),
-    seriesIds.length
-      ? trx
-          .selectFrom("curtain_series")
-          .select(["id", "is_active", "product_line"])
-          .where("id", "in", seriesIds)
-          .execute()
-      : Promise.resolve([]),
-  ]);
-  const typeById = new Map<string, CurtainTypeFacts>(
-    typeRows.map((r) => [
-      r.id,
-      {
-        status: r.status,
-        seriesId: r.series_id,
-        catalogueGroupKey: r.catalogue_group_key,
-        category: r.category,
-        productLine: r.product_line,
-      },
-    ]),
-  );
-  const seriesById = new Map<string, SeriesFacts>(
-    seriesRows.map((r) => [
-      r.id,
-      { isActive: r.is_active, productLine: r.product_line },
-    ]),
-  );
+  // Read the physical pricing series under the same lock as the selected
+  // product. Declared picker group UUIDs need not be pricing series IDs.
+  const typeRows = typeIds.length
+    ? await trx
+        .selectFrom("curtain_types")
+        .leftJoin("curtain_series", "curtain_series.id", "curtain_types.series_id")
+        .select([
+          "curtain_types.id as id",
+          "curtain_types.status as status",
+          "curtain_types.series_id as series_id",
+          "curtain_types.catalogue_group_key as catalogue_group_key",
+          "curtain_types.category as category",
+          "curtain_series.product_line as product_line",
+          "curtain_series.is_active as series_active",
+        ])
+        .where("curtain_types.id", "in", typeIds)
+        .execute()
+    : [];
+  const typeById = new Map<string, CurtainTypeFacts>();
+  const seriesById = new Map<string, SeriesFacts>();
+  for (const row of typeRows) {
+    typeById.set(row.id, {
+      status: row.status,
+      seriesId: row.series_id,
+      catalogueGroupKey: row.catalogue_group_key,
+      category: row.category,
+      productLine: row.product_line,
+    });
+    if (row.series_id) {
+      seriesById.set(row.series_id, {
+        isActive: row.series_active === true,
+        productLine: row.product_line,
+      });
+    }
+  }
   const violations = findSelectionViolations(
     rooms,
     typeById,

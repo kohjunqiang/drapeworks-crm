@@ -2,16 +2,7 @@ import "server-only";
 
 import { cache } from "react";
 
-import {
-  blindCanonicalDisplayLabel,
-  blindOptionDisplayLabel,
-  compareBlindCatalogueRows,
-} from "@/lib/curtain-types/blind-manifest";
-import {
-  catalogueOrdinal,
-  compareCatalogueRows,
-} from "@/lib/curtain-types/manifest";
-import { formatCurtainOptionLabel } from "@/lib/curtain-types/series";
+import { catalogueDisplayRows, catalogueOptionLabel } from "@/lib/curtain-types/catalogue-display";
 import type { CurtainCategory, CurtainProductLine } from "@/lib/db/schema";
 import { db } from "@/lib/db/kysely";
 import { centsToDisplay } from "@/lib/money";
@@ -87,12 +78,10 @@ export type CurtainTypeOptionRow = {
   // breakdown can name what the goods are. `label` above has it baked into a
   // longer display string and can't be split back out reliably.
   seriesName: string | null;
-  // Series identity — the consultation form's series-first picker groups on
-  // this; the name alone can't be trusted (Day and Night both have an
-  // "Essential"-rendering series).
+  // Physical pricing series and independent picker group.
   seriesId: string | null;
-  // Independent blind catalogue-group key; null on curtains and pre-refresh rows.
   catalogueGroupKey: string | null;
+  catalogueGroupLabel?: string | null;
   // False when the row was included via includeIds despite being Archived —
   // the pickers show it as Discontinued on the window that already holds it.
   isActive: boolean;
@@ -108,10 +97,15 @@ export type CurtainTypeOptionRow = {
 export async function loadActiveCurtainTypeOptions(
   includeIds: string[] = [],
 ): Promise<CurtainTypeOptionRow[]> {
-  const rows = await db
+  const products = await db
     .selectFrom("curtain_types")
     .leftJoin("curtain_series", "curtain_series.id", "curtain_types.series_id")
+    .leftJoin("catalogue_groups", "catalogue_groups.key", "curtain_types.catalogue_group_key")
     .select([
+      "catalogue_groups.label as catalogue_group_label",
+      "catalogue_groups.sort_order as catalogue_sort_order",
+      "curtain_types.catalogue_position",
+      "curtain_types.catalogue_display_label",
       "curtain_types.id as id",
       "curtain_types.label as label",
       "curtain_types.category as category",
@@ -134,45 +128,9 @@ export async function loadActiveCurtainTypeOptions(
           ])
         : eb("curtain_types.status", "=", "Active"),
     )
-    .orderBy("curtain_series.name", "asc")
-    .orderBy("curtain_types.series_index", "asc")
-    .orderBy("curtain_types.label", "asc")
     .execute();
 
-  // Supplied catalogue sequence wins over the legacy name/index ordering;
-  // products not in the manifest append in that same deterministic order.
-  rows.sort((a, b) => {
-    if ((a.product_line ?? "curtain") === "blind" || (b.product_line ?? "curtain") === "blind") {
-      return compareBlindCatalogueRows(
-        {
-          groupKey: a.catalogue_group_key,
-          seriesName: a.series_name,
-          seriesIndex: a.series_index,
-          label: blindCanonicalDisplayLabel({ id: a.id, label: a.label }),
-        },
-        {
-          groupKey: b.catalogue_group_key,
-          seriesName: b.series_name,
-          seriesIndex: b.series_index,
-          label: blindCanonicalDisplayLabel({ id: b.id, label: b.label }),
-        },
-      );
-    }
-    return compareCatalogueRows(
-      {
-        category: a.category,
-        seriesName: a.series_name,
-        seriesIndex: a.series_index,
-        label: a.label,
-      },
-      {
-        category: b.category,
-        seriesName: b.series_name,
-        seriesIndex: b.series_index,
-        label: b.label,
-      },
-    );
-  });
+  const rows = catalogueDisplayRows(products);
 
   const urls = await signCurtainTypePhotoUrls(
     rows.map((r) => r.photo_path).filter((p): p is string => !!p),
@@ -180,18 +138,7 @@ export async function loadActiveCurtainTypeOptions(
 
   return rows.map((r) => ({
     id: r.id,
-    label:
-      (r.product_line ?? "curtain") === "blind"
-        ? blindOptionDisplayLabel({ id: r.id, label: r.label, page: r.page })
-        : formatCurtainOptionLabel({
-            series: r.series_name,
-            // Visible numbering follows the supplied sequence (per-series 1..N);
-            // the stable DB series_index stays the fallback for unlisted rows.
-            index:
-              catalogueOrdinal(r.category, r.series_name, r.label) ?? r.series_index,
-            page: r.page,
-            label: r.label,
-          }),
+    label: catalogueOptionLabel(r),
     category: r.category,
     productLine: r.product_line ?? "curtain",
     photoUrl: r.photo_path ? (urls.get(r.photo_path) ?? null) : null,
@@ -200,6 +147,7 @@ export async function loadActiveCurtainTypeOptions(
     seriesName: r.series_name,
     seriesId: r.series_id,
     catalogueGroupKey: r.catalogue_group_key,
+    catalogueGroupLabel: r.catalogue_group_label,
     isActive: r.status === "Active",
   }));
 }

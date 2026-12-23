@@ -52,6 +52,24 @@ const check = (
 ) => findSelectionViolations(rooms, types, series, byWindow);
 
 describe("findSelectionViolations", () => {
+  it("checks the declared group separately from its physical pricing series", () => {
+    const group = "bbbbbbbb-0000-0000-0000-000000000012";
+    const grouped = new Map(types);
+    grouped.set(DAY, { ...types.get(DAY)!, catalogueGroupKey: group });
+    const validate = (day_series_id: string, pricing = series) =>
+      findSelectionViolations(
+        [room([{ variant: "regular", day_curtain_type_id: DAY, day_series_id }])],
+        grouped,
+        pricing,
+        new Map(),
+      );
+    expect(validate(group)).toEqual([]);
+    expect(validate(SERIES_DAY)).toMatchObject([{ reason: "series_mismatch" }]);
+    const inactive = new Map(series);
+    inactive.set(SERIES_DAY, { isActive: false, productLine: "curtain" });
+    expect(validate(group, inactive)).toMatchObject([{ reason: "inactive_series" }]);
+  });
+
   it("accepts active selections anywhere, with or without declared series", () => {
     const rooms = [
       room([{

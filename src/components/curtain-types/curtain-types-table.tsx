@@ -36,8 +36,7 @@ export type CurtainTypeRow = {
   series_name: string | null;
   // Stable DB position — never renumbered, it's part of the row's identity.
   series_index: number | null;
-  // What the # column shows: supplied-catalogue 1..N ordinal when the row is
-  // in the manifest, series_index otherwise.
+  // Stored catalogue position, falling back to the physical series index.
   display_index: number | null;
   page: string | null;
   // Pricing inherited from the series (read-only here).
@@ -293,7 +292,7 @@ export function CurtainTypesTable({
                   {c.label}
                 </td>
                 <td className="px-4 py-3 text-slate-600">
-                  {isBlind && c.catalogue_group_label ? (
+                  {c.catalogue_group_label && (isBlind || c.catalogue_group_label !== c.series_name) ? (
                     <>
                       <div>{c.catalogue_group_label}</div>
                       <div className="text-xs text-slate-400">{c.series_name ?? "—"}</div>
@@ -373,9 +372,7 @@ export function CurtainTypesTable({
                     {c.label}
                   </div>
                   <div className="text-xs text-slate-500">
-                    {isBlind && c.catalogue_group_label
-                      ? c.catalogue_group_label
-                      : c.series_name ?? "No series"}
+                    {c.catalogue_group_label ?? c.series_name ?? "No series"}
                     {c.display_index != null ? ` · #${c.display_index}` : ""}
                     {c.page ? ` · ${c.page}` : ""}
                   </div>

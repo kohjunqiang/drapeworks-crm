@@ -56,6 +56,23 @@ beforeEach(() => {
 });
 
 describe("loadPoInput room roster", () => {
+  it.each([
+    ["Current group", "Original group", "1077-1 (Current group)"],
+    [null, "Original group", "1077-1 (Original group)"],
+    [null, null, "1077-1"],
+  ])("uses current blind wording %s before historical suffix %s", async (current, historical, expected) => {
+    Object.assign(state.rows.windows[0], {
+      day_label: null, blind_type_id: "blind", blind_vendor_id: "vendor",
+      draw: "Single Left", blind_label: "1077-1",
+      blind_disambiguator: current, blind_po_suffix: historical,
+    });
+    const loaded = await loadPoInput("order-qa", new Date("2026-10-18T00:00:00Z"));
+    expect(loaded.problems).toEqual([]);
+    expect(loaded.input?.lines).toEqual([
+      expect.objectContaining({ kind: "blind", fabricLabel: expected }),
+    ]);
+  });
+
   it("loads all order rooms with their labels and builds from the saved numbers", async () => {
     const loaded = await loadPoInput("order-qa", new Date("2026-10-18T00:00:00Z"));
     expect(loaded.problems).toEqual([]);

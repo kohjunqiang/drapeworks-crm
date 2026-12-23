@@ -13,10 +13,10 @@ import "server-only";
 // Chinese wording falls back to the English value already recorded on the
 // order, so an incomplete translation cannot prevent generation.
 
+import { sql } from "kysely";
 import { db } from "@/lib/db/kysely";
 import { loadWindowCalcAddons } from "@/lib/db/window-addons";
 import type { RoomType } from "@/lib/db/schema";
-import { blindProcurementLabel } from "@/lib/curtain-types/blind-manifest";
 import { STATUS_LABELS, statusIndex } from "@/lib/status-flow";
 import { meshPanelLabel, windowLabel } from "@/lib/orders/window-label";
 import { customerReference } from "./customer-reference";
@@ -713,6 +713,7 @@ async function loadLines(
     .leftJoin("curtain_series as night_cs", "night_cs.id", "night_ct.series_id")
     .leftJoin("curtain_types as blind_ct", "blind_ct.id", "windows.blind_type_id")
     .leftJoin("curtain_series as blind_cs", "blind_cs.id", "blind_ct.series_id")
+    .leftJoin("catalogue_groups as blind_group", "blind_group.key", "blind_ct.catalogue_group_key")
     .select([
       "windows.id as id",
       "windows.position as position",
@@ -738,9 +739,20 @@ async function loadLines(
       "day_cs.vendor_id as day_vendor_id",
       "night_ct.label as night_label",
       "night_cs.vendor_id as night_vendor_id",
-      "blind_ct.id as blind_catalogue_type_id",
-      "blind_ct.label as blind_label",
-      "blind_ct.catalogue_group_key as blind_catalogue_group_key",
+      sql<string | null>`coalesce(blind_ct.catalogue_display_label, blind_ct.label)`.as("blind_label"),
+      "blind_ct.catalogue_po_suffix as blind_po_suffix",
+      // The uncorrelated set includes archived products so older orders
+      // retain their group wording after a product is discontinued.
+      sql<string | null>`case when blind_group.kind = 'blind' and
+        coalesce(blind_ct.catalogue_display_label, blind_ct.label) in (
+          select coalesce(ct.catalogue_display_label, ct.label)
+          from curtain_types ct
+          join catalogue_groups cg on cg.key = ct.catalogue_group_key
+          where cg.kind = 'blind'
+          group by 1
+          having count(distinct cg.key) > 1
+        ) then coalesce(blind_group.disambiguator, blind_group.label)
+      end`.as("blind_disambiguator"),
       "blind_cs.vendor_id as blind_vendor_id",
       "blind_cs.name as blind_name",
       "blind_cs.name_cn as blind_name_cn",
@@ -825,6 +837,9 @@ async function loadLines(
     const coverings: Covering[] = [];
 
     if (w.blind_type_id) {
+      // A partial catalogue may lack the other group that historically
+      // shared this code. Preserve the vendor wording in that case.
+      const suffix = w.blind_disambiguator ?? w.blind_po_suffix;
       coverings.push({
         lineId: `${w.id}:blind`,
         vendorId: w.blind_vendor_id,
@@ -837,13 +852,9 @@ async function loadLines(
           w.blind_name_cn ?? typeLabels.get("blind"),
           w.blind_name ?? "Blind",
         ),
-        fabricLabel: w.blind_label
-          ? blindProcurementLabel({
-              id: w.blind_catalogue_type_id,
-              groupKey: w.blind_catalogue_group_key,
-              label: w.blind_label,
-            })
-          : null,
+        fabricLabel: w.blind_label && suffix
+          ? `${w.blind_label} (${suffix})`
+          : w.blind_label,
         blackout,
         sFold: false,
       });

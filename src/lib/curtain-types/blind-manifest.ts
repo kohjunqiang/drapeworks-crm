@@ -1,4 +1,4 @@
-// Authoritative blind catalogue — the 2026-12 supplier refresh.
+// Frozen blind snapshot for the one-time DB bootstrap and historical tests.
 //
 // Rows are verbatim: leading zeroes, variant characters and array order are
 // supplier data, not presentation preferences. The catalogue GROUP is a new
@@ -6,13 +6,7 @@
 // series remains the pricing/vendor entity, while these keys are what the
 // Series-first blind picker groups by.
 //
-// Single source of truth for:
-//  - the operator reconciliation command (scripts/refresh-blind-catalogue.ts)
-//  - display ordering in the admin catalogue and the consultation picker
-//  - canonical display labels for aliased Cedar rows
-//
-// Deliberately NOT a migration or app-startup seed: the database is only
-// reconciled to this list by the explicit operator command.
+// For all future changes see docs/catalogue-db-patches.md.
 
 import { CURTAIN_CATALOGUE } from "./manifest";
 

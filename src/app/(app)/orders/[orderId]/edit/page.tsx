@@ -5,7 +5,7 @@ import { ConsultationForm } from "@/components/orders/consultation-form";
 import { MeshConsultationForm } from "@/components/orders/mesh-form";
 import type { UploaderPhoto } from "@/components/orders/photo-uploader";
 import { requireRole } from "@/lib/auth/require-role";
-import { effectiveBlindGroupKey } from "@/lib/curtain-types/blind-manifest";
+import { effectiveBlindGroupKey } from "@/lib/curtain-types/group-key";
 import type { CurtainHeightPreference } from "@/lib/curtain-height-preference";
 import { loadActiveCombos } from "@/lib/db/combos";
 import { loadActiveCurtainTypeOptions } from "@/lib/db/curtain-types";
@@ -410,7 +410,7 @@ export default async function EditOrderPage({
   // layer's series from the persisted product so a loaded window shows the
   // series its fabric belongs to.
   const seriesByTypeId = new Map(
-    curtainTypes.map((item) => [item.id, item.seriesId]),
+    curtainTypes.map((item) => [item.id, item.catalogueGroupKey ?? item.seriesId]),
   );
   const blindGroupByTypeId = new Map(
     curtainTypes.map((item) => [

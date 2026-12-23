@@ -1,12 +1,13 @@
 // Pure helpers for the consultation form's Series-first blind picker.
 // No "server-only" — imported by client components and unit tests.
 
-import { blindGroupLabel, legacyBlindGroupKey } from "./blind-manifest";
+import { effectiveBlindGroupKey } from "./group-key";
 
 export type BlindSelectableOption = {
   id: string;
   /** Canonical catalogue group after the refresh; null on a legacy row. */
   catalogueGroupKey: string | null;
+  catalogueGroupLabel?: string | null;
   /** Physical pricing series identity/name — the pre-refresh compatibility group. */
   seriesId: string | null;
   seriesName: string | null;
@@ -18,21 +19,15 @@ export type BlindGroupOption = { value: string; label: string };
 export function blindOptionGroupKey(
   option: Pick<BlindSelectableOption, "catalogueGroupKey" | "seriesId">,
 ): string | null {
-  return (
-    option.catalogueGroupKey ||
-    (option.seriesId ? legacyBlindGroupKey(option.seriesId) : null)
-  );
+  return effectiveBlindGroupKey(option.catalogueGroupKey, option.seriesId);
 }
 
 function blindOptionGroupLabel(option: BlindSelectableOption): string {
-  if (option.catalogueGroupKey) {
-    return blindGroupLabel(option.catalogueGroupKey) ?? option.catalogueGroupKey;
-  }
-  return option.seriesName ?? "Legacy blinds";
+  return option.catalogueGroupLabel ?? option.catalogueGroupKey ?? option.seriesName ?? "Legacy blinds";
 }
 
 /**
- * Distinct blind groups in the order the (manifest-sorted) product options
+ * Distinct blind groups in the order the catalogue-sorted product options
  * first present them. Active products define the choices; the group of the
  * window's own discontinued product is retained so its saved value renders.
  */

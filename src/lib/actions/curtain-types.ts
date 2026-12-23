@@ -101,7 +101,8 @@ export async function upsertCurtainType(input: unknown): Promise<{ id: string }>
       if (!parsed.id) throw new Error("Missing curtain type id");
       const current = await trx
         .selectFrom("curtain_types")
-        .select(["series_id", "series_index"])
+        .select(["series_id", "series_index", "category"])
+        .forUpdate()
         .where("id", "=", parsed.id)
         .executeTakeFirst();
       if (!current) throw new Error("Curtain type not found");
@@ -120,6 +121,10 @@ export async function upsertCurtainType(input: unknown): Promise<{ id: string }>
         .set({
           label: parsed.label,
           category: parsed.category ?? null,
+          // Groups belong to one category. A pricing-only change keeps the group.
+          ...(current.category !== (parsed.category ?? null)
+            ? { catalogue_group_key: null, catalogue_position: null, catalogue_display_label: null }
+            : {}),
           series_id: parsed.series_id,
           series_index: seriesIndex,
           page: parsed.page ?? null,
@@ -155,23 +160,41 @@ export async function toggleCurtainTypeStatus(id: string) {
     throw new Error("Invalid curtain type id");
   }
 
-  const current = await db
-    .selectFrom("curtain_types")
-    .select("status")
-    .where("id", "=", id)
-    .executeTakeFirst();
-
-  if (!current) throw new Error("Curtain type not found");
-
-  // Soft delete — no hard deletes.
-  const next = current.status === "Active" ? "Archived" : "Active";
-
   try {
-    await db
-      .updateTable("curtain_types")
-      .set({ status: next })
-      .where("id", "=", id)
-      .execute();
+    await db.transaction().execute(async (trx) => {
+      const current = await trx
+        .selectFrom("curtain_types")
+        .select(["status", "catalogue_group_key", "catalogue_position"])
+        .where("id", "=", id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!current) throw new Error("Curtain type not found");
+
+      const next = current.status === "Active" ? "Archived" : "Active";
+      const group = current.catalogue_group_key;
+      let position = current.catalogue_position;
+      if (next === "Active" && group && position != null) {
+        // Serialize reactivations within this group. If a replacement took the
+        // old slot, append the returning item without renumbering its peers.
+        await trx.selectFrom("catalogue_groups").select("key")
+          .where("key", "=", group).forUpdate().executeTakeFirstOrThrow();
+        const occupied = await trx.selectFrom("curtain_types")
+          .select("catalogue_position")
+          .where("catalogue_group_key", "=", group)
+          .where("status", "=", "Active")
+          .where("catalogue_position", ">=", position)
+          .orderBy("catalogue_position", "desc")
+          .execute();
+        if (occupied.some((row) => row.catalogue_position === position)) {
+          position = (occupied[0].catalogue_position ?? position) + 1;
+        }
+      }
+      await trx
+        .updateTable("curtain_types")
+        .set({ status: next, catalogue_position: position })
+        .where("id", "=", id)
+        .execute();
+    });
   } catch (err) {
     throw new Error(userMessage(err, "Could not update curtain type status"));
   }

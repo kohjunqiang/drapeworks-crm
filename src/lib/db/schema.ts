@@ -622,6 +622,14 @@ export interface CurtainPricingAdjustments {
   zen_default_sgd_cents: number;
 }
 
+export interface CatalogueGroups {
+  disambiguator: string | null;
+  key: string;
+  kind: CurtainCategory | "blind";
+  label: string;
+  sort_order: number;
+}
+
 export interface CurtainSeries {
   calc_method: Generated<PricingCalcMethod>;
   cost_rmb_cents: number | null;
@@ -638,7 +646,11 @@ export interface CurtainSeries {
 }
 
 export interface CurtainTypes {
+  catalogue_display_label: string | null;
   catalogue_group_key: string | null;
+  catalogue_kind: ColumnType<CurtainCategory | "blind", never, never>;
+  catalogue_po_suffix: string | null;
+  catalogue_position: number | null;
   category: CurtainCategory | null;
   created_at: Generated<Timestamp>;
   created_by: string | null;
@@ -2065,6 +2077,7 @@ export interface DB {
   "auth.webauthn_challenges": AuthWebauthnChallenges;
   "auth.webauthn_credentials": AuthWebauthnCredentials;
   blind_package_prices: BlindPackagePrices;
+  catalogue_groups: CatalogueGroups;
   curtain_package_prices_legacy: CurtainPackagePricesLegacy;
   curtain_packages: CurtainPackages;
   curtain_pricing_adjustments: CurtainPricingAdjustments;

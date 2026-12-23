@@ -14,6 +14,7 @@ import { FollowUpLabel } from "@/components/leads/follow-up-label";
 import { PastCustomerBadge } from "@/components/customers/past-customer-badge";
 import { archiveLead } from "@/lib/actions/leads";
 import { LEAD_OUTCOMES, type FunnelStage } from "@/lib/leads/funnel-types";
+import { isClosedLeadStage } from "@/lib/leads/priority";
 import type { FollowedJob } from "@/lib/leads/job-band";
 import type { SgDate } from "@/lib/leads/sg-date";
 import { QueueQuoteExpiryNotice } from "@/components/leads/queue-quote-expiry";
@@ -78,10 +79,17 @@ export function LeadNextStep({ lead, action, due, today, quoteExpiry, density }:
   </div>;
 }
 
-const actionItem = "flex min-h-10 w-full items-center rounded-md px-2 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-teal-600";
+const actionItem = "flex min-h-10 max-[760px]:min-h-11 w-full items-center rounded-md px-2 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-teal-600";
 
-export function LeadRowActions({ id, name, canArchive, children }: { id: string; name: string; canArchive: boolean; children?: ReactNode }) {
+/** The row menu's shortcut to the lead's Appointment section; none once the lead is closed. */
+export function appointmentMenuLabel(stage: FunnelStage): string | null {
+  if (isClosedLeadStage(stage)) return null;
+  return stage === "Attend Appointment" ? "View appointment" : "Book appointment";
+}
+
+export function LeadRowActions({ id, name, stage, canArchive, children }: { id: string; name: string; stage: FunnelStage; canArchive: boolean; children?: ReactNode }) {
   const selection = useLeadBulkSelection();
+  const appointmentLabel = appointmentMenuLabel(stage);
   const locked = selection?.busy || selection?.gridActive;
   return <div className="flex shrink-0 items-center justify-end gap-1">
     {children}
@@ -94,6 +102,7 @@ export function LeadRowActions({ id, name, canArchive, children }: { id: string;
         <Popover.Positioner sideOffset={4} align="end" className="z-50">
           <Popover.Popup className="min-w-36 rounded-lg border border-slate-200 bg-white p-1.5 shadow-md outline-none">
             <Popover.Title className="sr-only">Actions for {name}</Popover.Title>
+            {appointmentLabel && <Link className={actionItem} href={`/leads/${id}#appointment`}>{appointmentLabel}</Link>}
             <Link className={actionItem} href={`/leads/${id}`}>Details</Link>
             <Link className={actionItem} href={`/leads/${id}/edit`}>Edit</Link>
             {canArchive && <ArchiveLeadButton leadId={id} leadName={name} menuItem/>}
@@ -137,7 +146,7 @@ export function EditableLeadRow({ lead, consultants, variant, ownerName, actionL
       <span className="sr-only">View priority breakdown for {lead.name}</span>
     </Link></td>
     <td className="px-2 py-2">{lead.updated_at_text ? <RemarkCell leadId={lead.id} leadName={lead.name} text={lead.action_detail} version={lead.updated_at_text} surface="table"/> : <span className="[overflow-wrap:anywhere]">{lead.action_detail ?? "—"}</span>}</td>
-    <td className="px-2 py-1"><LeadRowActions id={lead.id} name={lead.name} canArchive={canArchive}><LogPopover lead={record} today={today}/></LeadRowActions></td>
+    <td className="px-2 py-1"><LeadRowActions id={lead.id} name={lead.name} stage={lead.funnel_stage} canArchive={canArchive}><LogPopover lead={record} today={today}/></LeadRowActions></td>
   </tr>;
 }
 

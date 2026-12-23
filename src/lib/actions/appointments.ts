@@ -64,7 +64,10 @@ export async function bookAppointment(input:unknown):Promise<BookingResult>{
     // the survivor. A plain read: setCustomerContact takes the customer locks.
     const shown=await trx.selectFrom("customers").select(["name","mobile","telegram_chat_id"])
       .where("id","=",before.customer_id).executeTakeFirstOrThrow();
-    if(p.customer.mode==="new"&&!p.customer.mobile&&!shown.mobile&&!shown.telegram_chat_id){
+    // Keeping the lead's own customer needs a contact on file just as an
+    // unfilled mobile does; picking a different customer goes through Link.
+    const addsNoContact=p.customer.mode==="new"?!p.customer.mobile:p.customer.customer_id===before.customer_id;
+    if(addsNoContact&&!shown.mobile&&!shown.telegram_chat_id){
       return abortWith({ok:false as const,error:"Enter a mobile number for this customer before booking"});
     }
 

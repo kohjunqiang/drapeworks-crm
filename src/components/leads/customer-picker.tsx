@@ -25,10 +25,74 @@ export function existingCustomerChoice(customer: LeadCustomer): CustomerChoice {
   return { mode: "existing", customer_id: customer.id, label: `${customer.name} · ${customerContactLabel(customer)}` };
 }
 
+/**
+ * The lead's own customer while it is the current choice and has no mobile on
+ * file — the one case where booking offers to add the number. A different
+ * existing customer is never edited from here.
+ */
+export function ownCustomerMissingMobile(choice: CustomerChoice, leadCustomer: LeadCustomer | null): LeadCustomer | null {
+  if (choice.mode !== "existing" || !leadCustomer) return null;
+  return choice.customer_id === leadCustomer.id && !leadCustomer.mobile ? leadCustomer : null;
+}
+
+export function newCustomerMobileSeed(ownMobile: string, defaultMobile: string | null): string {
+  return ownMobile !== "" ? ownMobile : (defaultMobile ?? "");
+}
+
+/**
+ * What bookAppointment receives for the current choice. Server mode "new" edits
+ * the lead's own customer's contact (it never creates a second customer), so a
+ * mobile typed for that customer is sent that way under its current name.
+ */
+export function bookingCustomerPayload(choice: CustomerChoice, leadCustomer: LeadCustomer | null, ownMobile: string) {
+  if (choice.mode === "new") {
+    return { mode: "new" as const, name: choice.name.trim(), mobile: choice.mobile.trim() };
+  }
+  const own = ownCustomerMissingMobile(choice, leadCustomer);
+  const mobile = ownMobile.trim();
+  return own && mobile
+    ? { mode: "new" as const, name: own.name, mobile }
+    : { mode: "existing" as const, customer_id: choice.customer_id };
+}
+
 // Taken from the action rather than restated. order_count comes back as a
 // bigint, which node-pg does NOT parse — it arrives as a string at runtime even
 // though the column is numeric. Every use goes through Number().
 type Match = Awaited<ReturnType<typeof searchCustomers>>[number];
+
+function MobileField({ value, onChange, required, hintId }: {
+  value: string;
+  onChange: (mobile: string) => void;
+  required: boolean;
+  hintId?: string;
+}) {
+  return (
+    <div>
+      <Label
+        htmlFor="customer-mobile"
+        className="text-xs font-medium uppercase tracking-wide text-slate-500"
+      >
+        Mobile {required ? <span className="text-red-600">*</span> : null}
+      </Label>
+      <PhoneInput
+        id="customer-mobile"
+        value={value}
+        onChange={onChange}
+        placeholder="e.g. 9843 9326"
+        required={required}
+        label="Mobile"
+        aria-describedby={hintId}
+        inputClassName="mt-1 h-9 border border-slate-200 w-full rounded-md bg-white px-3 text-sm outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
+        selectClassName="mt-1 h-9 border border-slate-200 w-full rounded-md bg-white px-3 text-sm outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
+      />
+      {hintId ? (
+        <p id={hintId} className="mt-1 text-xs text-slate-500">
+          Saved to this customer when you book.
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 export function CustomerPicker({
   defaultName,
@@ -36,17 +100,25 @@ export function CustomerPicker({
   mobileRequired = true,
   value,
   onChange,
+  leadCustomer = null,
+  ownMobile,
+  onOwnMobileChange,
 }: {
   defaultName: string;
   defaultMobile: string | null;
   mobileRequired?: boolean;
   value: CustomerChoice;
   onChange: (choice: CustomerChoice) => void;
+  /** The lead's current customer; it gets a Mobile field when it has none. */
+  leadCustomer?: LeadCustomer | null;
+  ownMobile: string;
+  onOwnMobileChange: (mobile: string) => void;
 }) {
   const [term, setTerm] = useState(defaultMobile ?? defaultName);
   const [matches, setMatches] = useState<Match[]>([]);
   const [searched, setSearched] = useState(false);
   const [pending, start] = useTransition();
+  const missingMobile = ownCustomerMissingMobile(value, leadCustomer);
 
   function search(value = term) {
     start(async () => {
@@ -147,7 +219,7 @@ export function CustomerPicker({
           onChange({
             mode: "new",
             name: defaultName,
-            mobile: defaultMobile ?? "",
+            mobile: newCustomerMobileSeed(ownMobile, defaultMobile),
           })
         }
         className={`mt-2 w-full rounded-md border px-3 py-2 text-left text-sm focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-teal-600/50 ${
@@ -156,7 +228,7 @@ export function CustomerPicker({
             : "border-slate-200 hover:bg-slate-50"
         }`}
       >
-        Create new customer from this lead
+        {leadCustomer ? "Change this customer's name or mobile" : "Create new customer from this lead"}
       </button>
 
       {value.mode === "new" ? (
@@ -176,31 +248,28 @@ export function CustomerPicker({
               className="mt-1 h-9 border-slate-200"
             />
           </div>
-          <div>
-            {/* Mobile is required only when the lead has no other identity key
-                (an existing mobile or Telegram chat). */}
-            <Label
-              htmlFor="customer-mobile"
-              className="text-xs font-medium uppercase tracking-wide text-slate-500"
-            >
-              Mobile {mobileRequired ? <span className="text-red-600">*</span> : null}
-            </Label>
-            <PhoneInput
-              id="customer-mobile"
-              value={value.mobile}
-              onChange={(mobile) => onChange({ ...value, mobile })}
-              placeholder="e.g. 9843 9326"
-              required={mobileRequired}
-              label="Mobile"
-              inputClassName="mt-1 h-9 border-slate-200 w-full rounded-md bg-white px-3 text-sm outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
-              selectClassName="mt-1 h-9 border-slate-200 w-full rounded-md bg-white px-3 text-sm outline-none focus:border-teal-500 focus:ring-2 focus:ring-teal-100"
-            />
-          </div>
+          {/* Mobile is required only when the lead has no other identity key
+              (an existing mobile or Telegram chat). */}
+          <MobileField
+            value={value.mobile}
+            onChange={(mobile) => onChange({ ...value, mobile })}
+            required={mobileRequired}
+          />
         </div>
       ) : (
-        <p className="mt-2 text-xs text-slate-600">
-          Booking as <span className="font-medium">{value.label}</span>.
-        </p>
+        <div className="mt-2 space-y-2">
+          <p className="text-xs text-slate-600">
+            Booking as <span className="font-medium">{value.label}</span>.
+          </p>
+          {missingMobile ? (
+            <MobileField
+              value={ownMobile}
+              onChange={onOwnMobileChange}
+              required={!missingMobile.telegram_chat_id}
+              hintId="own-customer-mobile-hint"
+            />
+          ) : null}
+        </div>
       )}
     </div>
   );

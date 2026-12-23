@@ -5,6 +5,7 @@ import { sql } from "kysely";
 
 import { AppointmentCard } from "@/components/leads/appointment-card";
 import { FollowUpLabel } from "@/components/leads/follow-up-label";
+import { HeaderBookButton } from "@/components/leads/header-book-button";
 import { LeadDetailPanels } from "@/components/leads/lead-detail-panels";
 import { RecommendationBanner } from "@/components/leads/phase16-forms";
 import { requireRole } from "@/lib/auth/require-role";
@@ -28,7 +29,7 @@ import type { FulfilmentStatus } from "@/lib/db/schema";
 import type { EnquiryJobRow } from "@/components/leads/this-enquiry";
 import { EarlierQuoteNotes } from "@/components/leads/earlier-quote-notes";
 import { loadEarlierQuoteNotes } from "@/lib/leads/legacy-quotes";
-import { EARLIER_ENQUIRY_VISIT_GUIDANCE } from "@/lib/leads/booking";
+import { bookingBlockedReason, EARLIER_ENQUIRY_VISIT_GUIDANCE } from "@/lib/leads/booking";
 
 export const dynamic = "force-dynamic";
 
@@ -122,6 +123,8 @@ export default async function Page({ params, searchParams }: { params: Promise<{
     ...(appointment ? [{ row: appointment, earlier: false as const }] : []),
     ...earlierScheduled.map(row => ({ row, earlier: true as const })),
   ];
+  // The header shortcut appears only when the Appointment section offers booking.
+  const canBook = bookingBlockedReason(lead) === null && appointment?.status !== "scheduled" && earlierScheduled.length === 0;
   const calendarConfigured = isCalendarConfigured();
   const appointmentCards = visibleAppointments.length ? <>
     {visibleAppointments.map(({ row, earlier }, index) => (
@@ -137,7 +140,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
       href={justCreated ? `/leads?view=all&created=${id}` : "/leads?view=work"}
       className="mb-4 inline-flex text-sm font-medium text-slate-500 hover:text-slate-900"
     >{justCreated ? "← Back to All Leads" : "← Back to Active Queue"}</Link>
-    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><h1 className="break-words text-2xl font-bold">{lead.name}</h1><p className="text-slate-500">{lead.lead_ref} · {lead.mobile ?? "No mobile"}</p><FollowUpLabel label={followUpLabel}/><LeadCustomerMarkers customerId={lead.customer_id} pastCustomer={pastCustomer}/></div><Link href={`/leads/${id}/edit`} className="inline-flex h-10 w-fit shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50">Edit details</Link></div>
+    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div className="min-w-0"><h1 className="break-words text-2xl font-bold">{lead.name}</h1><p className="text-slate-500">{lead.lead_ref} · {lead.mobile ?? "No mobile"}</p><FollowUpLabel label={followUpLabel}/><LeadCustomerMarkers customerId={lead.customer_id} pastCustomer={pastCustomer}/></div><div className="flex flex-wrap gap-2 sm:shrink-0"><Link href={`/leads/${id}/edit`} className="inline-flex h-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 shadow-sm hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 sm:h-10">Edit details</Link>{canBook ? <HeaderBookButton/> : null}</div></div>
     <div className="mb-5 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">{stats.map(([label, value]) => <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm" key={label}><div className="text-xs font-medium text-slate-500">{label}</div><div className="mt-1 break-words text-sm font-semibold text-slate-900">{value}</div></div>)}</div>
     <PriorityBreakdown lead={priorityLead}/>
     {derived.recommendations.length > 0 && <div className="mb-4 space-y-2">{derived.recommendations.map(recommendation => <RecommendationBanner key={recommendation.code} leadId={id} recommendation={recommendation} canExtend={expiredRow?.canExtend ?? false} canDecline={expiredRow?.canDecline ?? false} help={expiredRow?.expiredHelp ?? null}/>)}</div>}

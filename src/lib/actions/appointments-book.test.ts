@@ -34,6 +34,7 @@ vi.mock("@/lib/customers/identity", () => ({
 vi.mock("@/lib/customers/confirm-link", () => ({
   executeConfirmedCustomerLink: vi.fn(),
   canActorLinkCustomers: vi.fn(async () => true),
+  linkDecision: vi.fn(async () => ({ canLink: true, refusal: null })),
 }));
 vi.mock("@/lib/zoho/salutation-sync", () => ({ queueZohoSalutationSync: vi.fn(), syncZohoSalutation: vi.fn() }));
 
@@ -335,6 +336,41 @@ describe("bookAppointment customer identity", () => {
     expect(mocks.setCustomerContact).toHaveBeenCalledWith(
       expect.anything(), "customer-1", { name: "Bren" }, { base: { name: "Bren", mobile: null } },
     );
+  });
+
+  describe("keeping the lead's own customer", () => {
+    const OWN = "00000000-0000-4000-8000-000000000005";
+    const OTHER = "00000000-0000-4000-8000-000000000006";
+    const keep = (customer_id = OWN) => bookAppointment({ ...booking(), customer: { mode: "existing", customer_id } });
+
+    beforeEach(() => {
+      mocks.lead!.customer_id = OWN;
+      mocks.lockLiveCustomer.mockResolvedValue({ id: OWN });
+    });
+
+    it("refuses to book when that customer has neither a mobile nor a Telegram chat", async () => {
+      mocks.customer = { name: "Bren", mobile: null, telegram_chat_id: null };
+      await expect(keep()).resolves.toEqual({ ok: false, error: "Enter a mobile number for this customer before booking" });
+      expect(mocks.insertInto).not.toHaveBeenCalled();
+      expect(mocks.updateTable).not.toHaveBeenCalled();
+      expect(mocks.syncAppointment).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a mobile", { mobile: "+6591234567", telegram_chat_id: null }],
+      ["only a Telegram chat", { mobile: null, telegram_chat_id: "123456789" }],
+    ])("books when that customer has %s on file", async (_label, contact) => {
+      mocks.customer = { name: "Bren", ...contact };
+      await expect(keep()).resolves.toMatchObject({ ok: true, appointmentId: APPOINTMENT });
+      expect(mocks.lockLiveCustomer).toHaveBeenCalledWith(expect.anything(), OWN);
+      expect(mocks.setCustomerContact).not.toHaveBeenCalled();
+    });
+
+    it("still answers a different customer with the Link match, not the contact refusal", async () => {
+      mocks.customer = { id: OTHER, name: "Fenwick", mobile: null, telegram_chat_id: null, merged_into_id: null };
+      await expect(keep(OTHER)).resolves.toMatchObject({ ok: false, collision: { customerId: OTHER } });
+      expect(mocks.insertInto).not.toHaveBeenCalled();
+    });
   });
 
   it("never writes customer_id or identity columns onto the lead", async () => {

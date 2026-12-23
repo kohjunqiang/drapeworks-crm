@@ -50,7 +50,7 @@ export function BatchLeadCard({ lead, consultants, ownerName = "Unassigned", act
         </div>
         <FollowUpLabel label={followUpLabel}/><LeadPastCustomerBadge customerId={pastCustomerId}/>
       </div>
-      <LeadRowActions id={lead.id} name={lead.name} canArchive={canArchive}><LogPopover lead={record} today={today}/></LeadRowActions>
+      <LeadRowActions id={lead.id} name={lead.name} stage={lead.funnel_stage} canArchive={canArchive}><LogPopover lead={record} today={today}/></LeadRowActions>
     </div>
     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-sm">
       <LeadCell lead={record} column={{ kind: "stage" }}/>

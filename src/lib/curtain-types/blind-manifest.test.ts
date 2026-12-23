@@ -13,15 +13,15 @@ import {
 import { CURTAIN_CATALOGUE } from "./manifest";
 
 describe("blind catalogue manifest", () => {
-  it("contains 466 rows in the 12 supplied groups", () => {
+  it("contains 467 rows in the 12 supplied groups", () => {
     expect(BLIND_GROUPS).toHaveLength(12);
-    expect(BLIND_CATALOGUE).toHaveLength(466);
+    expect(BLIND_CATALOGUE).toHaveLength(467);
   });
 
   it("keeps the supplied Roller codes in catalogue order", () => {
     const roller = BLIND_CATALOGUE.filter((entry) => entry.groupKey === "roller");
     expect(roller.map((entry) => entry.label)).toEqual([
-      "1077-1", "1077-2", "1077-3", "1078-1", "1078-2", "1078-3",
+      "1077-1", "1077-2", "1077-3", "1077-4", "1078-1", "1078-2", "1078-3",
       "1079-1", "1079-2", "1079-3", "1079-4", "1079-5", "1079-6",
       "1079-8", "1079-9", "1079-11", "1079-12", "1079-13",
       "1080-1", "1080-2", "1080-3", "1080-4", "1080-5", "1080-6", "1080-7",
@@ -42,7 +42,7 @@ describe("blind catalogue manifest", () => {
       "venetian-maple-vb-polymer-3-5cm": 42,
       "venetian-maple-vb-polymer-5-0cm": 15,
       "venetian-cedar-vb-wood": 42,
-      roller: 49,
+      roller: 50,
       combi: 67,
       "roman-day-essential": 26,
       "roman-day-signature": 27,
@@ -102,7 +102,7 @@ describe("blind catalogue manifest", () => {
 
   it("keeps display ordinals independent from stable series_index values", () => {
     expect(blindCatalogueOrdinal("roller", "1077-1")).toBe(1);
-    expect(blindCatalogueOrdinal("roller", "2232-3")).toBe(49);
+    expect(blindCatalogueOrdinal("roller", "2232-3")).toBe(50);
     expect(blindCatalogueOrdinal("venetian-cedar-vb-wood", "807")).toBe(42);
   });
 

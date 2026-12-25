@@ -4,6 +4,7 @@ import type { FinancialValues } from "@/lib/leads/financial-values";
 import { useState } from "react";
 import Link from "next/link";
 import type { calculateLeadAnalytics, PeriodActivity } from "@/lib/leads/analytics";
+import { formatSgdCents } from "@/lib/money";
 
 type Metrics = ReturnType<typeof calculateLeadAnalytics>;
 
@@ -108,13 +109,13 @@ export function LeadAnalyticsView({ financialValues, metrics, activity, period, 
     <dl aria-label="Financial outcomes" className="mb-5 grid gap-3 sm:grid-cols-2">
       <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">Won value</dt>
-        <dd className="mt-2 break-words text-2xl font-semibold tabular-nums text-slate-900">{financialValues.wonLeadCount > 0 && financialValues.verifiedInvoiceCount === 0 ? "Unavailable" : new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", currencyDisplay: "code" }).format(financialValues.wonCents / 100)}</dd>
+        <dd className="mt-2 break-words text-2xl font-semibold tabular-nums text-slate-900">{financialValues.wonLeadCount > 0 && financialValues.verifiedInvoiceCount === 0 ? "Unavailable" : formatSgdCents(financialValues.wonCents)}</dd>
         <dd className="mt-1 text-sm text-slate-500">Last verified invoice totals for leads that became Won {allTime ? "across all months" : `in ${periodLabel}`} · Singapore time.</dd>
         {financialValues.missingInvoiceLeadCount > 0 && <dd className="mt-2 text-sm font-medium text-slate-700">{financialValues.verifiedInvoiceCount > 0 ? "Incomplete subtotal. " : "No verified invoice total available. "}{financialValues.missingInvoiceLeadCount} won lead{financialValues.missingInvoiceLeadCount === 1 ? " has" : "s have"} missing or unverified invoice data.</dd>}
       </div>
       <div className="min-w-0 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
         <dt className="text-xs font-medium uppercase tracking-wide text-slate-500">Lost value</dt>
-        <dd className="mt-2 break-words text-2xl font-semibold tabular-nums text-slate-900">{new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", currencyDisplay: "code" }).format(financialValues.lostCents / 100)}</dd>
+        <dd className="mt-2 break-words text-2xl font-semibold tabular-nums text-slate-900">{formatSgdCents(financialValues.lostCents)}</dd>
         <dd className="mt-1 text-sm text-slate-500">Declined quotes (else the estimated value) of enquiries that became Lost {allTime ? "across all months" : `in ${periodLabel}`} · Singapore time.</dd>
         {financialValues.missingQuoteLeadCount > 0 && <dd className="mt-2 text-sm text-slate-700">{financialValues.missingQuoteLeadCount} lost lead{financialValues.missingQuoteLeadCount === 1 ? " has" : "s have"} no quote or estimated value and {financialValues.missingQuoteLeadCount === 1 ? "contributes" : "contribute"} zero.</dd>}
       </div>

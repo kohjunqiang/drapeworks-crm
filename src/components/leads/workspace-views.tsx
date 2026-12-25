@@ -3,12 +3,13 @@
 import { ChevronDown } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import type { ReactNode } from "react";
 import { useBatchEditGuard } from "@/components/leads/batch-edit-context";
 import { LEAD_WORKSPACE_PRESETS, type LeadWorkspacePreset, type LeadWorkspaceView } from "@/lib/leads/workspace-filters";
 
 const queues = ["my", "overdue", "today", "unassigned", "closing", "all"] as const;
 
-export function LeadWorkspaceViews({ preset, view, mine }: { preset?: LeadWorkspacePreset; view: LeadWorkspaceView; mine: boolean }) {
+export function LeadWorkspaceViews({ preset, view, mine, pipeline }: { preset?: LeadWorkspacePreset; view: LeadWorkspaceView; mine: boolean; pipeline: ReactNode }) {
   const router = useRouter();
   const guardNavigation = useBatchEditGuard();
   const description = preset ? LEAD_WORKSPACE_PRESETS[preset].description
@@ -23,12 +24,13 @@ export function LeadWorkspaceViews({ preset, view, mine }: { preset?: LeadWorksp
   );
 
   return <>
-    <header className="mb-3 flex items-start justify-between gap-3">
-      <div>
+    <header className="mb-3 flex flex-wrap items-start gap-x-6 gap-y-3">
+      <div className="order-1 min-w-0 min-[1100px]:w-80 min-[1100px]:shrink-0">
         <h1 className="text-2xl font-bold">Leads</h1>
         <p className="text-sm text-slate-600 max-[760px]:text-xs">{description}{mine && <> <Link href={LEAD_WORKSPACE_PRESETS.team.href} className="whitespace-nowrap font-medium text-teal-700 underline">Team queue</Link></>}</p>
       </div>
-      <Link href="/leads/new" className="inline-flex min-h-10 shrink-0 items-center rounded-lg bg-teal-600 px-3 text-sm font-medium text-white shadow-sm hover:bg-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 sm:px-4">New Lead</Link>
+      <Link href="/leads/new" className="inline-flex min-h-10 shrink-0 items-center rounded-lg bg-teal-600 px-3 text-sm font-medium text-white shadow-sm hover:bg-teal-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 sm:px-4 order-2 ml-auto min-[1100px]:order-3">New Lead</Link>
+      <div className="order-3 w-full min-[1100px]:order-2 min-[1100px]:w-auto">{pipeline}</div>
     </header>
     <nav aria-label="Lead views" className="mb-3 flex items-center justify-between gap-2 min-[761px]:border-b min-[761px]:border-slate-200">
       <div className="hidden min-w-0 flex-wrap min-[761px]:flex">{queues.map(viewLink)}</div>

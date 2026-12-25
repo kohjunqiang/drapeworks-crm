@@ -29,8 +29,15 @@ export function formatSGD(cents: number | null | undefined): string {
   return (value % 100 === 0 ? SGD_WHOLE : SGD_CENTS).format(value / 100);
 }
 
-export function formatSgd(cents: number | null | undefined): string {
-  const formatted = formatSGD(cents);
+function normalizeSgdPrefix(formatted: string): string {
   if (formatted.startsWith("S$") || formatted.startsWith("-S$")) return formatted;
   return formatted.replace(/^(-?)(?:SGD\s*|\$)/, "$1S$");
+}
+
+export function formatSgd(cents: number | null | undefined): string {
+  return normalizeSgdPrefix(formatSGD(cents));
+}
+
+export function formatSgdCents(cents: number | null | undefined): string {
+  return normalizeSgdPrefix(SGD_CENTS.format((cents ?? 0) / 100));
 }

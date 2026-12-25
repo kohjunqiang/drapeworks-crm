@@ -1,4 +1,3 @@
-import { calculatePipelineValues } from "@/lib/leads/financial-values";
 import { loadClosureMonths, loadFinancialValues } from "@/lib/leads/financial-values-query";
 import { PRIORITY_CLASSES } from "@/lib/leads/priority";
 import Link from "next/link";
@@ -29,7 +28,9 @@ import { LeadBulkCardSelectionControls, LeadBulkSelectAllCheckbox } from "@/comp
 import { BulkLeadBar } from "@/components/leads/bulk-bar";
 import { LeadRowFeedbackProvider } from "@/components/leads/lead-row-feedback";
 import { LeadAnalyticsView } from "@/components/leads/analytics-view";
+import { TeamPipeline } from "@/components/leads/team-pipeline";
 import { APPOINTMENT_TRACKING_STARTED_AT, analyticsMonthWindow, calculateLeadAnalytics, calculatePeriodActivity, inclusiveCalendarDays } from "@/lib/leads/analytics";
+import { loadTeamPipeline } from "@/lib/leads/team-pipeline";
 import { loadEnquiryCohort } from "@/lib/leads/enquiry-cohort-query";
 
 export const dynamic = "force-dynamic";
@@ -44,7 +45,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const sortDirection = sort === "priority" ? "desc" : sort === "initiated" ? (p.sort === "initiated" && p.order === "asc" ? "asc" : "desc") : p.order === "desc" ? "desc" : "asc";
   const actionFor = (row: { funnel_stage: Parameters<typeof deriveActionRequired>[0]["funnel_stage"]; last_outcome: Parameters<typeof deriveActionRequired>[0]["last_outcome"]; next_action_date_text: string | null }) => deriveActionRequired({ ...row, next_action_date: row.next_action_date_text as SgDate | null }, today);
   const mine = view === "work" && p.owner === "me";
-  const workspaceViews = <LeadWorkspaceViews preset={currentLeadWorkspacePreset(p)} view={view} mine={mine}/>;
+  const teamPipeline = await loadTeamPipeline(db);
+  const workspaceViews = <LeadWorkspaceViews preset={currentLeadWorkspacePreset(p)} view={view} mine={mine} pipeline={<TeamPipeline values={teamPipeline}/>}/>;
   if (view === "analytics") {
     const allTime = p.month === "all";
     const window = analyticsMonthWindow(allTime ? undefined : p.month, today);
@@ -97,7 +99,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       start: allTime ? APPOINTMENT_TRACKING_STARTED_AT : window.start,
       end: allTime ? null : window.end,
     });
-    return <main className="mx-auto max-w-[1880px] px-4 py-6 sm:px-6 sm:py-8">
+    return <main className="w-full min-w-0 px-4 py-6 sm:px-6 sm:py-8">
       {workspaceViews}
       <LeadAnalyticsView financialValues={financialValues} metrics={metrics} activity={activity} period={allTime ? "all" : window.month} availableMonths={availableMonths} elapsedDays={elapsedDays} daysInPeriod={allTime ? elapsedDays : window.daysInMonth} asOf={today}/>
     </main>;
@@ -183,8 +185,6 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const activeCount = countStatus("Active");
   const unresponsiveCount = countStatus("Unresponsive");
   const closedCount = total - activeCount - unresponsiveCount;
-  const pipeline = calculatePipelineValues(derivedRows.map(row => ({ funnel_stage: row.funnel_stage, lead_status: row.lead_status, value_cents: row.priority_value_cents })));
-  const money = (value: number) => new Intl.NumberFormat("en-SG", { style: "currency", currency: "SGD", currencyDisplay: "code" }).format(value / 100);
   const requestedPageSize = Number.parseInt(p.pageSize ?? "25", 10);
   const pageSize = [10, 25, 50].includes(requestedPageSize) ? requestedPageSize : 25;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -241,24 +241,16 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
   const hasFilters = mine || workspaceFilterChips(p, filterOwners).length > 0;
   const canArchive = session.profile.role === "consultant" || session.profile.role === "admin";
   const matching = <span><strong className="text-slate-900">{total}</strong> matching</span>;
-  const pipelineValue = <span className="font-semibold text-teal-700">{money(pipeline.totalCents)} pipeline</span>;
-  const extraMetrics = <>
-    <span><strong className="text-slate-900">{activeCount}</strong> active</span>
-    <span><strong className="text-slate-900">{unresponsiveCount}</strong> unresponsive</span>
-    <span><strong className="text-slate-900">{closedCount}</strong> closed</span>
-    <span>Pre-appt {money(pipeline.preAppointmentCents)}</span>
-    <span>Post-appt {money(pipeline.postAppointmentCents)}</span>
-  </>;
-  return <main data-lead-workspace className="mx-auto max-w-[1880px] px-3.5 pb-36 pt-3 min-[761px]:px-6 min-[761px]:pb-40 min-[761px]:pt-6">
+  return <main data-lead-workspace className="w-full min-w-0 px-3.5 pb-36 pt-3 min-[761px]:px-6 min-[761px]:pb-40 min-[761px]:pt-8">
     <LeadBatchProvider key={session.user.id} currentPage={page} actorId={session.user.id} targets={bulkTargets} scopeKey={bulkScopeKey}>
     {workspaceViews}
     <LeadFilterToolbar params={p} pageSize={pageSize} owners={filterOwners} viewerName={session.profile.full_name}/>
-    <section aria-label="Lead metrics" className="mb-3 text-xs tabular-nums text-slate-600">
-      <div className="hidden flex-wrap items-baseline gap-x-3 gap-y-1 min-[761px]:flex">{matching}{extraMetrics}{pipelineValue}</div>
-      <details className="min-[761px]:hidden">
-        <summary className="min-h-8 cursor-pointer py-1.5">{matching} · {pipelineValue}</summary>
-        <div className="flex flex-wrap gap-x-3 gap-y-1 py-1">{extraMetrics}</div>
-      </details>
+    <section aria-label="Lead counts" className="mb-3 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs tabular-nums text-slate-600">
+      <span>Showing:</span>
+      {matching}
+      <span><strong className="text-slate-900">{activeCount}</strong> active</span>
+      <span><strong className="text-slate-900">{unresponsiveCount}</strong> unresponsive</span>
+      <span><strong className="text-slate-900">{closedCount}</strong> closed</span>
     </section>
     <LeadRowFeedbackProvider scope={{ params: p, owner, today }} visibleLeadIds={visibleIds}>
     <RemarkEditingProvider>
@@ -284,7 +276,17 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
       <div data-table-results role="region" aria-label="Leads table" className="hidden rounded-xl border border-slate-200 bg-white shadow-sm min-[1100px]:block">
         <table className="w-full table-fixed text-xs">
           <caption className="sr-only">Matching leads</caption>
-          <colgroup>{[4.5, 14, 12.5, 17, 11, 9, 7, 15, 10].map((width, index) => <col key={index} style={{ width: width + "%" }}/>)}</colgroup>
+          <colgroup>
+            <col className="w-[4.5%] 2xl:w-16"/>
+            <col className="w-[14%]"/>
+            <col className="w-[12.5%]"/>
+            <col className="w-[17%]"/>
+            <col className="w-[11%]"/>
+            <col className="w-[9%]"/>
+            <col className="w-[7%] 2xl:w-28"/>
+            <col className="w-[15%] 2xl:w-auto"/>
+            <col className="w-[10%] 2xl:w-40"/>
+          </colgroup>
           <thead className="bg-slate-50 text-left text-[11px] text-slate-600">
             <tr className="border-b border-slate-200">
               <th scope="col" className="px-1"><LeadBulkSelectAllCheckbox/></th>

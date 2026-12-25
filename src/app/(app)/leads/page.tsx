@@ -61,13 +61,12 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         .select(["id", "lead_id", "cycle", "event_type", "occurred_at", "is_backfilled"])
         .$if(cohortIds.length > 0, query => query.where("lead_id", "in", cohortIds))
         .$if(cohortIds.length === 0, query => query.where(sql<boolean>`false`))
-        .where("occurred_at", ">=", APPOINTMENT_TRACKING_STARTED_AT)
         .execute(),
       db.selectFrom("lead_stage_events")
         .select(["lead_id", "cycle", "to_stage", "changed_at"])
         .$if(cohortIds.length > 0, query => query.where("lead_id", "in", cohortIds))
         .$if(cohortIds.length === 0, query => query.where(sql<boolean>`false`))
-        .where("to_stage", "in", ["Attend Appointment", "Won"])
+        .where("to_stage", "=", "Won")
         // Only real stage moves count: reopened/merged audit rows never do.
         .where("lead_stage_events.kind", "=", "stage")
         .where("counts_as_appointment_conversion", "=", true)
@@ -78,26 +77,26 @@ export default async function Page({ searchParams }: { searchParams: Promise<Rec
         .innerJoin("leads", "leads.id", "appointment_events.lead_id")
         .select(["appointment_events.id", "appointment_events.lead_id", "appointment_events.cycle", "event_type", "occurred_at", "is_backfilled"])
         .where(liveLeadSql())
-        .where("occurred_at", ">=", allTime ? APPOINTMENT_TRACKING_STARTED_AT : window.start)
-        .$if(!allTime, query => query.where("occurred_at", "<", window.end))
+        .where("event_type", "in", ["booked", "completed"])
         .execute(),
       db.selectFrom("lead_stage_events")
         .innerJoin("leads", "leads.id", "lead_stage_events.lead_id")
         .select(["lead_stage_events.lead_id", "lead_stage_events.cycle", "to_stage", "changed_at"])
         .where(liveLeadSql())
-        .where("to_stage", "in", ["Attend Appointment", "Won"])
+        .where("to_stage", "=", "Won")
         // Only real stage moves count: reopened/merged audit rows never do.
         .where("lead_stage_events.kind", "=", "stage")
         .where("counts_as_appointment_conversion", "=", true)
         .where(eb => eb.or([eb("lead_stage_events.source", "=", "user"), eb("lead_stage_events.changed_by", "is not", null)]))
-        .where("changed_at", ">=", allTime ? APPOINTMENT_TRACKING_STARTED_AT : window.start)
-        .$if(!allTime, query => query.where("changed_at", "<", window.end))
         .execute(),
     ]);
     const earliestEnquiryStart = cohortLeads.reduce<Date | null>((earliest, enquiry) => !earliest || enquiry.startedAt < earliest ? enquiry.startedAt : earliest, null);
     const elapsedDays = allTime ? inclusiveCalendarDays(earliestEnquiryStart ? toSgDate(earliestEnquiryStart) : null, today) : window.elapsedDays;
     const metrics = calculateLeadAnalytics(cohortLeads, appointmentEvents, stageEvents, elapsedDays);
-    const activity = calculatePeriodActivity(periodAppointmentEvents, periodStageEvents);
+    const activity = calculatePeriodActivity(periodAppointmentEvents, periodStageEvents, {
+      start: allTime ? APPOINTMENT_TRACKING_STARTED_AT : window.start,
+      end: allTime ? null : window.end,
+    });
     return <main className="mx-auto max-w-[1880px] px-4 py-6 sm:px-6 sm:py-8">
       {workspaceViews}
       <LeadAnalyticsView financialValues={financialValues} metrics={metrics} activity={activity} period={allTime ? "all" : window.month} availableMonths={availableMonths} elapsedDays={elapsedDays} daysInPeriod={allTime ? elapsedDays : window.daysInMonth} asOf={today}/>
